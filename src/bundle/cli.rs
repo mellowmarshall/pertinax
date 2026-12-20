@@ -5,15 +5,16 @@ use serde_json::json;
 use std::process::ExitCode;
 
 pub const USAGE: &str = "  domstep bundle list
+  domstep bundle adopt <trainer-bundle-dir>
   domstep bundle show [ID]
   domstep bundle rollback [--reason TEXT]
   domstep bundle unfreeze";
 
 pub fn run(a: &Args) -> Result<ExitCode, String> {
     let st = Store::open(&bundle_root(a)?)?;
-    let (cur, prev) = (st.current_id(), st.previous_id());
     match a.positional.first().map(String::as_str) {
         Some("list") => {
+            let (cur, prev) = (st.current_id()?, st.previous_id()?);
             let rows: Vec<_> = st
                 .list()?
                 .into_iter()
@@ -27,8 +28,13 @@ pub fn run(a: &Args) -> Result<ExitCode, String> {
                 .collect();
             print_json(&json!({"root": st.root.display().to_string(), "current": cur, "previous": prev, "frozen": st.frozen(), "bundles": rows}));
         }
+        Some("adopt") => {
+            let dir = a.positional.get(1).ok_or("adopt needs a bundle directory")?;
+            let m = st.adopt(std::path::Path::new(dir))?;
+            print_json(&json!({"adopted": m.id, "verified_sha256": m.weights_sha256, "adapter_file": m.adapter_file, "promotable": m.eval_summary.promotable().err().unwrap_or_else(|| "yes".into())}));
+        }
         Some("show") => {
-            let id = a.positional.get(1).cloned().or(cur).ok_or("no current bundle; pass an id")?;
+            let id = a.positional.get(1).cloned().or(st.current_id()?).ok_or("no current bundle; pass an id")?;
             print_json(&st.get(&id)?);
         }
         Some("rollback") => print_json(&st.rollback(a.get("reason").unwrap_or("manual rollback"))?),

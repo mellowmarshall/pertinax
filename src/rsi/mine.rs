@@ -1,13 +1,13 @@
-use super::hygiene::looks_secret;
 use super::replay::{ReplayCand, ReplayItem};
 use crate::dom::candidates::Candidate;
 use crate::grammar::step::Verb;
 use crate::ledger::fsguard::read_private;
 use crate::ledger::read::{LedgerFeedback, LedgerLog, LedgerStep, LoggedCandidate};
-use crate::ledger::redact::origin;
+use crate::ledger::redact::{looks_secret, origin};
+use crate::pick::gate::raw_values;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -46,6 +46,7 @@ pub struct LabelStats {
     pub unverified_overrides: usize,
     pub skipped_no_query: usize,
     pub skipped_no_candidates: usize,
+    pub skipped_no_negatives: usize,
 }
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
@@ -98,13 +99,29 @@ impl Mined {
 
     fn emit(&mut self, ex: Example<'_>, origin: String, source: &'static str, bundle_id: Option<String>) -> bool {
         let Example { query, cands, pos, hard } = ex;
+        let query = query.trim();
+        if query.is_empty() {
+            self.report.labels.skipped_no_query += 1;
+            return false;
+        }
         let Some(p) = cands.iter().find(|c| c.id == pos) else {
             self.report.labels.skipped_no_candidates += 1;
             return false;
         };
-        let mut negs: Vec<&ReplayCand> = cands.iter().filter(|c| c.id != pos).collect();
-        negs.sort_by_key(|c| Some(c.id.as_str()) != hard);
-        let row = TrainRow { query: query.to_string(), pos: serialized(p), negs: negs.iter().map(|c| serialized(c)).collect(), origin, role: p.role.clone(), label_source: source, bundle_id };
+        let pos_text = serialized(p);
+        let mut ordered: Vec<&ReplayCand> = cands.iter().filter(|c| c.id != pos).collect();
+        ordered.sort_by_key(|c| Some(c.id.as_str()) != hard);
+        let mut negs: Vec<String> = Vec::new();
+        for t in ordered.iter().map(|c| serialized(c)) {
+            if t != pos_text && !negs.contains(&t) {
+                negs.push(t);
+            }
+        }
+        if negs.is_empty() {
+            self.report.labels.skipped_no_negatives += 1;
+            return false;
+        }
+        let row = TrainRow { query: query.to_string(), pos: pos_text, negs, origin, role: p.role.clone(), label_source: source, bundle_id };
         if [&row.query, &row.pos].into_iter().chain(&row.negs).any(|t| looks_secret(t)) {
             self.report.labels.rejected_secret += 1;
             return false;
@@ -123,8 +140,8 @@ impl Mined {
             return;
         };
         let response = s.pick.clone().unwrap_or_default();
-        let n = cands.len();
-        if !(confirm || response.logits.len() == n || response.scores.len() == n) {
+        let n = raw_values(&response).len();
+        if n != cands.len() && !(confirm && n == 0) {
             return;
         }
         self.replay.push(ReplayItem {
@@ -137,6 +154,8 @@ impl Mined {
             confirm,
             latency_ms: s.pick_ms,
             origin: Some(s.origin()),
+            key: s.key.clone().filter(|_| verb == Verb::Press),
+            field_sensitive: verb == Verb::Fill && s.confirm_source.as_deref().is_some_and(|c| c.starts_with("field")),
         });
         self.report.labels.replay_items += 1;
         if confirm {
@@ -145,17 +164,49 @@ impl Mined {
     }
 }
 
-fn verified_override(log: &LedgerLog, s: &LedgerStep, correct: &str) -> bool {
-    log.steps.iter().any(|o| {
-        o.key() != s.key() && o.ts_ms >= s.ts_ms && o.url.is_some() && o.url == s.url && o.outcome.as_deref() == Some("confirmed") && o.accepted_ref.as_deref() == Some(correct)
-    })
+pub const OVERRIDE_WINDOW_MS: u64 = 10 * 60 * 1000;
+
+type Identity = (String, String, String);
+
+fn identity(s: &LedgerStep, id: &str) -> Option<Identity> {
+    s.candidates()?.into_iter().find(|c| c.id == id).map(|c| (c.role, c.name, c.ancestor))
+}
+
+struct Confirmations<'a> {
+    by_url: HashMap<&'a str, Vec<&'a LedgerStep>>,
+}
+
+impl<'a> Confirmations<'a> {
+    fn index(log: &'a LedgerLog) -> Confirmations<'a> {
+        let mut by_url: HashMap<&str, Vec<&LedgerStep>> = HashMap::new();
+        for s in log.steps.iter().filter(|s| s.outcome.as_deref() == Some("confirmed") && s.accepted_ref.is_some()) {
+            if let Some(u) = s.url.as_deref() {
+                by_url.entry(u).or_default().push(s);
+            }
+        }
+        Confirmations { by_url }
+    }
+
+    fn verifies(&self, s: &LedgerStep, correct: &str) -> bool {
+        let (Some(url), Some(want)) = (s.url.as_deref(), identity(s, correct)) else {
+            return false;
+        };
+        let Some(list) = self.by_url.get(url) else {
+            return false;
+        };
+        let start = list.partition_point(|o| o.ts_ms < s.ts_ms);
+        list[start..]
+            .iter()
+            .take_while(|o| o.ts_ms <= s.ts_ms.saturating_add(OVERRIDE_WINDOW_MS))
+            .any(|o| o.key() != s.key() && o.accepted_ref.as_deref().and_then(|r| identity(o, r)).as_ref() == Some(&want))
+    }
 }
 
 fn weak(s: &LedgerStep) -> bool {
     matches!(s.outcome.as_deref(), Some("changed")) || matches!(s.reason.as_deref(), Some("no_effect" | "contradicted"))
 }
 
-fn label_step(m: &mut Mined, log: &LedgerLog, s: &LedgerStep, fb: Option<&LedgerFeedback>) {
+fn label_step(m: &mut Mined, idx: &Confirmations<'_>, s: &LedgerStep, fb: Option<&LedgerFeedback>) {
     let overriding = fb.filter(|f| matches!(f.label.as_str(), "wrong_target" | "should_not_escalate") && f.correct_ref.is_some());
     let confirmed = s.outcome.as_deref() == Some("confirmed") && s.accepted_ref.is_some() && s.target_kind == "query";
     let confirm_case = s.reason.as_deref() == Some("confirm_required");
@@ -167,21 +218,22 @@ fn label_step(m: &mut Mined, log: &LedgerLog, s: &LedgerStep, fb: Option<&Ledger
         }
         return;
     }
-    if s.secret_value() {
+    if s.secret_value() || [&s.query, &s.within].into_iter().flatten().any(|t| looks_secret(t)) {
         m.report.labels.rejected_secret += 1;
         return;
     }
-    let Some(query) = s.query.clone() else {
+    let Some(query) = s.query.clone().filter(|q| !q.trim().is_empty()) else {
         m.report.labels.skipped_no_query += 1;
         return;
     };
-    let Some(cands) = s.candidates().map(|cs| cs.into_iter().map(to_replay).collect::<Vec<_>>()).filter(|c| !c.is_empty()) else {
+    let cands: Vec<ReplayCand> = s.candidates().map(|cs| cs.into_iter().map(to_replay).collect()).unwrap_or_default();
+    if cands.is_empty() && !confirm_case {
         m.report.labels.skipped_no_candidates += 1;
         return;
-    };
+    }
     if let Some(f) = overriding {
         let correct = f.correct_ref.as_deref().unwrap_or_default();
-        if !verified_override(log, s, correct) {
+        if !idx.verifies(s, correct) {
             m.report.labels.unverified_overrides += 1;
             return;
         }
@@ -189,7 +241,7 @@ fn label_step(m: &mut Mined, log: &LedgerLog, s: &LedgerStep, fb: Option<&Ledger
             m.replay(s, &query, &cands, Some(correct), false);
         }
     } else if confirmed {
-        if fb.is_some_and(|f| f.label == "wrong_target") {
+        if fb.is_some_and(|f| matches!(f.label.as_str(), "wrong_target" | "should_escalate")) {
             m.report.labels.rejected_conflict += 1;
             return;
         }
@@ -197,8 +249,10 @@ fn label_step(m: &mut Mined, log: &LedgerLog, s: &LedgerStep, fb: Option<&Ledger
         if m.emit(Example { query: &query, cands: &cands, pos, hard: None }, s.origin(), "confirmed", s.bundle_id.clone()) {
             m.replay(s, &query, &cands, Some(pos), false);
         }
-    } else if !looks_secret(&query) && !cands.iter().any(|c| looks_secret(&serialized(c))) {
+    } else if !cands.iter().any(|c| looks_secret(&serialized(c))) {
         m.replay(s, &query, &cands, None, true);
+    } else {
+        m.report.labels.rejected_secret += 1;
     }
 }
 
@@ -209,6 +263,7 @@ pub fn mine(log: &LedgerLog, demos: &[Demo]) -> Mined {
     m.report.feedback = log.feedback.len();
     m.report.malformed_lines = log.malformed;
     let fb = log.latest_feedback();
+    let idx = Confirmations::index(log);
     for s in &log.steps {
         let f = fb.get(&s.key()).copied();
         if let Some(r) = &s.reason {
@@ -217,7 +272,7 @@ pub fn mine(log: &LedgerLog, demos: &[Demo]) -> Mined {
         if let Some(f) = f.filter(|f| matches!(f.label.as_str(), "wrong_target" | "should_escalate")) {
             m.failure(&f.label, s);
         }
-        label_step(&mut m, log, s, f);
+        label_step(&mut m, &idx, s, f);
     }
     for d in demos {
         let o = d.origin.clone().or_else(|| d.url.as_deref().and_then(origin)).unwrap_or_else(|| "unknown".into());

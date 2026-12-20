@@ -76,7 +76,7 @@ fn active_bundle_platt_and_thresholds_drive_the_gate_and_bundle_id_is_logged() {
     let mut m = sample("b-engine", 0.9, 0.2);
     m.platt = Platt { a: -2.0, b: 0.0 };
     m.thresholds = Thresholds { tau_abs: 0.7, tau_margin: 0.3, tau_none: 0.2 };
-    st.create(m).unwrap();
+    st.create(m, None).unwrap();
     st.promote("b-engine").unwrap();
     let policy = Policy::from_store_root(&st.root);
     assert_eq!(policy.bundle_id.as_deref(), Some("b-engine"));

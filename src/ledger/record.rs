@@ -1,5 +1,5 @@
-use super::redact::{ValueShape, strip_url};
-use crate::dom::candidates::Candidate;
+use super::redact::{ValueShape, looks_secret, strip_url};
+use crate::dom::candidates::{Candidate, sanitize};
 use crate::pick::gate::Mode;
 use crate::pick::wire::PickResponse;
 use serde::Serialize;
@@ -38,6 +38,8 @@ pub struct StepRecord {
     pub query: Option<String>,
     pub within: Option<String>,
     pub pick: Option<PickResponse>,
+    pub key: Option<String>,
+    pub confirm_source: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -58,8 +60,12 @@ pub fn now_ms() -> u128 {
 }
 
 pub fn candidate_log(cands: &[Candidate], top_p: Option<f64>, text_allowed: bool) -> CandidateLog {
-    if text_allowed {
-        CandidateLog::Text(cands.iter().map(|c| format!("{} {} | {} | {} | {}", c.id, c.role, c.name, c.ancestor, c.state)).collect())
+    let lines: Vec<String> = cands
+        .iter()
+        .map(|c| format!("{} {} | {} | {} | {}", sanitize(&c.id).replace(' ', ""), sanitize(&c.role), sanitize(&c.name), sanitize(&c.ancestor), sanitize(&c.state)))
+        .collect();
+    if text_allowed && !lines.iter().any(|l| looks_secret(l)) {
+        CandidateLog::Text(lines)
     } else {
         CandidateLog::Metrics { count: cands.len(), top_p }
     }
@@ -80,5 +86,14 @@ mod tests {
         assert!(shown.contains("Save") && !shown.contains("\"v\"") && !shown.contains("| v"));
         let hidden = serde_json::to_string(&candidate_log(&[c], Some(0.9), false)).unwrap();
         assert_eq!(hidden, r#"{"count":1,"top_p":0.9}"#);
+    }
+
+    #[test]
+    fn pipes_and_newlines_cannot_forge_candidate_fields() {
+        let c = Candidate { id: "e1".into(), role: "button".into(), name: "Save | evil\nrole".into(), ancestor: "A|B".into(), state: String::new(), value: None, lexical: 1.0, order: 0 };
+        assert_eq!(c.serialized(), "button | Save evil role | A B |  | ");
+        let CandidateLog::Text(lines) = candidate_log(&[c], None, true) else { panic!() };
+        let parsed = crate::ledger::read::LoggedCandidate::parse(&lines[0]).unwrap();
+        assert_eq!((parsed.name.as_str(), parsed.ancestor.as_str()), ("Save   evil role", "A B"));
     }
 }

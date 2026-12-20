@@ -35,7 +35,33 @@ pub struct CanaryReport {
     pub rollback: Option<Rollback>,
 }
 
-pub fn measure(log: &LedgerLog, bundle_id: Option<&str>, baseline: f64, window: usize, max_delta: f64) -> CanaryReport {
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Limits {
+    pub window: usize,
+    pub max_delta: f64,
+    pub min_samples: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits { window: WINDOW, max_delta: MAX_ERROR_RATE_DELTA, min_samples: MIN_SAMPLES }
+    }
+}
+
+impl Limits {
+    pub fn validate(&self) -> Result<(), String> {
+        if !(self.max_delta.is_finite() && (0.0..=1.0).contains(&self.max_delta)) {
+            return Err("max error-rate delta must be in [0,1]".into());
+        }
+        if self.min_samples == 0 || self.window < self.min_samples {
+            return Err(format!("window {} must be >= min samples {} (> 0)", self.window, self.min_samples));
+        }
+        Ok(())
+    }
+}
+
+pub fn measure(log: &LedgerLog, bundle_id: Option<&str>, baseline: f64, limits: Limits) -> CanaryReport {
+    let Limits { window, max_delta, min_samples } = limits;
     let feedback = log.latest_feedback();
     let auto: Vec<_> = log.steps.iter().filter(|s| s.is_auto() && s.bundle_id.as_deref() == bundle_id).collect();
     let recent = &auto[auto.len().saturating_sub(window)..];
@@ -54,7 +80,7 @@ pub fn measure(log: &LedgerLog, bundle_id: Option<&str>, baseline: f64, window: 
     let observed = recent.len();
     let error_rate = if observed == 0 { 0.0 } else { errors.total() as f64 / observed as f64 };
     let delta = error_rate - baseline;
-    let insufficient = observed < MIN_SAMPLES.min(window.max(1));
+    let insufficient = observed < min_samples;
     CanaryReport {
         bundle_id: bundle_id.map(String::from),
         window,
@@ -70,16 +96,23 @@ pub fn measure(log: &LedgerLog, bundle_id: Option<&str>, baseline: f64, window: 
     }
 }
 
-pub fn check(ledger_dir: &Path, bundle_root: &Path, window: usize, max_delta: f64) -> Result<CanaryReport, String> {
+pub fn check(ledger_dir: &Path, bundle_root: &Path, limits: Limits) -> Result<CanaryReport, String> {
+    limits.validate()?;
     let store = Store::open(bundle_root)?;
-    let current = store.current()?;
+    let current = match store.current() {
+        Ok(c) => c,
+        Err(e) => {
+            let rb = store.rollback(&format!("canary: current bundle unusable: {e}"))?;
+            return Err(format!("{e}; rolled back to {:?} and froze promotions", rb.restored));
+        }
+    };
     let log = read::load(ledger_dir)?;
     let baseline = current.as_ref().map(|m| m.eval_summary.wrong_accept_rate).unwrap_or(0.0);
-    let mut report = measure(&log, current.as_ref().map(|m| m.id.as_str()), baseline, window.max(1), max_delta);
+    let mut report = measure(&log, current.as_ref().map(|m| m.id.as_str()), baseline, limits);
     if report.regressed {
         let reason = format!(
             "canary: error rate {:.4} vs baseline {:.4} over {} auto steps exceeds +{:.4}",
-            report.error_rate, baseline, report.observed, max_delta
+            report.error_rate, baseline, report.observed, limits.max_delta
         );
         report.rollback = Some(store.rollback(&reason)?);
     }
@@ -118,14 +151,14 @@ mod tests {
         let root = scratch("canary-ok");
         let ledger = root.join("ledger");
         let st = Store::open(&root.join("bundles")).unwrap();
-        st.create(sample("b1", 0.9, 0.2)).unwrap();
-        st.create(sample("b2", 0.9, 0.2)).unwrap();
+        st.create(sample("b1", 0.9, 0.2), None).unwrap();
+        st.create(sample("b2", 0.9, 0.2), None).unwrap();
         st.promote("b1").unwrap();
         st.promote("b2").unwrap();
         write_ledger(&ledger, "b2", 250, 0, &[3]);
-        let r = check(&ledger, &st.root, WINDOW, MAX_ERROR_RATE_DELTA).unwrap();
+        let r = check(&ledger, &st.root, Limits::default()).unwrap();
         assert_eq!((r.observed, r.errors.wrong_feedback, r.regressed), (200, 0, false), "{r:?}");
-        assert_eq!(st.current_id().as_deref(), Some("b2"));
+        assert_eq!(st.current_id().unwrap().as_deref(), Some("b2"));
         assert!(st.frozen().is_none());
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -135,20 +168,20 @@ mod tests {
         let root = scratch("canary-bad");
         let ledger = root.join("ledger");
         let st = Store::open(&root.join("bundles")).unwrap();
-        st.create(sample("good", 0.9, 0.2)).unwrap();
-        st.create(sample("degraded", 0.91, 0.2)).unwrap();
+        st.create(sample("good", 0.9, 0.2), None).unwrap();
+        st.create(sample("degraded", 0.91, 0.2), None).unwrap();
         st.promote("good").unwrap();
         st.promote("degraded").unwrap();
         write_ledger(&ledger, "degraded", 220, 10, &[211, 213, 215]);
-        let r = check(&ledger, &st.root, WINDOW, MAX_ERROR_RATE_DELTA).unwrap();
+        let r = check(&ledger, &st.root, Limits::default()).unwrap();
         assert!(r.regressed && r.observed == 200, "{r:?}");
         assert_eq!((r.errors.no_effect, r.errors.wrong_feedback), (20, 3));
         let rb = r.rollback.unwrap();
         assert_eq!((rb.from.as_deref(), rb.restored.as_deref()), (Some("degraded"), Some("good")));
-        assert_eq!(st.current_id().as_deref(), Some("good"));
+        assert_eq!(st.current_id().unwrap().as_deref(), Some("good"));
         assert!(st.frozen().unwrap().reason.starts_with("canary:"));
         assert!(st.promote("degraded").unwrap_err().contains("frozen"));
-        let again = check(&ledger, &st.root, WINDOW, MAX_ERROR_RATE_DELTA).unwrap();
+        let again = check(&ledger, &st.root, Limits::default()).unwrap();
         assert!(!again.regressed && again.observed == 0 && again.rollback.is_none());
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -157,7 +190,28 @@ mod tests {
     fn small_samples_never_trigger() {
         let mut log = LedgerLog::default();
         log.parse_into(&json!({"kind":"step","ts_ms":1,"run_id":"r","mode":"auto_accept","picker":"socket:/p","reason":"no_effect","bundle_id":"b","auto_accepted":true}).to_string());
-        let r = measure(&log, Some("b"), 0.0, WINDOW, MAX_ERROR_RATE_DELTA);
+        let r = measure(&log, Some("b"), 0.0, Limits::default());
         assert!(r.insufficient && !r.regressed && r.error_rate == 1.0);
+        let tiny = Limits { window: 1, min_samples: 1, ..Limits::default() };
+        assert!(measure(&log, Some("b"), 0.0, tiny).regressed);
+        assert!(Limits { max_delta: -0.1, ..Limits::default() }.validate().is_err());
+        assert!(Limits { window: 10, ..Limits::default() }.validate().is_err());
+    }
+
+    #[test]
+    fn unusable_current_bundle_rolls_back_and_freezes() {
+        let root = scratch("canary-tamper");
+        let st = Store::open(&root.join("bundles")).unwrap();
+        st.create(sample("good", 0.9, 0.2), None).unwrap();
+        st.create(sample("bad", 0.9, 0.2), None).unwrap();
+        st.promote("good").unwrap();
+        st.promote("bad").unwrap();
+        std::fs::remove_dir_all(st.root.join("bad")).unwrap();
+        write_ledger(&root.join("ledger"), "bad", 5, 0, &[]);
+        let e = check(&root.join("ledger"), &st.root, Limits::default()).unwrap_err();
+        assert!(e.contains("rolled back"), "{e}");
+        assert_eq!(st.current_id().unwrap().as_deref(), Some("good"));
+        assert!(st.frozen().is_some());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

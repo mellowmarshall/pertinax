@@ -68,6 +68,9 @@ pub fn fit_platt(pairs: &[(f64, bool)]) -> Result<Fit, String> {
         }
         let da = -(hbb * ga - hab * gb) / det;
         let db = -(-hab * ga + haa * gb) / det;
+        if !(da.is_finite() && db.is_finite()) {
+            break;
+        }
         let gd = ga * da + gb * db;
         let mut step = 1.0;
         let mut moved = false;
@@ -82,11 +85,17 @@ pub fn fit_platt(pairs: &[(f64, bool)]) -> Result<Fit, String> {
             step *= 0.5;
         }
         if !moved {
-            converged = true;
             break;
         }
     }
-    Ok(Fit { platt: Platt { a, b }, n_pos, n_neg, iterations, converged, nll: f })
+    let platt = Platt { a, b };
+    if !platt.valid() || !f.is_finite() {
+        return Err(format!("Platt fit diverged (a={a}, b={b})"));
+    }
+    if !converged {
+        return Err(format!("Platt fit did not converge in {iterations} iterations"));
+    }
+    Ok(Fit { platt, n_pos, n_neg, iterations, converged, nll: f })
 }
 
 pub fn pairs(items: &[ReplayItem]) -> Vec<(f64, bool)> {
@@ -169,15 +178,21 @@ pub fn search_thresholds(items: &[ReplayItem], platt: Platt, base: Thresholds, m
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Calibration {
-    pub fit: Fit,
+    pub fit: Option<Fit>,
+    pub platt: Platt,
     pub search: Search,
 }
 
 pub fn calibrate(items: &[ReplayItem], max_upper: f64) -> Result<Calibration, String> {
     let labeled: Vec<ReplayItem> = items.iter().filter(|i| i.correct.is_some() || !i.confirm).cloned().collect();
-    let fit = fit_platt(&pairs(&labeled))?;
-    let search = search_thresholds(&labeled, fit.platt, Thresholds::DEFAULT, max_upper);
-    Ok(Calibration { fit, search })
+    if labeled.is_empty() {
+        return Err("no labeled replay items".into());
+    }
+    let needs_platt = labeled.iter().any(|i| Family::of(&i.response.model) == Family::Gte);
+    let fit = needs_platt.then(|| fit_platt(&pairs(&labeled))).transpose()?;
+    let platt = fit.as_ref().map(|f| f.platt).unwrap_or(Platt::IDENTITY_SIGMOID);
+    let search = search_thresholds(&labeled, platt, Thresholds::DEFAULT, max_upper);
+    Ok(Calibration { fit, platt, search })
 }
 
 #[cfg(test)]
@@ -235,10 +250,25 @@ mod tests {
         assert!(cal.search.feasible, "{:?}", cal.search);
         assert!(cal.search.wrong_upper_95 <= MAX_WRONG_UPPER);
         assert!(cal.search.tally.accepted >= 700, "{:?}", cal.search.tally);
-        let loose = Policy { platt: cal.fit.platt, thresholds: Thresholds { tau_abs: 0.5, tau_margin: 0.0, tau_none: 0.2 }, ..Policy::builtin() };
+        let loose = Policy { platt: cal.platt, thresholds: Thresholds { tau_abs: 0.5, tau_margin: 0.0, tau_none: 0.2 }, ..Policy::builtin() };
         let prepared: Vec<_> = items.iter().map(prepare).collect();
         assert!(tally(&prepared, &loose).upper() > MAX_WRONG_UPPER);
         let few: Vec<_> = items[..50].to_vec();
-        assert!(!search_thresholds(&few, cal.fit.platt, Thresholds::DEFAULT, MAX_WRONG_UPPER).feasible);
+        assert!(!search_thresholds(&few, cal.platt, Thresholds::DEFAULT, MAX_WRONG_UPPER).feasible);
+    }
+
+    #[test]
+    fn laya_only_sets_skip_platt_and_still_search_thresholds() {
+        let items: Vec<_> = (0..400)
+            .map(|_| {
+                let mut i = item("Save", &["Save", "Store"], &[], Some(0));
+                i.response.model = "laya-browser".into();
+                i.response.scores = vec![0.97, 0.02];
+                i
+            })
+            .collect();
+        let cal = calibrate(&items, MAX_WRONG_UPPER).unwrap();
+        assert!(cal.fit.is_none() && cal.search.feasible && cal.search.tally.accepted == 400, "{cal:?}");
+        assert!(calibrate(&[], MAX_WRONG_UPPER).is_err());
     }
 }

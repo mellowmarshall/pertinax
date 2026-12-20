@@ -37,15 +37,16 @@ pub struct Halt {
     pub picker: String,
     pub timing: Option<PickTiming>,
     pub response: Option<PickResponse>,
+    pub confirm_source: Option<&'static str>,
 }
 
 impl Halt {
     pub fn new(reason: Reason, detail: impl Into<Option<String>>) -> Halt {
-        Halt { reason, detail: detail.into(), page_text: None, candidates: Vec::new(), probs: Vec::new(), would_pick: None, opaque: Vec::new(), picker: String::new(), timing: None, response: None }
+        Halt { reason, detail: detail.into(), page_text: None, candidates: Vec::new(), probs: Vec::new(), would_pick: None, opaque: Vec::new(), picker: String::new(), timing: None, response: None, confirm_source: None }
     }
 
     fn confirm(h: ConfirmHit, candidates: &[Candidate]) -> Box<Halt> {
-        Box::new(Halt { candidates: candidates.to_vec(), ..Halt::new(Reason::ConfirmRequired, format!("{} matched `{}`", h.source, h.term)) })
+        Box::new(Halt { candidates: candidates.to_vec(), confirm_source: Some(h.source), ..Halt::new(Reason::ConfirmRequired, format!("{} matched `{}`", h.source, h.term)) })
     }
 }
 
@@ -88,7 +89,7 @@ fn post_pick_confirm(d: &mut dyn Driver, tab: &str, step: &Step, c: &Candidate, 
     match act::field_meta(d, tab, &c.id) {
         Some(meta) => confirm::check_field(a, &meta).map(|h| Halt::confirm(h, cands)),
         None if a.explicit_ref && a.secret => None,
-        None => Some(Box::new(Halt { candidates: cands.to_vec(), ..Halt::new(Reason::ConfirmRequired, "field metadata unavailable; fail closed".to_string()) })),
+        None => Some(Box::new(Halt { candidates: cands.to_vec(), confirm_source: Some("field_unavailable"), ..Halt::new(Reason::ConfirmRequired, "field metadata unavailable; fail closed".to_string()) })),
     }
 }
 

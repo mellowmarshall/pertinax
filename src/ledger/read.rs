@@ -41,6 +41,8 @@ pub struct LedgerStep {
     pub query: Option<String>,
     pub within: Option<String>,
     pub pick: Option<PickResponse>,
+    pub key: Option<String>,
+    pub confirm_source: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

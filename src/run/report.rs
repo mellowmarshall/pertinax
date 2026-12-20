@@ -6,7 +6,8 @@ use crate::dom::diff::{Outcome, SnapshotDiff};
 use crate::grammar::step::{Step, TargetSpec, ValueSpec, Verb};
 use crate::handoff::packet::Packet;
 use crate::ledger::record::{self, StepRecord};
-use crate::ledger::redact::{redact_lines, value_shape};
+use crate::ledger::redact::{looks_secret, redact_lines, value_shape};
+use crate::safety::confirm::is_activation_key;
 use crate::pick::gate::{Mode, Verdict};
 use crate::pick::wire::PickResponse;
 use serde::Serialize;
@@ -66,6 +67,7 @@ pub struct StepCtx {
     pub response: Option<PickResponse>,
     pub auto_accepted: bool,
     pub bundle_id: Option<String>,
+    pub confirm_source: Option<&'static str>,
 }
 
 pub fn sensitive_value(step: &Step) -> Option<String> {
@@ -105,13 +107,39 @@ pub fn scrub(rep: &mut StepReport, value: &str) {
     }
 }
 
+fn is_secret_step(step: &Step) -> bool {
+    matches!(step.value, Some(ValueSpec::Secret { .. }))
+}
+
 fn loggable(text: Option<&str>, step: &Step, text_ok: bool) -> Option<String> {
     let secret = sensitive_value(step);
-    text.filter(|t| text_ok && secret.as_deref().is_none_or(|v| !t.contains(v))).map(|t| t.chars().take(256).collect())
+    text.filter(|t| text_ok && !is_secret_step(step) && !looks_secret(t) && secret.as_deref().is_none_or(|v| !t.contains(v))).map(|t| t.chars().take(256).collect())
+}
+
+fn scrubbed(cands: &[Candidate], value: Option<&str>) -> Vec<Candidate> {
+    let mut out = cands.to_vec();
+    if let Some(v) = value {
+        for c in out.iter_mut() {
+            for f in [&mut c.name, &mut c.ancestor, &mut c.state] {
+                scrub_text(f, v);
+            }
+            c.value = None;
+        }
+    }
+    out
+}
+
+fn press_key(step: &Step) -> Option<String> {
+    match (&step.value, step.verb) {
+        (Some(ValueSpec::Literal(k)), Verb::Press) if is_activation_key(k) => Some(k.chars().take(24).collect()),
+        _ => None,
+    }
 }
 
 pub fn record(run_id: &str, step: &Step, rep: &StepReport, reason: Option<Reason>, ctx: &StepCtx, text_ok: bool) -> StepRecord {
     let target = step.target.as_ref();
+    let text_ok = text_ok && !is_secret_step(step);
+    let cands = scrubbed(&ctx.candidates, sensitive_value(step).as_deref());
     StepRecord {
         kind: "step",
         ts_ms: record::now_ms(),
@@ -135,13 +163,15 @@ pub fn record(run_id: &str, step: &Step, rep: &StepReport, reason: Option<Reason
         pick_ms: ctx.timing.as_ref().map(|t| t.wall_ms),
         model_ms: ctx.timing.as_ref().and_then(|t| t.model_ms),
         value: step.value.as_ref().map(|v| value_shape(v.class(), v.resolve().as_deref())),
-        candidates: record::candidate_log(&ctx.candidates, ctx.top_p, text_ok),
+        candidates: record::candidate_log(&cands, ctx.top_p, text_ok),
         latency_ms: rep.latency_ms,
         bundle_id: ctx.bundle_id.clone(),
         auto_accepted: ctx.auto_accepted,
         query: loggable(target.and_then(TargetSpec::query_text), step, text_ok),
         within: loggable(target.and_then(TargetSpec::within), step, text_ok),
         pick: ctx.response.clone(),
+        key: press_key(step),
+        confirm_source: ctx.confirm_source,
     }
 }
 
@@ -184,5 +214,41 @@ mod tests {
     fn non_fill_literal_values_are_not_treated_as_secret() {
         let step: Step = serde_json::from_value(serde_json::json!({"verb": "select", "target": "e4", "value": "Mexico"})).unwrap();
         assert!(sensitive_value(&step).is_none());
+    }
+
+    fn rep(verb: &'static str) -> StepReport {
+        StepReport { index: 0, verb, outcome: None, accepted_ref: None, picker: None, top_p: None, margin: None, pick_timing: None, readback: None, diff: None, escalation: None, latency_ms: 0, ledger_error: None }
+    }
+
+    fn cand(name: &str, state: &str) -> Candidate {
+        Candidate { id: "e3".into(), role: "textbox".into(), name: name.into(), ancestor: "Billing".into(), state: state.into(), value: Some("raw".into()), lexical: 1.0, order: 0 }
+    }
+
+    #[test]
+    fn secret_steps_never_log_query_within_or_candidate_text() {
+        let step: Step = serde_json::from_value(serde_json::json!({"verb": "fill", "target": {"text": "Card holder", "within": "Billing"}, "value": {"secret": "holder"}})).unwrap();
+        let ctx = StepCtx { candidates: vec![cand("Card holder", "")], ..StepCtx::default() };
+        let r = serde_json::to_value(record("r", &step, &rep("fill"), None, &ctx, true)).unwrap();
+        assert_eq!((r["query"].clone(), r["within"].clone()), (serde_json::Value::Null, serde_json::Value::Null));
+        assert_eq!(r["candidates"]["count"], 1);
+    }
+
+    #[test]
+    fn literal_values_are_scrubbed_from_candidates_and_secret_looking_text_is_dropped() {
+        let step: Step = serde_json::from_value(serde_json::json!({"verb": "fill", "target": {"text": "Holder"}, "value": "Ada QX7 Lovelace"})).unwrap();
+        let ctx = StepCtx { candidates: vec![cand("Holder", "Ada QX7 Lovelace")], ..StepCtx::default() };
+        let out = serde_json::to_string(&record("r", &step, &rep("fill"), None, &ctx, true)).unwrap();
+        assert!(!out.contains("QX7") && out.contains("[redacted]") && out.contains(r#""query":"Holder""#), "{out}");
+        let leaky: Step = serde_json::from_value(serde_json::json!({"verb": "click", "target": {"text": "ghp_abcdefghijklmnopqrstuvwxyz0123", "within": "4111 1111 1111 1111"}})).unwrap();
+        let ctx = StepCtx { candidates: vec![cand("Pay", "4111 1111 1111 1111")], ..StepCtx::default() };
+        let r = serde_json::to_value(record("r", &leaky, &rep("click"), None, &ctx, true)).unwrap();
+        assert!(r["query"].is_null() && r["within"].is_null() && r["candidates"]["count"] == 1, "{r}");
+    }
+
+    #[test]
+    fn only_activation_keys_are_logged() {
+        let press = |k: &str| serde_json::from_value::<Step>(serde_json::json!({"verb": "press", "value": k})).unwrap();
+        assert_eq!(press_key(&press("Enter")).as_deref(), Some("Enter"));
+        assert_eq!(press_key(&press("hunter2")), None);
     }
 }

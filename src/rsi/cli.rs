@@ -4,7 +4,7 @@ use super::mine::{load_demos, mine};
 use super::promote::promote;
 use super::replay;
 use crate::args::{Args, print_json};
-use crate::bundle::canary::{self, MAX_ERROR_RATE_DELTA, WINDOW};
+use crate::bundle::canary::{self, Limits};
 use crate::bundle::manifest::Manifest;
 use crate::bundle::store::{self, Store};
 use crate::ledger::fsguard::{self, read_private, secure_root, write_private};
@@ -18,8 +18,8 @@ use std::process::ExitCode;
 pub const USAGE: &str = "  domstep rsi mine [--ledger DIR] [--import FILE]... [--out DIR]
   domstep rsi calibrate <replay.jsonl> [--max-upper P]
   domstep rsi eval <holdout.jsonl> [--bundle ID] [--platt A,B] [--tau-abs X] [--tau-margin Y] [--tau-none Z] [--suite-report FILE]
-  domstep rsi promote <candidate.json> [--holdout FILE] [--suite-report FILE]
-  domstep rsi canary [--ledger DIR] [--window N] [--max-delta D]";
+  domstep rsi promote <candidate.json | --from-dir DIR> [--holdout FILE] [--suite-report FILE]
+  domstep rsi canary [--ledger DIR] [--window N] [--max-delta D] [--min-samples N]";
 
 fn need(p: Option<PathBuf>, what: &str) -> Result<PathBuf, String> {
     p.ok_or_else(|| format!("set XDG_STATE_HOME or HOME (or the DOMSTEP_* override) for the {what}"))
@@ -71,7 +71,11 @@ fn eval_policy(a: &Args, st: Option<&Store>) -> Result<Policy, String> {
         (None, None) => Policy::builtin(),
     };
     if let Some(v) = a.get("platt") {
+        p.bundle_id = None;
         p.platt = Platt::parse(v).ok_or("--platt needs A,B")?;
+    }
+    if a.has("tau-abs") || a.has("tau-margin") || a.has("tau-none") {
+        p.bundle_id = None;
     }
     let t = &mut p.thresholds;
     t.tau_abs = a.num("tau-abs")?.unwrap_or(t.tau_abs);
@@ -97,25 +101,49 @@ fn cmd_eval(a: &Args) -> Result<ExitCode, String> {
 }
 
 fn cmd_promote(a: &Args) -> Result<ExitCode, String> {
-    let raw = read_private(positional(a, 1, "candidate.json")?, 1024 * 1024).map_err(|e| e.to_string())?;
+    let (manifest_path, source) = match a.get("from-dir") {
+        Some(d) => (Path::new(d).join("manifest.json"), Some(PathBuf::from(d))),
+        None => {
+            let p = positional(a, 1, "candidate.json or --from-dir")?;
+            (p.to_path_buf(), p.parent().map(Path::to_path_buf))
+        }
+    };
+    let raw = read_private(&manifest_path, 1024 * 1024).map_err(|e| e.to_string())?;
     let mut draft: Manifest = serde_json::from_slice(&raw).map_err(|e| format!("candidate manifest: {e}"))?;
     let suite = suite(a)?.or(draft.eval_summary.suite.take());
     if let Some(h) = a.get("holdout") {
-        let (items, _) = replay::load(Path::new(h))?;
+        let (items, malformed) = replay::load(Path::new(h))?;
+        if malformed > 0 {
+            return Err(format!("holdout has {malformed} malformed lines; refusing to promote"));
+        }
         let policy = Policy { platt: draft.platt, thresholds: draft.thresholds, ..Policy::builtin() };
         draft.eval_summary = evaluate(&items, &policy, suite);
     } else {
         draft.eval_summary.suite = suite;
     }
+    let source = source.filter(|_| draft.adapter_file.is_some());
     let st = Store::open(&bundle_root(a)?)?;
-    let d = promote(&st, draft)?;
+    let d = promote(&st, draft, source.as_deref())?;
     print_json(&d);
     Ok(if d.promoted { ExitCode::SUCCESS } else { ExitCode::from(3) })
 }
 
+fn count(a: &Args, k: &str, default: usize) -> Result<usize, String> {
+    match a.num(k)? {
+        None => Ok(default),
+        Some(v) if v >= 1.0 && v.fract() == 0.0 && v <= 1e9 => Ok(v as usize),
+        Some(_) => Err(format!("--{k} needs a positive integer")),
+    }
+}
+
 fn cmd_canary(a: &Args) -> Result<ExitCode, String> {
-    let window = a.num("window")?.map(|w| w.max(1.0) as usize).unwrap_or(WINDOW);
-    let r = canary::check(&ledger_dir(a)?, &bundle_root(a)?, window, a.num("max-delta")?.unwrap_or(MAX_ERROR_RATE_DELTA))?;
+    let d = Limits::default();
+    let limits = Limits {
+        window: count(a, "window", d.window)?,
+        max_delta: a.num("max-delta")?.unwrap_or(d.max_delta),
+        min_samples: count(a, "min-samples", d.min_samples)?,
+    };
+    let r = canary::check(&ledger_dir(a)?, &bundle_root(a)?, limits)?;
     print_json(&r);
     Ok(if r.rollback.is_some() { ExitCode::from(3) } else { ExitCode::SUCCESS })
 }
