@@ -123,3 +123,57 @@ fn demonstrate_imports_are_positives() {
     assert_eq!(m.report.labels.skipped_no_candidates, 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn override_needs_same_identity_within_window_and_should_escalate_conflicts() {
+    let late = OVERRIDE_WINDOW_MS + 100;
+    let moved = ["e2 button | Save | Shipping | ", "e5 link | Help | Footer | ", "e9 button | Cancel | Billing | "];
+    let l = log(&[
+        step(100, "late", json!({"outcome": "changed", "accepted_ref": "e2", "auto_accepted": true})),
+        feedback(101, "late", "wrong_target", Some("e5")),
+        step(100 + late, "fixlate", json!({"target_kind": "ref", "picker": "explicit-ref", "outcome": "confirmed", "accepted_ref": "e5", "query": null})),
+        step(10_000_000, "other", json!({"outcome": "changed", "accepted_ref": "e2", "auto_accepted": true})),
+        feedback(10_000_001, "other", "wrong_target", Some("e5")),
+        step(10_000_002, "fixother", json!({"target_kind": "ref", "picker": "explicit-ref", "outcome": "confirmed", "accepted_ref": "e5", "query": null, "candidates": moved})),
+        step(20_000_000, "esc", json!({"outcome": "confirmed", "accepted_ref": "e5", "auto_accepted": true})),
+        feedback(20_000_001, "esc", "should_escalate", None),
+    ]);
+    let m = mine(&l, &[]);
+    assert!(m.rows.iter().all(|r| r.label_source != "brain_override"), "{:?}", m.rows);
+    assert_eq!(m.report.labels.unverified_overrides, 2);
+    assert_eq!(m.report.labels.rejected_conflict, 1);
+    assert_eq!(m.report.labels.confirmed, 0);
+}
+
+#[test]
+fn rows_need_query_distinct_negatives_and_clean_within() {
+    let dup = ["e5 button | Save | Billing | ", "e6 button | Save | Billing | "];
+    let l = log(&[
+        step(1, "blank", json!({"outcome": "confirmed", "accepted_ref": "e5", "query": "   "})),
+        step(2, "dup", json!({"outcome": "confirmed", "accepted_ref": "e5", "candidates": dup})),
+        step(3, "within", json!({"outcome": "confirmed", "accepted_ref": "e5", "within": "token ghp_abcdefghijklmnopqrstuvwxyz0123"})),
+    ]);
+    let m = mine(&l, &[]);
+    assert!(m.rows.is_empty() && m.replay.is_empty());
+    let lb = &m.report.labels;
+    assert_eq!((lb.skipped_no_query, lb.skipped_no_negatives, lb.rejected_secret), (1, 1, 1));
+}
+
+#[test]
+fn confirm_cases_keep_empty_candidates_key_and_field_context() {
+    let l = log(&[
+        step(1, "pre", json!({"reason": "confirm_required", "query": "Delete account", "pick": null, "candidates": []})),
+        step(2, "press", json!({"verb": "press", "reason": "confirm_required", "query": "Card holder", "key": "Enter", "pick": null, "candidates": ["e3 textbox | Card holder | Billing | "]})),
+        step(3, "fill", json!({"verb": "fill", "reason": "confirm_required", "query": "Holder", "confirm_source": "field_autocomplete",
+            "candidates": ["e3 textbox | Holder | Billing | ", "e4 textbox | Notes | Billing | "],
+            "pick": {"scores": [], "logits": [5.0, -4.0], "model": "gte-reranker-modernbert-base"}})),
+    ]);
+    let m = mine(&l, &[]);
+    assert_eq!(m.replay.len(), 3);
+    assert!(m.replay.iter().all(|r| r.confirm && r.correct.is_none()));
+    assert!(m.replay[0].candidates.is_empty());
+    assert_eq!(m.replay[1].key.as_deref(), Some("Enter"));
+    assert!(m.replay[2].field_sensitive && m.replay[1].key.is_some() && !m.replay[1].field_sensitive);
+    let s = crate::rsi::eval::evaluate(&m.replay, &crate::pick::policy::Policy::builtin(), None);
+    assert_eq!((s.confirm_cases, s.confirm_misses), (3, 0), "{s:?}");
+}

@@ -19,6 +19,10 @@ pub struct Candidate {
     pub order: usize,
 }
 
+pub fn sanitize(s: &str) -> String {
+    s.replace(['|', '\r', '\n', '\t'], " ")
+}
+
 impl Candidate {
     fn from_element(e: &Element, lexical: f64) -> Candidate {
         Candidate {
@@ -44,7 +48,8 @@ impl Candidate {
         let mut budget = MAX_TOKENS.saturating_sub(4);
         let mut out = Vec::with_capacity(5);
         for f in fields {
-            let words: Vec<&str> = f.split_whitespace().collect();
+            let clean = sanitize(f);
+            let words: Vec<&str> = clean.split_whitespace().collect();
             let take = words.len().min(budget);
             budget -= take;
             out.push(words[..take].join(" "));

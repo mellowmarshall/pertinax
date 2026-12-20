@@ -31,11 +31,14 @@ pub fn clopper_pearson_upper_95(k: u64, n: u64) -> f64 {
         return 1.0;
     }
     if k == 0 {
-        return 1.0 - ALPHA_HALF.powf(1.0 / n as f64);
+        return -(ALPHA_HALF.ln() / n as f64).exp_m1();
     }
     let (mut lo, mut hi) = (k as f64 / n as f64, 1.0);
-    for _ in 0..200 {
+    while hi - lo > 1e-15 {
         let mid = 0.5 * (lo + hi);
+        if mid <= lo || mid >= hi {
+            break;
+        }
         if binom_cdf(k, n, mid) > ALPHA_HALF {
             lo = mid;
         } else {
@@ -67,7 +70,7 @@ mod tests {
     fn clopper_pearson_zero_failures_is_exact() {
         let u300 = clopper_pearson_upper_95(0, 300);
         let u369 = clopper_pearson_upper_95(0, 369);
-        assert!((u300 - (1.0 - 0.025f64.powf(1.0 / 300.0))).abs() < 1e-15 && (u300 * 1e4).round() / 1e4 == 0.0122, "{u300}");
+        assert!((u300 - (1.0 - 0.025f64.powf(1.0 / 300.0))).abs() < 1e-12 && (u300 * 1e4).round() / 1e4 == 0.0122, "{u300}");
         assert!(u369 <= 0.00995 && u369 > 0.0099, "{u369}");
         assert!(clopper_pearson_upper_95(0, 367) > 0.01 && clopper_pearson_upper_95(0, 368) <= 0.01);
         assert_eq!(clopper_pearson_upper_95(0, 0), 1.0);

@@ -56,9 +56,7 @@ pub fn evaluate(items: &[ReplayItem], policy: &Policy, suite: Option<SuiteSummar
 pub fn load_suite(path: &Path) -> Result<SuiteSummary, String> {
     let raw = read_private(path, 1024 * 1024).map_err(|e| e.to_string())?;
     let s: SuiteSummary = serde_json::from_slice(&raw).map_err(|e| format!("suite report: {e}"))?;
-    if s.wrong > s.auto_steps || s.succeeded > s.tasks {
-        return Err("suite report counts are inconsistent".into());
-    }
+    s.validate()?;
     Ok(s)
 }
 

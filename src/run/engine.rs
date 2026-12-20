@@ -143,6 +143,7 @@ impl<'a> Engine<'a> {
                 if h.response.is_some() {
                     ctx.response = h.response.clone();
                 }
+                ctx.confirm_source = h.confirm_source;
                 ctx.top_p = h.would_pick.as_ref().map(|p| p.p);
                 ctx.margin = h.would_pick.as_ref().map(|p| p.margin);
                 ctx.would_pick = h.would_pick.as_ref().map(|p| p.id.clone());

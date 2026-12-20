@@ -40,6 +40,10 @@ pub struct ReplayItem {
     pub latency_ms: Option<f64>,
     #[serde(default)]
     pub origin: Option<String>,
+    #[serde(default)]
+    pub key: Option<String>,
+    #[serde(default)]
+    pub field_sensitive: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -56,7 +60,7 @@ pub struct Prepared<'a> {
 }
 
 fn ask(item: &ReplayItem) -> Ask<'_> {
-    Ask { query: Some(&item.query), within: item.within.as_deref(), key: None, explicit_ref: false, secret: false }
+    Ask { query: Some(&item.query), within: item.within.as_deref(), key: item.key.as_deref(), explicit_ref: false, secret: false }
 }
 
 fn target(c: &Candidate) -> Target<'_> {
@@ -81,8 +85,11 @@ pub fn prepare(item: &ReplayItem) -> Prepared<'_> {
         })
         .collect();
     let a = ask(item);
-    let confirm_on: Vec<bool> = cands.iter().map(|c| confirm::check(item.verb, a, Some(target(c))).is_some()).collect();
-    let confirm_pre = confirm::check(item.verb, a, None).is_some() || cands.iter().zip(&confirm_on).any(|(c, hit)| *hit && c.lexical >= CONFIRM_LEXICAL_FLOOR);
+    let field = item.verb == Verb::Fill && item.field_sensitive;
+    let confirm_on: Vec<bool> = cands.iter().map(|c| field || confirm::check(item.verb, a, Some(target(c))).is_some()).collect();
+    let pre = if item.verb == Verb::Press { Ask { key: None, ..a } } else { a };
+    let confirm_pre = confirm::check(item.verb, pre, None).is_some()
+        || cands.iter().zip(&confirm_on).any(|(c, hit)| *hit && c.lexical >= CONFIRM_LEXICAL_FLOOR && confirm::check(item.verb, a, Some(target(c))).is_some());
     Prepared { item, cands, confirm_pre, confirm_on }
 }
 
@@ -117,8 +124,8 @@ impl Prepared<'_> {
 }
 
 fn consistent(i: &ReplayItem) -> bool {
-    let r = &i.response;
-    r.scores.len() == i.candidates.len() || r.logits.len() == i.candidates.len() || (i.confirm && r.scores.is_empty() && r.logits.is_empty())
+    let n = gate::raw_values(&i.response).len();
+    n == i.candidates.len() || (i.confirm && n == 0)
 }
 
 pub fn parse_jsonl(text: &str) -> (Vec<ReplayItem>, usize) {
@@ -154,6 +161,8 @@ pub fn item(query: &str, names: &[&str], logits: &[f64], correct: Option<usize>)
         confirm: false,
         latency_ms: Some(25.0),
         origin: Some("http://127.0.0.1:1".into()),
+        key: None,
+        field_sensitive: false,
     }
 }
 
@@ -174,6 +183,14 @@ mod tests {
         let hidden = item("Continue", &["Pay now", "Back"], &[5.0, -4.0], Some(0));
         assert_eq!(prepare(&hidden).decide(&p).0, Outcome::Escalated(Reason::ConfirmRequired));
         assert_eq!(prepare(&low).top1(&p).as_deref(), Some("e0"));
+        let mut card = item("Holder", &["Holder", "Notes"], &[5.0, -4.0], Some(0));
+        card.verb = Verb::Fill;
+        assert_eq!(prepare(&card).decide(&p).0, Outcome::Accepted("e0".into()));
+        card.field_sensitive = true;
+        assert_eq!(prepare(&card).decide(&p).0, Outcome::Escalated(Reason::ConfirmRequired));
+        let mut empty = item("Delete account", &[], &[], None);
+        empty.confirm = true;
+        assert_eq!(prepare(&empty).decide(&p).0, Outcome::Escalated(Reason::ConfirmRequired));
     }
 
     #[test]
@@ -181,8 +198,11 @@ mod tests {
         let good = serde_json::to_string(&item("a", &["a"], &[1.0], Some(0))).unwrap();
         let mut bad = item("a", &["a", "b"], &[1.0], Some(0));
         bad.response.logits = vec![1.0];
-        let text = format!("{good}\n{}\nnot json\n", serde_json::to_string(&bad).unwrap());
+        let mut wrong_family = item("a", &["a", "b"], &[1.0, 2.0], Some(0));
+        wrong_family.response.scores = vec![0.1, 0.9];
+        wrong_family.response.logits = vec![1.0];
+        let text = format!("{good}\n{}\n{}\nnot json\n", serde_json::to_string(&bad).unwrap(), serde_json::to_string(&wrong_family).unwrap());
         let (items, n_bad) = parse_jsonl(&text);
-        assert_eq!((items.len(), n_bad), (1, 2));
+        assert_eq!((items.len(), n_bad), (1, 3));
     }
 }
