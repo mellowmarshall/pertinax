@@ -1,7 +1,9 @@
 use super::escalate::{self, Reason};
 use super::report::{self, ResolveReport, RunReport, StepCtx, StepReport};
 use super::resolve::{self, Halt};
-use crate::browse::act::{self, Driver, Readback};
+use super::deliver::{self, Delivery};
+use crate::browse::act::{self, Driver, Readback, Scope};
+use crate::browse::activate::Activation;
 use crate::browse::snapshot::Snapshot;
 use crate::dom::diff::{self, Outcome, SnapshotDiff};
 use crate::grammar::step::{Plan, Step, TargetSpec, Verb};
@@ -12,6 +14,7 @@ use crate::ledger::writer::Ledger;
 use crate::pick::gate::{self, Mode};
 use crate::pick::policy::Policy;
 use crate::pick::wire::Picker;
+use crate::visual::{VisualRequest, VisualStatus, VisualTier};
 use std::time::Instant;
 
 pub struct Engine<'a> {
@@ -23,9 +26,11 @@ pub struct Engine<'a> {
     pub allow_origins: Vec<String>,
     pub auto_accept: bool,
     pub policy: Policy,
+    pub visual: Option<&'a mut dyn VisualTier>,
     tab: String,
     url: Option<String>,
     opened: bool,
+    truncated: bool,
 }
 
 type StepOk = (Outcome, Option<String>, Option<Readback>, Option<SnapshotDiff>);
@@ -41,7 +46,7 @@ pub fn new_run_id() -> String {
 
 impl<'a> Engine<'a> {
     pub fn new(driver: &'a mut dyn Driver, picker: &'a mut dyn Picker, hints: &'a dyn HintEncoder, ledger: Option<&'a mut Ledger>, policy: Policy) -> Engine<'a> {
-        Engine { driver, picker, hints, ledger, run_id: new_run_id(), allow_origins: Vec::new(), auto_accept: false, policy, tab: String::new(), url: None, opened: false }
+        Engine { driver, picker, hints, ledger, run_id: new_run_id(), allow_origins: Vec::new(), auto_accept: false, policy, visual: None, tab: String::new(), url: None, opened: false, truncated: false }
     }
 
     pub fn opened_tab(&self) -> Option<&str> {
@@ -103,6 +108,7 @@ impl<'a> Engine<'a> {
         self.refresh_url();
         let mut ctx = StepCtx { pre_url: self.url.clone(), mode: Some(self.mode()), bundle_id: self.policy.bundle_id.clone(), ..StepCtx::default() };
         let result = self.execute(step, &mut ctx);
+        let result = self.visual_fallback(step, result, &mut ctx);
         let mut rep = StepReport {
             index,
             verb: step.verb.as_str(),
@@ -117,6 +123,7 @@ impl<'a> Engine<'a> {
             escalation: None,
             latency_ms: t0.elapsed().as_millis() as u64,
             ledger_error: None,
+            visual: None,
         };
         let reason = match result {
             Ok((outcome, r, rb, d)) => {
@@ -155,6 +162,7 @@ impl<'a> Engine<'a> {
         rep.top_p = ctx.top_p;
         rep.margin = ctx.margin;
         rep.pick_timing = ctx.timing.clone();
+        rep.visual = ctx.visual.clone();
         if let Some(v) = report::sensitive_value(step) {
             report::scrub(&mut rep, &v);
         }
@@ -192,9 +200,19 @@ impl<'a> Engine<'a> {
     }
 
     fn snapshot(&mut self) -> Result<Snapshot, Box<Halt>> {
-        act::snapshot(self.driver, &self.tab)
-            .map(|(s, _)| s)
-            .map_err(|e| Box::new(Halt { page_text: Some(e), ..Halt::new(Reason::ToolError, "snapshot failed".to_string()) }))
+        let (s, raw) = act::snapshot(self.driver, &self.tab).map_err(|e| Box::new(Halt { page_text: Some(e), ..Halt::new(Reason::ToolError, "snapshot failed".to_string()) }))?;
+        self.truncated = act::truncated(&raw);
+        Ok(s)
+    }
+
+    fn scoped(&mut self, step: &Step, full: &Snapshot) -> Option<Snapshot> {
+        let scope = match step.target.as_ref()? {
+            TargetSpec::Ref(r) if full.by_ref(r).is_none() => Scope::Ref(r),
+            TargetSpec::Query { within: Some(w), .. } if self.truncated => Scope::Find(w),
+            TargetSpec::Query { text, .. } if !full.contains_text(text) => Scope::Find(text),
+            _ => return None,
+        };
+        act::scoped_snapshot(self.driver, &self.tab, &scope).filter(|s| !s.elements.is_empty())
     }
 
     fn execute(&mut self, step: &Step, ctx: &mut StepCtx) -> Result<StepOk, StepErr> {
@@ -216,7 +234,8 @@ impl<'a> Engine<'a> {
         }
         let before = self.snapshot().map_err(bare)?;
         let mode = self.mode();
-        let resolved = resolve::resolve(self.driver, &self.tab, &before, step, self.picker, mode, &self.policy).map_err(bare)?;
+        let scoped = self.scoped(step, &before);
+        let resolved = resolve::resolve(self.driver, &self.tab, scoped.as_ref().unwrap_or(&before), step, self.picker, mode, &self.policy).map_err(bare)?;
         ctx.candidates = resolved.candidates;
         ctx.picker = resolved.picker;
         ctx.timing = resolved.timing;
@@ -229,7 +248,10 @@ impl<'a> Engine<'a> {
             ctx.would_pick = v.would_pick.as_ref().map(|p| p.id.clone());
         }
         let before_url = self.url.clone();
-        let rb = act::dispatch(self.driver, &self.tab, step.verb, resolved.ref_id.as_deref(), value.as_deref(), step.timeout(), before_url.as_deref());
+        let role = resolved.ref_id.as_deref().and_then(|r| ctx.candidates.iter().find(|c| c.id == r)).map(|c| c.role.clone()).unwrap_or_default();
+        let probe = deliver::probe_for(self.driver, &self.tab, step.verb, resolved.ref_id.as_deref());
+        let job = Delivery { verb: step.verb, ref_id: resolved.ref_id.as_deref(), value: value.as_deref(), role: &role, probe, timeout_ms: step.timeout() };
+        let mut rb = deliver::send(self.driver, &self.tab, &job, before_url.as_deref());
         if let Some(r) = escalate::from_readback(&rb) {
             let page = rb.error.clone().or(rb.dialog.clone()).or(rb.challenge.clone());
             let h = Halt { page_text: page, ..Halt::new(r, format!("browse readback: {}", r.as_str())) };
@@ -238,19 +260,65 @@ impl<'a> Engine<'a> {
         if let Some(u) = &rb.url {
             self.url = Some(u.clone());
         }
+        deliver::check_fill(self.driver, &self.tab, &job, &mut rb);
         let after_url = self.url.clone();
         let cross_origin = before_url.as_deref().and_then(origin) != after_url.as_deref().and_then(origin);
         if rb.url_changed && expect.url.is_none() && (step.verb != Verb::Click || cross_origin) {
             let to = after_url.as_deref().map(strip_url).unwrap_or_default();
             return Err(Box::new((Box::new(Halt::new(Reason::UnexpectedNav, format!("navigated to {to}"))), Some(rb), None)));
         }
-        let after = self.snapshot().map_err(|h| Box::new((h, Some(rb.clone()), None)))?;
-        let d = diff::diff(&before, &after, before_url.as_deref(), after_url.as_deref());
-        match diff::classify(step.verb, &expect, &d, &rb, &after, after_url.as_deref()) {
+        let mut after = self.snapshot().map_err(|h| Box::new((h, Some(rb.clone()), None)))?;
+        let mut d = diff::diff(&before, &after, before_url.as_deref(), after_url.as_deref());
+        let mut outcome = diff::classify(step.verb, &expect, &d, &rb, &after, after_url.as_deref());
+        if outcome == Outcome::NoEffect && d.is_empty() && !rb.url_changed {
+            let act = deliver::redeliver(self.driver, &self.tab, &job, &rb);
+            if act != Activation::Failed {
+                rb.activation = Some("dom_fallback");
+            }
+            if let Activation::Dialog(t) = act {
+                rb.dialog = Some(t.clone());
+                let h = Halt { page_text: Some(t), ..Halt::new(Reason::JsDialog, "dom fallback opened a dialog".to_string()) };
+                return Err(Box::new((Box::new(h), Some(rb), Some(d))));
+            }
+            if act == Activation::Done {
+                self.refresh_url();
+                let now = self.url.clone();
+                if before_url.as_deref().and_then(origin) != now.as_deref().and_then(origin) {
+                    let to = now.as_deref().map(strip_url).unwrap_or_default();
+                    return Err(Box::new((halt(Reason::UnexpectedNav, &format!("navigated to {to}")), Some(rb), None)));
+                }
+                after = self.snapshot().map_err(|h| Box::new((h, Some(rb.clone()), None)))?;
+                d = diff::diff(&before, &after, before_url.as_deref(), now.as_deref());
+                rb.url_changed = d.url_changed;
+                outcome = diff::classify(step.verb, &expect, &d, &rb, &after, now.as_deref());
+            }
+        }
+        match outcome {
             Outcome::NoEffect => Err(Box::new((halt(Reason::NoEffect, "no dom, url or readback change"), Some(rb), Some(d)))),
             Outcome::Contradicted => Err(Box::new((halt(Reason::Contradicted, "page changed but expectation failed"), Some(rb), Some(d)))),
             o => Ok((o, resolved.ref_id, Some(rb), Some(d))),
         }
+    }
+
+    fn visual_fallback(&mut self, step: &Step, result: Result<StepOk, StepErr>, ctx: &mut StepCtx) -> Result<StepOk, StepErr> {
+        let Err(mut e) = result else { return result };
+        let Some(v) = self.visual.as_deref_mut() else { return Err(e) };
+        if e.0.reason != Reason::OpaqueSurface {
+            return Err(e);
+        }
+        let expect = step.expect();
+        let req = VisualRequest { reason: e.0.reason, verb: step.verb, query: step.target.as_ref().and_then(TargetSpec::query_text), expect: expect.text.as_deref(), budget_ms: step.timeout() };
+        let out = v.attempt(&req);
+        ctx.visual = Some(out.clone());
+        match (out.status, out.confirm_required) {
+            (VisualStatus::Confirmed, _) => return Ok((Outcome::Confirmed, None, None, None)),
+            (_, true) => {
+                e.0.reason = Reason::ConfirmRequired;
+                e.0.detail = Some("visual tier confirmation gate".into());
+            }
+            (s, false) => e.0.detail = Some(format!("{}; visual tier {}", e.0.detail.clone().unwrap_or_default(), s.as_str())),
+        }
+        Err(e)
     }
 
     pub fn resolve_only(&mut self, step: &Step) -> ResolveReport {
@@ -258,6 +326,7 @@ impl<'a> Engine<'a> {
         let mut ctx = StepCtx::default();
         let outcome = resolve::pre_snapshot_confirm(step).map(Err).unwrap_or_else(|| {
             let snap = self.snapshot()?;
+            let snap = self.scoped(step, &snap).unwrap_or(snap);
             resolve::resolve(self.driver, &self.tab, &snap, step, self.picker, Mode::AutoAccept, &self.policy)
         });
         let mut rep = ResolveReport { run_id: self.run_id.clone(), tab: self.tab.clone(), shadow: self.mode() == Mode::Shadow, accepted_ref: None, verdict: None, pick_timing: None, escalation: None };

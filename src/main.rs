@@ -1,5 +1,6 @@
 mod args;
 mod bench;
+mod bench_suite;
 mod browse;
 mod bundle;
 mod dom;
@@ -12,6 +13,8 @@ mod pick;
 mod rsi;
 mod run;
 mod safety;
+mod stdio_rpc;
+mod visual;
 
 use args::{Args, print_json};
 use browse::act;
@@ -29,6 +32,8 @@ const USAGE: &str = "usage:
   domstep snapshot <url> [--query TEXT] [--verb VERB] [--within TEXT]
   domstep run <plan.toml|plan.json> [--auto-accept] [--allow ORIGIN]... [--keep-tab]
   domstep bench <url> [--iterations N] [--query TEXT]
+  domstep bench-suite --dir DIR [--shadow] [--auto-accept] [--lexical]
+  domstep visual-check
   domstep rsi ... | domstep bundle ...   (see `domstep rsi` / `domstep bundle`)";
 
 fn open_ledger() -> Result<Ledger, ExitCode> {
@@ -93,7 +98,10 @@ fn cmd_run(a: &Args) -> Result<ExitCode, String> {
     let mut client = BrowseClient::spawn().map_err(|e| e.to_string())?;
     let policy = Policy::active();
     let mut picker = connect_picker(&policy.picker_mode);
-    let report = Engine::new(&mut client, picker.as_mut(), &NoHint, Some(&mut ledger), policy).run(&plan);
+    let mut visual = visual::tier_from_env();
+    let mut engine = Engine::new(&mut client, picker.as_mut(), &NoHint, Some(&mut ledger), policy);
+    engine.visual = visual.as_mut().map(|v| v as &mut dyn visual::VisualTier);
+    let report = engine.run(&plan);
     if !a.has("keep-tab") && plan.tab.is_none() && let Some(t) = &report.tab {
         act::close_tab(&mut client, t);
     }
@@ -114,6 +122,18 @@ fn cmd_bench(a: &Args) -> Result<(), String> {
     Ok(())
 }
 
+fn cmd_visual_check() -> Result<ExitCode, String> {
+    let Some(mut v) = visual::deskdive::DeskDiveVisual::from_env()? else {
+        print_json(&serde_json::json!({"visual": "disabled", "reason": "DOMSTEP_VISUAL_SWAY is not 1; opaque surfaces emit route=visual packets only"}));
+        return Ok(ExitCode::from(3));
+    };
+    let t0 = std::time::Instant::now();
+    let tools = v.tools().map_err(|e| format!("deskdive handshake: {e}"))?;
+    let ok = ["desktop_observe", "desktop_goal"].iter().all(|t| tools.iter().any(|x| x == t));
+    print_json(&serde_json::json!({"visual": "sway", "handshake_ms": t0.elapsed().as_millis() as u64, "tools": tools, "ok": ok}));
+    Ok(if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+}
+
 fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = raw.first() else {
@@ -126,6 +146,8 @@ fn main() -> ExitCode {
         "snapshot" => cmd_snapshot(&a).map(|_| ExitCode::SUCCESS),
         "run" => cmd_run(&a),
         "bench" => cmd_bench(&a).map(|_| ExitCode::SUCCESS),
+        "bench-suite" => bench_suite::cli(&a),
+        "visual-check" => cmd_visual_check(),
         "rsi" => rsi::cli::run(&a),
         "bundle" => bundle::cli::run(&a),
         _ => Err(USAGE.to_string()),

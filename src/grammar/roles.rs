@@ -55,6 +55,7 @@ pub const CONTEXT_ROLES: &[&str] = &[
     "tabpanel",
     "menu",
     "table",
+    "row",
     "list",
     "search",
     "article",

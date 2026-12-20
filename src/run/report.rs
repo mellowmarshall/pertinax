@@ -10,6 +10,7 @@ use crate::ledger::redact::{looks_secret, redact_lines, value_shape};
 use crate::safety::confirm::is_activation_key;
 use crate::pick::gate::{Mode, Verdict};
 use crate::pick::wire::PickResponse;
+use crate::visual::VisualOutcome;
 use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize)]
@@ -28,6 +29,8 @@ pub struct StepReport {
     pub latency_ms: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ledger_error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub visual: Option<VisualOutcome>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -68,6 +71,7 @@ pub struct StepCtx {
     pub auto_accepted: bool,
     pub bundle_id: Option<String>,
     pub confirm_source: Option<&'static str>,
+    pub visual: Option<VisualOutcome>,
 }
 
 pub fn sensitive_value(step: &Step) -> Option<String> {
@@ -172,6 +176,9 @@ pub fn record(run_id: &str, step: &Step, rep: &StepReport, reason: Option<Reason
         pick: ctx.response.clone(),
         key: press_key(step),
         confirm_source: ctx.confirm_source,
+        activation: rep.readback.as_ref().and_then(|r| r.activation),
+        visual_ms: ctx.visual.as_ref().map(|v| v.ms),
+        visual_status: ctx.visual.as_ref().map(|v| v.status.as_str()),
     }
 }
 
@@ -203,6 +210,7 @@ mod tests {
             escalation: Some(packet),
             latency_ms: 0,
             ledger_error: None,
+            visual: None,
         };
         scrub(&mut rep, &v);
         let out = serde_json::to_string(&rep).unwrap();
@@ -217,7 +225,7 @@ mod tests {
     }
 
     fn rep(verb: &'static str) -> StepReport {
-        StepReport { index: 0, verb, outcome: None, accepted_ref: None, picker: None, top_p: None, margin: None, pick_timing: None, readback: None, diff: None, escalation: None, latency_ms: 0, ledger_error: None }
+        StepReport { index: 0, verb, outcome: None, accepted_ref: None, picker: None, top_p: None, margin: None, pick_timing: None, readback: None, diff: None, escalation: None, latency_ms: 0, ledger_error: None, visual: None }
     }
 
     fn cand(name: &str, state: &str) -> Candidate {
