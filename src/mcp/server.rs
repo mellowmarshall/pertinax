@@ -7,6 +7,7 @@ use crate::handoff::packet::NoHint;
 use crate::ledger::record::{FeedbackRecord, now_ms};
 use crate::ledger::redact::parse_origin;
 use crate::ledger::writer::Ledger;
+use crate::pick::policy::Policy;
 use crate::pick::wire::connect_picker;
 use crate::run::engine::Engine;
 use serde_json::{Value, json};
@@ -126,9 +127,10 @@ impl Server {
         let plan = self.plan(args)?;
         let close = args["close_tab"].as_bool().unwrap_or(false);
         self.ensure_client()?;
-        let mut picker = connect_picker();
+        let policy = Policy::active();
+        let mut picker = connect_picker(&policy.picker_mode);
         let client = self.browse.as_mut().ok_or("browse unavailable")?;
-        let report = Engine::new(client, picker.as_mut(), &NoHint, Some(&mut self.ledger)).run(&plan);
+        let report = Engine::new(client, picker.as_mut(), &NoHint, Some(&mut self.ledger), policy).run(&plan);
         if close && plan.tab.is_none() && let Some(t) = &report.tab {
             act::close_tab(client, t);
         }
@@ -139,10 +141,11 @@ impl Server {
         let plan = self.plan(args)?;
         let step: Step = serde_json::from_value(json!({"verb": args["verb"], "target": args["target"], "value": args["value"]})).map_err(|e| format!("invalid step: {e}"))?;
         self.ensure_client()?;
-        let mut picker = connect_picker();
+        let policy = Policy::active();
+        let mut picker = connect_picker(&policy.picker_mode);
         let client = self.browse.as_mut().ok_or("browse unavailable")?;
         let (report, opened) = {
-            let mut engine = Engine::new(client, picker.as_mut(), &NoHint, None);
+            let mut engine = Engine::new(client, picker.as_mut(), &NoHint, None, policy);
             engine.attach(&plan)?;
             (engine.resolve_only(&step), engine.opened_tab().map(String::from))
         };

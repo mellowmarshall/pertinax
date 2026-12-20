@@ -21,7 +21,7 @@ pub struct PickRequest<'a> {
     pub mode: &'a str,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
 pub struct PickResponse {
     #[serde(default)]
     pub scores: Vec<f64>,
@@ -70,17 +70,9 @@ pub fn default_socket() -> Option<PathBuf> {
     Some(PathBuf::from(base).join("domstep").join("picker.sock"))
 }
 
-pub fn picker_mode() -> String {
-    match std::env::var("DOMSTEP_PICKER_MODE").as_deref() {
-        Ok("gte") => "gte".into(),
-        Ok("laya") => "laya".into(),
-        _ => "auto".into(),
-    }
-}
-
 impl SocketPicker {
-    pub fn new(path: PathBuf) -> SocketPicker {
-        SocketPicker { path, timeout: Duration::from_millis(1500), mode: picker_mode() }
+    pub fn new(path: PathBuf, mode: &str) -> SocketPicker {
+        SocketPicker { path, timeout: Duration::from_millis(1500), mode: mode.to_string() }
     }
 }
 
@@ -206,13 +198,13 @@ pub fn dechunk(mut b: &[u8]) -> Result<Vec<u8>, String> {
     }
 }
 
-pub fn connect_picker() -> Box<dyn Picker> {
-    connect_picker_at(default_socket())
+pub fn connect_picker(mode: &str) -> Box<dyn Picker> {
+    connect_picker_at(default_socket(), mode)
 }
 
-pub fn connect_picker_at(path: Option<PathBuf>) -> Box<dyn Picker> {
+pub fn connect_picker_at(path: Option<PathBuf>, mode: &str) -> Box<dyn Picker> {
     match path {
-        Some(p) if p.exists() => Box::new(SocketPicker::new(p)),
+        Some(p) if p.exists() => Box::new(SocketPicker::new(p, mode)),
         _ => Box::new(LexicalPicker),
     }
 }
@@ -265,7 +257,7 @@ mod tests {
     fn http_over_unix_socket_round_trip_with_logits_and_mode() {
         let out = r#"{"scores":[0.1,0.92],"logits":[-2.2,2.44],"abstention":0.08,"model":"gte-reranker-modernbert-base","latency_ms":11.7}"#;
         let (sock, h) = serve_once(format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{out}\r\n0\r\n\r\n", out.len()));
-        let r = SocketPicker::new(sock.clone()).pick("Save", &[cand("e1", "Cancel"), cand("e5", "Save")]).unwrap();
+        let r = SocketPicker::new(sock.clone(), "auto").pick("Save", &[cand("e1", "Cancel"), cand("e5", "Save")]).unwrap();
         let req = h.join().unwrap();
         assert_eq!(req["mode"], "auto");
         assert_eq!(req["candidates"][1]["text"], "button | Save | Billing |  | ");
@@ -277,7 +269,7 @@ mod tests {
     #[test]
     fn non_200_keeps_bounded_snippet() {
         let (sock, h) = serve_once("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 16\r\n\r\n{\"error\":\"busy\"}".into());
-        let e = SocketPicker::new(sock.clone()).pick("x", &[cand("e1", "x")]).unwrap_err();
+        let e = SocketPicker::new(sock.clone(), "auto").pick("x", &[cand("e1", "x")]).unwrap_err();
         h.join().unwrap();
         assert_eq!(e, "picker http 503: {\"error\":\"busy\"}");
         let _ = std::fs::remove_dir_all(sock.parent().unwrap());
@@ -321,8 +313,8 @@ mod tests {
 
     #[test]
     fn absent_socket_uses_lexical_and_no_tmp_fallback() {
-        assert_eq!(connect_picker_at(None).name(), "lexical-v1");
-        assert_eq!(connect_picker_at(Some(PathBuf::from("/nonexistent/picker.sock"))).name(), "lexical-v1");
-        assert!(SocketPicker::new(PathBuf::from("/nonexistent/p.sock")).pick("x", &[cand("e1", "x")]).is_err());
+        assert_eq!(connect_picker_at(None, "auto").name(), "lexical-v1");
+        assert_eq!(connect_picker_at(Some(PathBuf::from("/nonexistent/picker.sock")), "auto").name(), "lexical-v1");
+        assert!(SocketPicker::new(PathBuf::from("/nonexistent/p.sock"), "gte").pick("x", &[cand("e1", "x")]).is_err());
     }
 }

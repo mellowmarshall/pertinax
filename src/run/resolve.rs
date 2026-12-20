@@ -5,7 +5,8 @@ use crate::dom::candidates::{self, Candidate};
 use crate::grammar::step::{Step, TargetSpec, ValueSpec, Verb};
 use crate::pick::gate::{self, Mode, Pick, Verdict};
 use crate::pick::lexical;
-use crate::pick::wire::{Picker, lexical_response};
+use crate::pick::policy::Policy;
+use crate::pick::wire::{PickResponse, Picker, lexical_response};
 use crate::safety::confirm::{self, Ask, ConfirmHit, Target};
 use serde::Serialize;
 use std::time::Instant;
@@ -22,6 +23,7 @@ pub struct Resolved {
     pub verdict: Option<Verdict>,
     pub picker: String,
     pub timing: Option<PickTiming>,
+    pub response: Option<PickResponse>,
 }
 
 pub struct Halt {
@@ -34,11 +36,12 @@ pub struct Halt {
     pub opaque: Vec<OpaqueSurface>,
     pub picker: String,
     pub timing: Option<PickTiming>,
+    pub response: Option<PickResponse>,
 }
 
 impl Halt {
     pub fn new(reason: Reason, detail: impl Into<Option<String>>) -> Halt {
-        Halt { reason, detail: detail.into(), page_text: None, candidates: Vec::new(), probs: Vec::new(), would_pick: None, opaque: Vec::new(), picker: String::new(), timing: None }
+        Halt { reason, detail: detail.into(), page_text: None, candidates: Vec::new(), probs: Vec::new(), would_pick: None, opaque: Vec::new(), picker: String::new(), timing: None, response: None }
     }
 
     fn confirm(h: ConfirmHit, candidates: &[Candidate]) -> Box<Halt> {
@@ -89,7 +92,7 @@ fn post_pick_confirm(d: &mut dyn Driver, tab: &str, step: &Step, c: &Candidate, 
     }
 }
 
-pub fn resolve(d: &mut dyn Driver, tab: &str, snap: &Snapshot, step: &Step, picker: &mut dyn Picker, mode: Mode) -> Result<Resolved, Box<Halt>> {
+pub fn resolve(d: &mut dyn Driver, tab: &str, snap: &Snapshot, step: &Step, picker: &mut dyn Picker, mode: Mode, policy: &Policy) -> Result<Resolved, Box<Halt>> {
     let Some(target) = step.target.as_ref() else {
         if step.verb.needs_target() {
             return Err(Box::new(Halt::new(Reason::NoCandidate, "step has no target".to_string())));
@@ -97,7 +100,7 @@ pub fn resolve(d: &mut dyn Driver, tab: &str, snap: &Snapshot, step: &Step, pick
         if step.verb == Verb::Press && mode == Mode::Shadow {
             return Err(Box::new(Halt::new(Reason::ShadowHold, "targetless press in shadow mode".to_string())));
         }
-        return Ok(Resolved { ref_id: None, candidates: Vec::new(), verdict: None, picker: String::new(), timing: None });
+        return Ok(Resolved { ref_id: None, candidates: Vec::new(), verdict: None, picker: String::new(), timing: None, response: None });
     };
     let cands = candidates::prune(snap, step.verb, target);
     if let TargetSpec::Ref(r) = target {
@@ -111,7 +114,7 @@ pub fn resolve(d: &mut dyn Driver, tab: &str, snap: &Snapshot, step: &Step, pick
         if let Some(h) = post_pick_confirm(d, tab, step, c, &cands) {
             return Err(h);
         }
-        return Ok(Resolved { ref_id: Some(r.clone()), candidates: cands, verdict: None, picker: "explicit-ref".into(), timing: None });
+        return Ok(Resolved { ref_id: Some(r.clone()), candidates: cands, verdict: None, picker: "explicit-ref".into(), timing: None, response: None });
     }
     let query = target.query_text().unwrap_or_default();
     let a = ask(step, true);
@@ -131,7 +134,7 @@ pub fn resolve(d: &mut dyn Driver, tab: &str, snap: &Snapshot, step: &Step, pick
     let (resp, picker_name) = match picked {
         Ok(r) => (r, picker.name()),
         Err(e) => {
-            let info = gate::decide(&cands, &lexical_response(&cands), target.within().is_some());
+            let info = gate::decide(&cands, &lexical_response(&cands), target.within().is_some(), policy);
             return Err(Box::new(Halt {
                 candidates: cands.clone(),
                 probs: info.probs,
@@ -143,13 +146,14 @@ pub fn resolve(d: &mut dyn Driver, tab: &str, snap: &Snapshot, step: &Step, pick
         }
     };
     let timing = Some(PickTiming { wall_ms, model_ms: resp.latency_ms.filter(|m| m.is_finite()) });
-    let verdict = gate::decide(&cands, &resp, target.within().is_some());
+    let verdict = gate::decide(&cands, &resp, target.within().is_some(), policy);
     let halt_with = |reason: Reason, detail: Option<String>| Halt {
         candidates: cands.clone(),
         probs: verdict.probs.clone(),
         would_pick: verdict.would_pick.clone(),
         picker: picker_name.clone(),
         timing: timing.clone(),
+        response: Some(resp.clone()),
         ..Halt::new(reason, detail)
     };
     if !verdict.accept {
@@ -164,12 +168,13 @@ pub fn resolve(d: &mut dyn Driver, tab: &str, snap: &Snapshot, step: &Step, pick
         h.would_pick = verdict.would_pick.clone();
         h.picker = picker_name.clone();
         h.timing = timing.clone();
+        h.response = Some(resp.clone());
         return Err(h);
     }
     if mode == Mode::Shadow {
         return Err(Box::new(halt_with(Reason::ShadowHold, Some(format!("shadow mode: would pick {chosen}; pass ref or auto_accept on an allowlisted origin")))));
     }
-    Ok(Resolved { ref_id: Some(chosen), candidates: cands, verdict: Some(verdict), picker: picker_name, timing })
+    Ok(Resolved { ref_id: Some(chosen), candidates: cands, verdict: Some(verdict), picker: picker_name, timing, response: Some(resp) })
 }
 
 fn opaque_or_none(d: &mut dyn Driver, tab: &str, snap: &Snapshot, step: &Step, query: &str) -> Box<Halt> {

@@ -1,0 +1,244 @@
+use super::replay::{Outcome, Prepared, ReplayItem, prepare};
+use super::stats::clopper_pearson_upper_95;
+use crate::pick::gate::{Family, Platt, Thresholds, raw_values};
+use crate::pick::policy::Policy;
+use serde::Serialize;
+
+pub const MAX_WRONG_UPPER: f64 = 0.01;
+const L2: f64 = 1e-3;
+const MAX_ITER: usize = 100;
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Fit {
+    pub platt: Platt,
+    pub n_pos: usize,
+    pub n_neg: usize,
+    pub iterations: usize,
+    pub converged: bool,
+    pub nll: f64,
+}
+
+fn softplus(x: f64) -> f64 {
+    if x > 0.0 { x + (-x).exp().ln_1p() } else { x.exp().ln_1p() }
+}
+
+fn objective(pairs: &[(f64, f64)], a: f64, b: f64) -> f64 {
+    let data: f64 = pairs.iter().map(|(s, t)| {
+        let f = a * s + b;
+        t * softplus(f) + (1.0 - t) * softplus(-f)
+    }).sum();
+    data + 0.5 * L2 * (a * a + b * b)
+}
+
+pub fn fit_platt(pairs: &[(f64, bool)]) -> Result<Fit, String> {
+    let n_pos = pairs.iter().filter(|(_, y)| *y).count();
+    let n_neg = pairs.len() - n_pos;
+    if n_pos == 0 || n_neg == 0 {
+        return Err(format!("need both classes to fit Platt (pos={n_pos} neg={n_neg})"));
+    }
+    if pairs.iter().any(|(s, _)| !s.is_finite()) {
+        return Err("non-finite logit in calibration pairs".into());
+    }
+    let hi = (n_pos as f64 + 1.0) / (n_pos as f64 + 2.0);
+    let lo = 1.0 / (n_neg as f64 + 2.0);
+    let t: Vec<(f64, f64)> = pairs.iter().map(|(s, y)| (*s, if *y { hi } else { lo })).collect();
+    let (mut a, mut b) = (0.0, ((n_neg as f64 + 1.0) / (n_pos as f64 + 1.0)).ln());
+    let mut f = objective(&t, a, b);
+    let mut iterations = 0;
+    let mut converged = false;
+    while iterations < MAX_ITER {
+        iterations += 1;
+        let (mut ga, mut gb, mut haa, mut hab, mut hbb) = (L2 * a, L2 * b, L2, 0.0, L2);
+        for (s, ti) in &t {
+            let p = 1.0 / (1.0 + (a * s + b).exp());
+            let d = p * (1.0 - p);
+            ga += (ti - p) * s;
+            gb += ti - p;
+            haa += d * s * s;
+            hab += d * s;
+            hbb += d;
+        }
+        if ga.abs() < 1e-9 * t.len() as f64 && gb.abs() < 1e-9 * t.len() as f64 {
+            converged = true;
+            break;
+        }
+        let det = haa * hbb - hab * hab;
+        if det.abs() < 1e-300 {
+            break;
+        }
+        let da = -(hbb * ga - hab * gb) / det;
+        let db = -(-hab * ga + haa * gb) / det;
+        let gd = ga * da + gb * db;
+        let mut step = 1.0;
+        let mut moved = false;
+        while step >= 1e-10 {
+            let (na, nb) = (a + step * da, b + step * db);
+            let nf = objective(&t, na, nb);
+            if nf <= f + 1e-4 * step * gd {
+                (a, b, f) = (na, nb, nf);
+                moved = true;
+                break;
+            }
+            step *= 0.5;
+        }
+        if !moved {
+            converged = true;
+            break;
+        }
+    }
+    Ok(Fit { platt: Platt { a, b }, n_pos, n_neg, iterations, converged, nll: f })
+}
+
+pub fn pairs(items: &[ReplayItem]) -> Vec<(f64, bool)> {
+    items
+        .iter()
+        .filter(|i| Family::of(&i.response.model) == Family::Gte)
+        .flat_map(|i| {
+            let correct = i.correct.as_deref();
+            raw_values(&i.response).iter().zip(&i.candidates).map(move |(l, c)| (*l, Some(c.id.as_str()) == correct)).collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+pub struct Tally {
+    pub n: u64,
+    pub accepted: u64,
+    pub wrong: u64,
+}
+
+impl Tally {
+    pub fn upper(&self) -> f64 {
+        clopper_pearson_upper_95(self.wrong, self.accepted)
+    }
+
+    pub fn escalation_rate(&self) -> f64 {
+        if self.n == 0 { 1.0 } else { 1.0 - self.accepted as f64 / self.n as f64 }
+    }
+}
+
+pub fn tally(prepared: &[Prepared<'_>], policy: &Policy) -> Tally {
+    let mut t = Tally { n: prepared.len() as u64, ..Tally::default() };
+    for p in prepared {
+        if let (Outcome::Accepted(id), _) = p.decide(policy) {
+            t.accepted += 1;
+            if p.item.correct.as_deref() != Some(id.as_str()) {
+                t.wrong += 1;
+            }
+        }
+    }
+    t
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Search {
+    pub thresholds: Thresholds,
+    pub feasible: bool,
+    pub tally: Tally,
+    pub wrong_upper_95: f64,
+    pub escalation_rate: f64,
+    pub grid_points: usize,
+}
+
+pub fn search_thresholds(items: &[ReplayItem], platt: Platt, base: Thresholds, max_upper: f64) -> Search {
+    let prepared: Vec<Prepared<'_>> = items.iter().map(prepare).collect();
+    let mut best: Option<(Thresholds, Tally)> = None;
+    let mut grid_points = 0;
+    for ai in (50..=99).rev() {
+        for mi in 0..=12 {
+            let th = Thresholds { tau_abs: ai as f64 / 100.0, tau_margin: mi as f64 * 0.05, tau_none: base.tau_none.min(ai as f64 / 100.0 - 0.01) };
+            grid_points += 1;
+            let policy = Policy { platt, thresholds: th, ..Policy::builtin() };
+            let t = tally(&prepared, &policy);
+            if t.upper() > max_upper {
+                continue;
+            }
+            let better = match &best {
+                None => true,
+                Some((_, b)) => t.accepted > b.accepted || (t.accepted == b.accepted && t.wrong < b.wrong),
+            };
+            if better {
+                best = Some((th, t));
+            }
+        }
+    }
+    let feasible = best.is_some();
+    let (thresholds, tally) = best.unwrap_or_else(|| (base, tally(&prepared, &Policy { platt, thresholds: base, ..Policy::builtin() })));
+    Search { thresholds, feasible, wrong_upper_95: tally.upper(), escalation_rate: tally.escalation_rate(), tally, grid_points }
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Calibration {
+    pub fit: Fit,
+    pub search: Search,
+}
+
+pub fn calibrate(items: &[ReplayItem], max_upper: f64) -> Result<Calibration, String> {
+    let labeled: Vec<ReplayItem> = items.iter().filter(|i| i.correct.is_some() || !i.confirm).cloned().collect();
+    let fit = fit_platt(&pairs(&labeled))?;
+    let search = search_thresholds(&labeled, fit.platt, Thresholds::DEFAULT, max_upper);
+    Ok(Calibration { fit, search })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rsi::replay::item;
+
+    struct Lcg(u64);
+    impl Lcg {
+        fn unit(&mut self) -> f64 {
+            self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            ((self.0 >> 11) as f64 + 0.5) / (1u64 << 53) as f64
+        }
+        fn normal(&mut self) -> f64 {
+            (-2.0 * self.unit().ln()).sqrt() * (std::f64::consts::TAU * self.unit()).cos()
+        }
+    }
+
+    #[test]
+    fn platt_recovers_true_parameters_on_realistic_logits() {
+        let (a_true, b_true) = (-1.7, 0.9);
+        let mut rng = Lcg(7);
+        let pairs: Vec<(f64, bool)> = (0..20_000)
+            .map(|_| {
+                let s = rng.normal() * 3.0 + 0.5;
+                let p = 1.0 / (1.0 + (a_true * s + b_true).exp());
+                (s, rng.unit() < p)
+            })
+            .collect();
+        let fit = fit_platt(&pairs).unwrap();
+        assert!(fit.converged && fit.iterations < 30, "{fit:?}");
+        assert!((fit.platt.a - a_true).abs() < 0.08 && (fit.platt.b - b_true).abs() < 0.08, "{fit:?}");
+        assert!(fit_platt(&[(1.0, true)]).is_err());
+        assert!(fit_platt(&[(f64::NAN, true), (0.0, false)]).is_err());
+    }
+
+    #[test]
+    fn separable_data_stays_finite_under_regularization() {
+        let pairs: Vec<(f64, bool)> = (0..200).map(|i| (if i % 2 == 0 { 3.0 } else { -3.0 }, i % 2 == 0)).collect();
+        let fit = fit_platt(&pairs).unwrap();
+        assert!(fit.platt.valid() && fit.platt.a < 0.0, "{fit:?}");
+    }
+
+    #[test]
+    fn threshold_search_respects_clopper_pearson_bound() {
+        let mut rng = Lcg(11);
+        let mut items = Vec::new();
+        for i in 0..900 {
+            let hard = i % 10 == 0;
+            let (l0, l1) = if hard { (1.0 + rng.normal() * 0.6, 0.8 + rng.normal() * 0.6) } else { (5.0 + rng.normal(), -3.0 + rng.normal()) };
+            let correct = if hard && rng.unit() < 0.5 { 1 } else { 0 };
+            items.push(item("Save", &["Save", "Store"], &[l0, l1], Some(correct)));
+        }
+        let cal = calibrate(&items, MAX_WRONG_UPPER).unwrap();
+        assert!(cal.search.feasible, "{:?}", cal.search);
+        assert!(cal.search.wrong_upper_95 <= MAX_WRONG_UPPER);
+        assert!(cal.search.tally.accepted >= 700, "{:?}", cal.search.tally);
+        let loose = Policy { platt: cal.fit.platt, thresholds: Thresholds { tau_abs: 0.5, tau_margin: 0.0, tau_none: 0.2 }, ..Policy::builtin() };
+        let prepared: Vec<_> = items.iter().map(prepare).collect();
+        assert!(tally(&prepared, &loose).upper() > MAX_WRONG_UPPER);
+        let few: Vec<_> = items[..50].to_vec();
+        assert!(!search_thresholds(&few, cal.fit.platt, Thresholds::DEFAULT, MAX_WRONG_UPPER).feasible);
+    }
+}

@@ -1,5 +1,7 @@
+mod args;
 mod bench;
 mod browse;
+mod bundle;
 mod dom;
 mod framing;
 mod grammar;
@@ -7,14 +9,17 @@ mod handoff;
 mod ledger;
 mod mcp;
 mod pick;
+mod rsi;
 mod run;
 mod safety;
 
+use args::{Args, print_json};
 use browse::act;
 use browse::client::BrowseClient;
 use grammar::step::{Plan, TargetSpec, Verb};
 use handoff::packet::NoHint;
 use ledger::writer::{Ledger, default_root};
+use pick::policy::Policy;
 use pick::wire::connect_picker;
 use run::engine::Engine;
 use std::process::ExitCode;
@@ -23,41 +28,8 @@ const USAGE: &str = "usage:
   domstep mcp
   domstep snapshot <url> [--query TEXT] [--verb VERB] [--within TEXT]
   domstep run <plan.toml|plan.json> [--auto-accept] [--allow ORIGIN]... [--keep-tab]
-  domstep bench <url> [--iterations N] [--query TEXT]";
-
-struct Args {
-    positional: Vec<String>,
-    flags: Vec<(String, Option<String>)>,
-}
-
-impl Args {
-    fn parse(raw: &[String]) -> Args {
-        let mut a = Args { positional: Vec::new(), flags: Vec::new() };
-        let mut it = raw.iter().peekable();
-        while let Some(x) = it.next() {
-            if let Some(name) = x.strip_prefix("--") {
-                let takes = matches!(name, "query" | "verb" | "within" | "allow" | "iterations");
-                let val = if takes { it.next().cloned() } else { None };
-                a.flags.push((name.to_string(), val));
-            } else {
-                a.positional.push(x.clone());
-            }
-        }
-        a
-    }
-
-    fn get(&self, k: &str) -> Option<&str> {
-        self.flags.iter().find(|(n, _)| n == k).and_then(|(_, v)| v.as_deref())
-    }
-
-    fn has(&self, k: &str) -> bool {
-        self.flags.iter().any(|(n, _)| n == k)
-    }
-
-    fn all(&self, k: &str) -> Vec<String> {
-        self.flags.iter().filter(|(n, _)| n == k).filter_map(|(_, v)| v.clone()).collect()
-    }
-}
+  domstep bench <url> [--iterations N] [--query TEXT]
+  domstep rsi ... | domstep bundle ...   (see `domstep rsi` / `domstep bundle`)";
 
 fn open_ledger() -> Result<Ledger, ExitCode> {
     let Some(root) = default_root() else {
@@ -68,10 +40,6 @@ fn open_ledger() -> Result<Ledger, ExitCode> {
         eprintln!("domstep: {e}");
         ExitCode::from(2)
     })
-}
-
-fn print_json(v: &impl serde::Serialize) {
-    println!("{}", serde_json::to_string_pretty(v).unwrap_or_default());
 }
 
 fn verb_from(s: &str) -> Option<Verb> {
@@ -123,8 +91,9 @@ fn cmd_run(a: &Args) -> Result<ExitCode, String> {
         Err(code) => return Ok(code),
     };
     let mut client = BrowseClient::spawn().map_err(|e| e.to_string())?;
-    let mut picker = connect_picker();
-    let report = Engine::new(&mut client, picker.as_mut(), &NoHint, Some(&mut ledger)).run(&plan);
+    let policy = Policy::active();
+    let mut picker = connect_picker(&policy.picker_mode);
+    let report = Engine::new(&mut client, picker.as_mut(), &NoHint, Some(&mut ledger), policy).run(&plan);
     if !a.has("keep-tab") && plan.tab.is_none() && let Some(t) = &report.tab {
         act::close_tab(&mut client, t);
     }
@@ -157,6 +126,8 @@ fn main() -> ExitCode {
         "snapshot" => cmd_snapshot(&a).map(|_| ExitCode::SUCCESS),
         "run" => cmd_run(&a),
         "bench" => cmd_bench(&a).map(|_| ExitCode::SUCCESS),
+        "rsi" => rsi::cli::run(&a),
+        "bundle" => bundle::cli::run(&a),
         _ => Err(USAGE.to_string()),
     };
     res.unwrap_or_else(|e| {

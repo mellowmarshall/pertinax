@@ -8,6 +8,7 @@ use crate::handoff::packet::Packet;
 use crate::ledger::record::{self, StepRecord};
 use crate::ledger::redact::{redact_lines, value_shape};
 use crate::pick::gate::{Mode, Verdict};
+use crate::pick::wire::PickResponse;
 use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize)]
@@ -62,6 +63,9 @@ pub struct StepCtx {
     pub timing: Option<PickTiming>,
     pub pre_url: Option<String>,
     pub mode: Option<Mode>,
+    pub response: Option<PickResponse>,
+    pub auto_accepted: bool,
+    pub bundle_id: Option<String>,
 }
 
 pub fn sensitive_value(step: &Step) -> Option<String> {
@@ -101,7 +105,13 @@ pub fn scrub(rep: &mut StepReport, value: &str) {
     }
 }
 
+fn loggable(text: Option<&str>, step: &Step, text_ok: bool) -> Option<String> {
+    let secret = sensitive_value(step);
+    text.filter(|t| text_ok && secret.as_deref().is_none_or(|v| !t.contains(v))).map(|t| t.chars().take(256).collect())
+}
+
 pub fn record(run_id: &str, step: &Step, rep: &StepReport, reason: Option<Reason>, ctx: &StepCtx, text_ok: bool) -> StepRecord {
+    let target = step.target.as_ref();
     StepRecord {
         kind: "step",
         ts_ms: record::now_ms(),
@@ -127,6 +137,11 @@ pub fn record(run_id: &str, step: &Step, rep: &StepReport, reason: Option<Reason
         value: step.value.as_ref().map(|v| value_shape(v.class(), v.resolve().as_deref())),
         candidates: record::candidate_log(&ctx.candidates, ctx.top_p, text_ok),
         latency_ms: rep.latency_ms,
+        bundle_id: ctx.bundle_id.clone(),
+        auto_accepted: ctx.auto_accepted,
+        query: loggable(target.and_then(TargetSpec::query_text), step, text_ok),
+        within: loggable(target.and_then(TargetSpec::within), step, text_ok),
+        pick: ctx.response.clone(),
     }
 }
 
