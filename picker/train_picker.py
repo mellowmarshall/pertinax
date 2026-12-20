@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import math
 import os
 import random
 import sys
@@ -207,14 +208,16 @@ def evaluate_val(
     hits = 0
     present_scores: list[float] = []
     absent_scores: list[float] = []
+    amp_ctx = (lambda: torch.amp.autocast("cuda", dtype=torch.float16)) if use_triton else contextlib.nullcontext
     with torch.inference_mode():
         for start in range(0, len(val_rows), batch_size):
             batch = val_rows[start : start + batch_size]
             enc, g_sizes = _collate_batch(batch, tokenizer, max_length, max_negs, rng)
             ids = enc["input_ids"].to(device)
             mask = enc["attention_mask"].to(device)
-            logits = forward_logits(model, ids, mask, use_triton)
-            loss, _, _ = compute_group_loss(logits, g_sizes, temperature, bce_weight)
+            with amp_ctx():
+                logits = forward_logits(model, ids, mask, use_triton)
+                loss, _, _ = compute_group_loss(logits, g_sizes, temperature, bce_weight)
             losses.append(float(loss.item()))
             offset = 0
             for g in g_sizes:
@@ -315,17 +318,36 @@ def main() -> None:
 
     trainable = [p for p in model.parameters() if p.requires_grad]
     opt = torch.optim.AdamW(trainable, lr=args.lr, weight_decay=args.weight_decay, fused=use_cuda)
+    steps_per_epoch = math.ceil(len(records) / max(1, args.batch_size))
+    total_steps = max(1, steps_per_epoch * args.epochs)
+    warmup_steps = max(1, int(total_steps * 0.05)) if total_steps >= 20 else 0
+
+    def _lr_lambda(step: int) -> float:
+        if warmup_steps > 0 and step < warmup_steps:
+            return float(step + 1) / float(warmup_steps)
+        prog = float(step - warmup_steps) / float(max(1, total_steps - warmup_steps))
+        return 0.1 + 0.9 * 0.5 * (1.0 + math.cos(math.pi * min(1.0, prog)))
+
+    sched = torch.optim.lr_scheduler.LambdaLR(opt, _lr_lambda)
     scaler = torch.amp.GradScaler("cuda", init_scale=4096.0) if use_cuda else None
     amp_ctx = (lambda: torch.amp.autocast("cuda", dtype=torch.float16)) if use_cuda else contextlib.nullcontext
 
+    if use_cuda:
+        torch.cuda.reset_peak_memory_stats()
     t0 = time.perf_counter()
     loss_history: list[float] = []
+    epoch_metrics: list[dict[str, Any]] = []
     probe_enc: dict[str, torch.Tensor] | None = None
-    model.train()
+    total_tokens = 0
+    overflows = 0
+    best_score: tuple[float, float] = (-1.0, -1.0)
+    best_state: dict[str, torch.Tensor] | None = None
 
     for epoch in range(args.epochs):
+        model.train()
         epoch_rows = list(records)
         rng.shuffle(epoch_rows)
+        ep_losses: list[float] = []
         for start in range(0, len(epoch_rows), args.batch_size):
             batch = epoch_rows[start : start + args.batch_size]
             enc, g_sizes = _collate_batch(batch, tokenizer, args.max_length, args.max_negs, rng)
@@ -333,6 +355,7 @@ def main() -> None:
                 probe_enc = enc
             ids = enc["input_ids"].to(device)
             mask = enc["attention_mask"].to(device)
+            total_tokens += int(mask.sum().item())
             opt.zero_grad(set_to_none=True)
             with amp_ctx():
                 logits = forward_logits(model, ids, mask, use_cuda)
@@ -340,20 +363,63 @@ def main() -> None:
             if not torch.isfinite(loss):
                 raise RuntimeError(f"Non-finite loss at epoch={epoch} step={len(loss_history)}")
             if scaler is not None:
+                prev_scale = scaler.get_scale()
                 scaler.scale(loss).backward()
                 scaler.unscale_(opt)
                 torch.nn.utils.clip_grad_norm_(trainable, 1.0)
                 scaler.step(opt)
                 scaler.update()
+                if scaler.get_scale() < prev_scale:
+                    overflows += 1
+                else:
+                    sched.step()
             else:
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(trainable, 1.0)
                 opt.step()
-            loss_history.append(round(float(loss.item()), 6))
+                sched.step()
+            lv = round(float(loss.item()), 6)
+            loss_history.append(lv)
+            ep_losses.append(lv)
+            step_n = len(loss_history)
+            if step_n % 100 == 0 or step_n == 1:
+                dt = max(1e-6, time.perf_counter() - t0)
+                vram = torch.cuda.max_memory_allocated() / (1024 * 1024) if use_cuda else 0.0
+                scale_s = scaler.get_scale() if scaler is not None else 1.0
+                print(
+                    f"[train] epoch={epoch+1}/{args.epochs} step={step_n}/{total_steps} "
+                    f"loss={sum(ep_losses[-50:])/min(50,len(ep_losses)):.4f} "
+                    f"lr={opt.param_groups[0]['lr']:.2e} tok/s={total_tokens/dt:.0f} "
+                    f"scale={scale_s:.0f} overflows={overflows} peak_vram_mb={vram:.0f}",
+                    flush=True,
+                )
+        ep_val = evaluate_val(
+            model, val_rows, tokenizer, device, use_cuda, args.batch_size, args.max_length, args.max_negs, args.temperature, args.bce_weight, args.seed + 7
+        )
+        ep_info = {
+            "epoch": epoch + 1,
+            "train_loss": round(sum(ep_losses) / max(1, len(ep_losses)), 6),
+            "overflows": overflows,
+            **ep_val,
+        }
+        epoch_metrics.append(ep_info)
+        print(f"[epoch] {json.dumps(ep_info)}", flush=True)
+        if ep_val:
+            ep_score = (ep_val["val_top1"], ep_val["val_absent_auroc"])
+            if ep_score > best_score:
+                best_score = ep_score
+                best_state = {n: p.detach().cpu().clone() for n, p in model.named_parameters() if p.requires_grad}
+
+    if best_state is not None:
+        params = dict(model.named_parameters())
+        for n, t in best_state.items():
+            params[n].data.copy_(t.to(device=params[n].device, dtype=params[n].dtype))
 
     val_metrics = evaluate_val(
         model, val_rows, tokenizer, device, use_cuda, args.batch_size, args.max_length, args.max_negs, args.temperature, args.bce_weight, args.seed + 7
     )
+    elapsed_s = time.perf_counter() - t0
+    peak_vram_mb = round(torch.cuda.max_memory_allocated() / (1024 * 1024), 1) if use_cuda else 0.0
     out_dir = args.out_dir or (default_train_dir() / "bundles" / f"picker-{args.mode}-{'smoke' if args.cpu_smoke else int(time.time())}")
     metrics: dict[str, Any] = {
         "mode": args.mode,
@@ -363,6 +429,8 @@ def main() -> None:
         "epochs": args.epochs,
         "steps": len(loss_history),
         "lr": args.lr,
+        "lora_r": args.lora_r,
+        "lora_alpha": args.lora_alpha,
         "max_length": args.max_length,
         "trainable_params": sum(p.numel() for p in trainable),
         "loss_start": loss_history[0],
@@ -370,8 +438,11 @@ def main() -> None:
         "loss_min": min(loss_history),
         "loss_decreased": bool(loss_history[-1] < loss_history[0]),
         "has_nan": False,
-        "elapsed_s": round(time.perf_counter() - t0, 2),
-        "loss_history": loss_history,
+        "overflows": overflows,
+        "peak_vram_mb": peak_vram_mb,
+        "tokens_per_sec": round(total_tokens / max(1e-6, elapsed_s), 1),
+        "elapsed_s": round(elapsed_s, 2),
+        "epoch_metrics": epoch_metrics,
         **val_metrics,
     }
 
