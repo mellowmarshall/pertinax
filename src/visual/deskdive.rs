@@ -1,9 +1,8 @@
-use super::{VisualOutcome, VisualRequest, VisualStatus, VisualTier};
+use super::{VisualOutcome, VisualRequest, VisualStatus, VisualTier, confirm_blocked};
 use crate::browse::client::{ClientError, tool_output, tool_path};
 use crate::grammar::step::Verb;
 use crate::run::escalate::Reason;
-use crate::safety::confirm;
-use crate::stdio_rpc::RpcChild;
+use crate::stdio_rpc::{RpcChild, strip_secrets};
 use serde_json::{Value, json};
 use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
@@ -14,6 +13,12 @@ const MAX_LINE: usize = 16 * 1024 * 1024;
 const INIT_MS: u64 = 10_000;
 const OBSERVE_MS: u64 = 8_000;
 const DONE: &[&str] = &["completed", "complete", "done", "ok", "verified", "confirmed", "succeeded", "success"];
+const STRIPPED: &[&str] = &[
+    "DESKDIVE_UINPUT", "DISPLAY", "DESKDIVE_SESSION", "XAUTHORITY", "WAYLAND_SOCKET", "DBUS_SESSION_BUS_ADDRESS", "DESKTOP_SESSION", "GDMSESSION",
+    "KDE_FULL_SESSION", "HYPRLAND_INSTANCE_SIGNATURE", "CUA_SOCKET", "DESKDIVE_CUA_DRIVER",
+];
+const RPC_BUSY: i64 = -32002;
+const RPC_REVIEWING: i64 = -32001;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SwayEnv {
@@ -24,7 +29,7 @@ pub struct SwayEnv {
 }
 
 fn is_socket(p: &Path) -> bool {
-    std::fs::metadata(p).is_ok_and(|m| m.file_type().is_socket())
+    std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_socket())
 }
 
 pub fn sway_env(get: impl Fn(&str) -> Option<String>) -> Result<Option<SwayEnv>, String> {
@@ -38,6 +43,10 @@ pub fn sway_env(get: impl Fn(&str) -> Option<String>) -> Result<Option<SwayEnv>,
     let swaysock = sock("SWAYSOCK")?;
     let cua_socket = sock("DESKDIVE_CUA_SOCKET")?;
     let wayland = get("DOMSTEP_VISUAL_WAYLAND").filter(|w| !w.is_empty() && !w.contains('/')).ok_or("DOMSTEP_VISUAL_WAYLAND must name the isolated Sway display")?;
+    let live_desktop = !get("XDG_CURRENT_DESKTOP").unwrap_or_default().to_ascii_lowercase().contains("sway");
+    if live_desktop && get("WAYLAND_DISPLAY").as_deref() == Some(wayland.as_str()) {
+        return Err("DOMSTEP_VISUAL_WAYLAND names the live desktop display".into());
+    }
     let runtime = get("XDG_RUNTIME_DIR").filter(|r| r.starts_with('/')).ok_or("XDG_RUNTIME_DIR unset")?;
     if !is_socket(&Path::new(&runtime).join(&wayland)) {
         return Err("DOMSTEP_VISUAL_WAYLAND is not a live display socket".into());
@@ -49,9 +58,10 @@ pub fn sway_env(get: impl Fn(&str) -> Option<String>) -> Result<Option<SwayEnv>,
 pub fn command(env: &SwayEnv, bin: &Path) -> Command {
     let mut c = Command::new(bin);
     c.args(["mcp", "--session", "wayland", "--headless"]);
-    for k in ["DESKDIVE_UINPUT", "DISPLAY", "DESKDIVE_SESSION", "XAUTHORITY"] {
+    for k in STRIPPED {
         c.env_remove(k);
     }
+    strip_secrets(&mut c);
     c.env("WAYLAND_DISPLAY", &env.wayland)
         .env("SWAYSOCK", &env.swaysock)
         .env("DESKDIVE_CUA_SOCKET", &env.cua_socket)
@@ -125,24 +135,25 @@ impl DeskDiveVisual {
 }
 
 fn outcome(status: VisualStatus, confirm_required: bool, detail: Option<String>, t0: Instant) -> VisualOutcome {
-    VisualOutcome { status, confirm_required, detail: detail.map(|d| d.chars().take(80).collect()), ms: t0.elapsed().as_millis() as u64 }
+    VisualOutcome::new(status, confirm_required, detail, t0.elapsed().as_millis() as u64)
 }
 
-fn goal_status(result: &Value) -> String {
+fn goal_body(result: &Value) -> (String, Value) {
     let out = tool_output(result);
     let body = out.structured.or_else(|| serde_json::from_str(&out.text).ok()).unwrap_or(Value::Null);
     let s = ["status", "outcome", "stop_reason", "stopped", "result"].iter().find_map(|k| body[*k].as_str()).map(str::to_ascii_lowercase);
-    match (s, out.is_error) {
+    let status = match (s, out.is_error) {
         (Some(s), _) => s,
         (None, true) if out.text.to_ascii_lowercase().contains("busy") => "busy".into(),
         (None, true) => "error".into(),
         (None, false) => "unknown".into(),
-    }
+    };
+    (status, body)
 }
 
 pub fn classify(result: &Value, t0: Instant) -> VisualOutcome {
-    let s = goal_status(result);
-    if s.contains("confirm") {
+    let (s, body) = goal_body(result);
+    let mut o = if s.contains("confirm") {
         outcome(VisualStatus::Escalated, true, Some(s), t0)
     } else if s.contains("busy") {
         outcome(VisualStatus::Busy, false, Some(s), t0)
@@ -150,12 +161,29 @@ pub fn classify(result: &Value, t0: Instant) -> VisualOutcome {
         outcome(VisualStatus::Confirmed, false, Some(s), t0)
     } else {
         outcome(VisualStatus::Escalated, false, Some(s), t0)
+    };
+    o.gated_step = body["gated_step"].as_u64();
+    o.resume_after_confirm = body["resume_after_confirm"].as_u64();
+    o.timed_out_steps = body["steps"]
+        .as_array()
+        .map(|a| a.iter().enumerate().filter(|(_, st)| st["timed_out"].as_bool() == Some(true)).map(|(i, st)| st["index"].as_u64().unwrap_or(i as u64)).collect())
+        .unwrap_or_default();
+    o
+}
+
+fn rpc_code(e: &ClientError) -> Option<i64> {
+    match e {
+        ClientError::Protocol(s) => serde_json::from_str::<Value>(s).ok()?.get("code")?.as_i64(),
+        _ => None,
     }
 }
 
-pub fn confirm_blocked(req: &VisualRequest<'_>) -> bool {
-    let q = req.query.unwrap_or_default();
-    req.reason == Reason::ConfirmRequired || confirm::detect_text(q).is_some() || confirm::detect_sensitive(q).is_some()
+pub fn from_error(e: &ClientError, t0: Instant) -> VisualOutcome {
+    match rpc_code(e) {
+        Some(RPC_BUSY) => outcome(VisualStatus::Busy, false, Some("desktop busy".into()), t0),
+        Some(RPC_REVIEWING) => outcome(VisualStatus::Escalated, true, Some("deskdive reviewing".into()), t0),
+        _ => outcome(VisualStatus::Unavailable, false, Some(e.to_string()), t0),
+    }
 }
 
 impl VisualTier for DeskDiveVisual {
@@ -172,8 +200,8 @@ impl VisualTier for DeskDiveVisual {
         for attempt in 0..2 {
             match self.run_goal(query, req.expect, budget) {
                 Ok(r) => return classify(&r, t0),
-                Err(Fail::Before(_)) if attempt == 0 => continue,
-                Err(Fail::Before(e) | Fail::During(e)) => return outcome(VisualStatus::Unavailable, false, Some(e.to_string()), t0),
+                Err(Fail::Before(e)) if attempt == 0 && rpc_code(&e).is_none() && !matches!(e, ClientError::Protocol(_)) => continue,
+                Err(Fail::Before(e) | Fail::During(e)) => return from_error(&e, t0),
             }
         }
         outcome(VisualStatus::Unavailable, false, None, t0)

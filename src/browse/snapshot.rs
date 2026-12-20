@@ -31,7 +31,7 @@ struct Parsed {
 impl Snapshot {
     pub fn parse(text: &str) -> Snapshot {
         let mut snap = Snapshot::default();
-        let mut stack: Vec<(usize, String)> = Vec::new();
+        let mut stack: Vec<Frame> = Vec::new();
         for raw in text.lines() {
             let Some(p) = parse_line(raw) else {
                 let t = raw.trim();
@@ -41,12 +41,14 @@ impl Snapshot {
                 continue;
             };
             snap.lines.push(p.normalized.clone());
-            while stack.last().is_some_and(|(i, _)| *i >= p.indent) {
+            while stack.last().is_some_and(|f| f.indent >= p.indent) {
                 stack.pop();
             }
-            let ancestor = stack.last().map(|(_, l)| l.clone()).unwrap_or_default();
+            let ancestor = ancestor_of(&stack);
             let label = if p.name.is_empty() { p.role.clone() } else { p.name.clone() };
-            let context = is_context_role(&p.role);
+            let named = !p.name.is_empty();
+            let guard = named && GUARD.contains(&p.role.as_str());
+            let context = is_context_role(&p.role) && !(!named && WEAK.contains(&p.role.as_str()) && stack.iter().any(|f| f.named));
             if let Some(ref_id) = p.ref_id {
                 snap.elements.push(Element {
                     order: snap.elements.len(),
@@ -59,7 +61,7 @@ impl Snapshot {
                 });
             }
             if context {
-                stack.push((p.indent, label));
+                stack.push(Frame { indent: p.indent, guard, named, label });
             }
         }
         snap
@@ -76,6 +78,24 @@ impl Snapshot {
 
     pub fn interactive_count(&self) -> usize {
         self.elements.len()
+    }
+}
+
+struct Frame {
+    indent: usize,
+    label: String,
+    named: bool,
+    guard: bool,
+}
+
+const GUARD: &[&str] = &["dialog", "alertdialog", "form"];
+const WEAK: &[&str] = &["row", "table"];
+
+fn ancestor_of(stack: &[Frame]) -> String {
+    let Some(near) = stack.last() else { return String::new() };
+    match stack.iter().rev().skip(1).find(|f| f.guard) {
+        Some(g) if !near.guard => format!("{} / {}", near.label, g.label),
+        _ => near.label.clone(),
     }
 }
 
@@ -224,6 +244,18 @@ fn split_attrs(inner: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rows_keep_enclosing_dialog_and_unnamed_rows_never_shadow() {
+        let text = "- dialog \"Delete workspace?\"\n  - table \"Members\"\n    - row \"Ada\"\n      - button \"Confirm\" [ref=e1]\n- heading \"Billing\" [level=2]\n  - table\n    - row\n      - button \"Save\" [ref=e2]\n- table \"Users\"\n  - row \"User 057\"\n    - button \"Edit\" [ref=e3]\n";
+        let s = Snapshot::parse(text);
+        let anc = |r: &str| s.by_ref(r).unwrap().ancestor.clone();
+        assert_eq!(anc("e1"), "Ada / Delete workspace?");
+        assert_eq!(anc("e2"), "Billing");
+        assert_eq!(anc("e3"), "User 057");
+        let t = crate::safety::confirm::Target { name: "Confirm", role: "button", ancestor: &anc("e1"), state: "" };
+        assert!(crate::safety::confirm::check(crate::grammar::step::Verb::Click, crate::safety::confirm::Ask::default(), Some(t)).is_some());
+    }
 
     const REAL: &str = include_str!("../../tests/fixtures/fixture_snapshot.txt");
 

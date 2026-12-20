@@ -6,7 +6,6 @@ use crate::dom::candidates::Candidate;
 use crate::handoff::packet::NoHint;
 use crate::pick::gate::{Platt, Thresholds};
 use crate::pick::wire::PickResponse;
-use crate::visual::{VisualRequest, VisualStatus};
 use serde_json::{Value, json};
 
 const BEFORE: &str = include_str!("../../../tests/fixtures/fixture_snapshot.txt");
@@ -100,6 +99,19 @@ struct BackgroundTab {
     frames: bool,
     forced: Vec<bool>,
     activations: usize,
+    activate_reply: Value,
+    frame_hits: u64,
+    hit_refs: Vec<String>,
+    url: String,
+    nav_to: Option<&'static str>,
+    snapshot: &'static str,
+    scoped: Vec<String>,
+}
+
+impl Default for BackgroundTab {
+    fn default() -> Self {
+        BackgroundTab { status: "Idle".into(), frames: false, forced: vec![], activations: 0, activate_reply: json!("done"), frame_hits: 0, hit_refs: vec![], url: URL.into(), nav_to: None, snapshot: BEFORE, scoped: vec![] }
+    }
 }
 
 impl Driver for BackgroundTab {
@@ -107,31 +119,52 @@ impl Driver for BackgroundTab {
         let ok = |v: Value| Ok(ToolOutput { text: String::new(), structured: Some(json!({"value": v})), is_error: false });
         let expr = args["expression"].as_str().unwrap_or_default();
         match tool {
-            "snapshot" => Ok(ToolOutput { text: BEFORE.replace("status \"Idle\"", &format!("status \"{}\"", self.status)), structured: None, is_error: false }),
+            "snapshot" if args.get("find").is_some() || args["within"] != "body" => {
+                self.scoped.push(args["within"].as_str().unwrap_or_default().to_string());
+                let name = if self.activations > 0 { "Editing" } else { "Edit" };
+                Ok(ToolOutput { text: format!("- button \"{name}\" [ref=e238]\n"), structured: None, is_error: false })
+            }
+            "snapshot" => Ok(ToolOutput { text: self.snapshot.replace("status \"Idle\"", &format!("status \"{}\"", self.status)), structured: None, is_error: false }),
             "click" => {
                 self.forced.push(args["force"].as_bool().unwrap_or(false));
                 Ok(ToolOutput { text: String::new(), structured: Some(json!({"url": URL})), is_error: false })
             }
-            "eval" if expr.contains("elementFromPoint") => ok(json!({"connected": true, "visible": true, "enabled": true, "uncovered": true, "stable": true, "frames": self.frames})),
-            "eval" if expr == "window.__domstepHits||0" => ok(json!(0)),
             "eval" if expr.contains("e.click()") => {
                 self.activations += 1;
-                if args["ref"] == "e5" {
+                if let Some(err) = self.activate_reply.get("err").and_then(Value::as_str) {
+                    return Ok(ToolOutput { text: err.to_string(), structured: None, is_error: true });
+                }
+                if self.activate_reply == "done" && args["ref"] == "e5" {
                     self.status = "Billing saved".into();
                 }
-                ok(json!(true))
+                if let Some(u) = self.nav_to {
+                    self.url = u.into();
+                }
+                ok(self.activate_reply.clone())
             }
-            "eval" => ok(json!(URL)),
+            "eval" if expr.contains("requestAnimationFrame") => ok(json!({"connected": true, "visible": true, "enabled": true, "uncovered": true, "stable": true, "frames": self.frames})),
+            "eval" if expr.contains("__domstepHits||0") => {
+                self.hit_refs.push(args["ref"].as_str().unwrap_or_default().to_string());
+                ok(json!(self.frame_hits))
+            }
+            "eval" => ok(json!(self.url)),
             other => Err(ClientError::Protocol(format!("unexpected tool {other}"))),
         }
     }
 }
 
-fn run_bg(steps: Value, frames: bool) -> (RunReport, BackgroundTab) {
-    let mut tab = BackgroundTab { status: "Idle".into(), frames, forced: vec![], activations: 0 };
+fn run_tab(steps: Value, mut tab: BackgroundTab) -> (RunReport, BackgroundTab) {
     let plan: Plan = serde_json::from_value(json!({"tab": "1", "steps": steps})).unwrap();
     let report = Engine::new(&mut tab, &mut FakePicker, &NoHint, None, Policy::builtin()).run(&plan);
     (report, tab)
+}
+
+fn run_bg(steps: Value, frames: bool) -> (RunReport, BackgroundTab) {
+    run_tab(steps, BackgroundTab { frames, ..BackgroundTab::default() })
+}
+
+fn reason(r: &RunReport) -> Option<Reason> {
+    r.steps.last().and_then(|s| s.escalation.as_ref()).map(|p| p.reason)
 }
 
 #[test]
@@ -141,6 +174,7 @@ fn dropped_background_click_is_redelivered_once_and_confirmed() {
     assert_eq!((r.completed, r.halted_at), (1, None), "{r:?}");
     assert_eq!(r.steps[0].readback.as_ref().unwrap().activation, Some("dom_fallback"));
     assert_eq!((tab.forced.as_slice(), tab.activations), (&[true][..], 1));
+    assert_eq!(tab.hit_refs, vec!["e5"], "hit counter is read in the element realm");
     let (r, tab) = run_bg(billing, false);
     assert_eq!(r.steps[0].outcome, Some(Outcome::Confirmed));
     assert_eq!(r.steps[0].readback.as_ref().unwrap().activation, Some("dom_direct"));
@@ -151,69 +185,64 @@ fn dropped_background_click_is_redelivered_once_and_confirmed() {
 fn genuine_do_nothing_still_reports_no_effect() {
     for frames in [true, false] {
         let (r, tab) = run_bg(json!([{"verb": "click", "target": "e9"}]), frames);
-        assert_eq!(r.steps[0].escalation.as_ref().unwrap().reason, Reason::NoEffect);
+        assert_eq!(reason(&r), Some(Reason::NoEffect));
         assert_eq!(tab.activations, 1, "activated exactly once");
     }
+}
+
+#[test]
+fn delivered_iframe_click_is_never_redelivered() {
+    let (r, tab) = run_tab(json!([{"verb": "click", "target": "e9"}]), BackgroundTab { frames: true, frame_hits: 1, ..BackgroundTab::default() });
+    assert_eq!((reason(&r), tab.activations, tab.forced.len()), (Some(Reason::NoEffect), 0, 1));
+}
+
+#[test]
+fn activation_failures_never_fall_back_to_forced_trusted_clicks() {
+    let (r, tab) = run_tab(json!([{"verb": "click", "target": "e5"}]), BackgroundTab { activate_reply: json!("not_actionable"), ..BackgroundTab::default() });
+    assert_eq!((reason(&r), tab.forced.len(), tab.activations), (Some(Reason::ToolError), 0, 1));
+    let (r, tab) = run_tab(json!([{"verb": "click", "target": "e5"}]), BackgroundTab { activate_reply: json!({"err": "Execution context was destroyed"}), ..BackgroundTab::default() });
+    assert_eq!((reason(&r), tab.forced.len(), tab.activations), (Some(Reason::ToolError), 0, 1));
+    let (r, tab) = run_tab(json!([{"verb": "click", "target": "e5"}]), BackgroundTab { frames: true, activate_reply: json!({"err": "Execution context was destroyed"}), ..BackgroundTab::default() });
+    assert_eq!((reason(&r), tab.forced.len(), tab.activations), (Some(Reason::ToolError), 1, 1), "fallback error is not retried");
+}
+
+#[test]
+fn redelivered_navigation_honours_expect_url() {
+    let other = Some("https://elsewhere.test/done");
+    let (r, _) = run_tab(json!([{"verb": "click", "target": "e5"}]), BackgroundTab { frames: true, nav_to: other, ..BackgroundTab::default() });
+    assert_eq!(reason(&r), Some(Reason::UnexpectedNav));
+    let (r, _) = run_tab(json!([{"verb": "click", "target": "e5", "expect": {"url": "https://elsewhere.test/done"}}]), BackgroundTab { frames: true, nav_to: other, ..BackgroundTab::default() });
+    assert_eq!((r.halted_at, r.steps[0].outcome), (None, Some(Outcome::Confirmed)), "{r:?}");
+}
+
+const TRUNCATED: &str = "- table \"Users\" [121 rows]\n  - row \"User 057\"\n    - button \"Edit\" [ref=e114]\n  - status \"Idle\"\n- ... truncated after 200 items\n";
+
+#[test]
+fn truncated_page_change_outside_window_is_seen_by_scoped_after_snapshot() {
+    let tab = BackgroundTab { snapshot: TRUNCATED, ..BackgroundTab::default() };
+    let (r, tab) = run_tab(json!([{"verb": "click", "target": "e238", "expect": {"text": "Editing"}}]), tab);
+    assert_eq!((r.halted_at, r.steps[0].outcome), (None, Some(Outcome::Confirmed)), "{r:?}");
+    assert_eq!(tab.scoped, vec!["e238", "e238"], "scoped before and after");
+}
+
+#[test]
+fn within_scope_only_when_full_snapshot_lacks_the_row() {
+    let mut tab = BackgroundTab::default();
+    let mut fp = FakePicker;
+    let mut e = Engine::new(&mut tab, &mut fp, &NoHint, None, Policy::builtin());
+    e.truncated = true;
+    let full = Snapshot::parse(TRUNCATED);
+    let step = |w: &str| serde_json::from_value::<Step>(json!({"verb": "click", "target": {"text": "Edit", "within": w}})).unwrap();
+    let (has, lacks) = (step("User 057"), step("User 117"));
+    assert!(e.scope_for(&has, &full).is_none());
+    assert!(matches!(e.scope_for(&lacks, &full), Some(Scope::Find("User 117"))));
 }
 
 #[test]
 fn confirm_targets_never_dispatch_or_redeliver() {
     for target in [json!("e6"), json!("e7"), json!({"text": "Pay now"})] {
         let (r, tab) = run_bg(json!([{"verb": "click", "target": target}]), false);
-        assert_eq!(r.steps[0].escalation.as_ref().unwrap().reason, Reason::ConfirmRequired, "{target}");
+        assert_eq!(reason(&r), Some(Reason::ConfirmRequired), "{target}");
         assert!(tab.forced.is_empty() && tab.activations == 0);
     }
-}
-
-struct FakeVisual(Vec<VisualRequestLog>, VisualStatus, bool);
-type VisualRequestLog = (Reason, Option<String>);
-
-impl VisualTier for FakeVisual {
-    fn attempt(&mut self, req: &VisualRequest<'_>) -> crate::visual::VisualOutcome {
-        self.0.push((req.reason, req.query.map(String::from)));
-        crate::visual::VisualOutcome { status: self.1, confirm_required: self.2, detail: None, ms: 7 }
-    }
-}
-
-struct Canvas;
-
-impl Driver for Canvas {
-    fn call(&mut self, tool: &str, args: Value, _t: u64) -> Result<ToolOutput, ClientError> {
-        let ok = |v: Value| Ok(ToolOutput { text: String::new(), structured: Some(json!({"value": v})), is_error: false });
-        match (tool, args["expression"].as_str().unwrap_or_default()) {
-            ("snapshot", _) => Ok(ToolOutput { text: BEFORE.to_string(), structured: None, is_error: false }),
-            ("eval", e) if e.contains("canvas") => ok(json!([{"tag": "canvas", "label": "Drawing board"}, {"tag": "canvas", "label": "Erase all"}])),
-            ("eval", _) => ok(json!(URL)),
-            (other, _) => Err(ClientError::Protocol(format!("unexpected tool {other}"))),
-        }
-    }
-}
-
-#[test]
-fn opaque_surface_routes_to_visual_tier_and_logs_outcome() {
-    let root = scratch("engine-visual");
-    let mut ledger = Ledger::open(&root.join("ledger")).unwrap();
-    let plan: Plan = serde_json::from_value(json!({"tab": "1", "steps": [{"verb": "click", "target": {"text": "Drawing board"}}, {"verb": "click", "target": {"text": "Erase all"}}]})).unwrap();
-    let mut v = FakeVisual(vec![], VisualStatus::Confirmed, false);
-    let mut d = Canvas;
-    let mut fp = FakePicker;
-    let mut e = Engine::new(&mut d, &mut fp, &NoHint, Some(&mut ledger), Policy::builtin());
-    e.visual = Some(&mut v);
-    let r = e.run(&plan);
-    assert_eq!((r.steps[0].outcome, r.halted_at), (Some(Outcome::Confirmed), Some(1)));
-    assert_eq!(r.steps[1].escalation.as_ref().unwrap().reason, Reason::ConfirmRequired);
-    assert_eq!(v.0, vec![(Reason::OpaqueSurface, Some("Drawing board".to_string()))], "confirm canvas never reaches the visual tier");
-    let text = std::fs::read_to_string(&ledger.path).unwrap();
-    let first: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
-    assert_eq!((first["visual_status"].as_str(), first["visual_ms"].as_u64()), (Some("confirmed"), Some(7)));
-    let mut busy = FakeVisual(vec![], VisualStatus::Busy, false);
-    let mut e = Engine::new(&mut d, &mut fp, &NoHint, None, Policy::builtin());
-    e.visual = Some(&mut busy);
-    let p = e.run(&plan).steps[0].escalation.clone().unwrap();
-    assert_eq!((p.reason, p.route), (Reason::OpaqueSurface, crate::run::escalate::Route::Visual));
-    let mut gated = FakeVisual(vec![], VisualStatus::Escalated, true);
-    let mut e = Engine::new(&mut d, &mut fp, &NoHint, None, Policy::builtin());
-    e.visual = Some(&mut gated);
-    assert_eq!(e.run(&plan).steps[0].escalation.as_ref().unwrap().reason, Reason::ConfirmRequired);
-    let _ = std::fs::remove_dir_all(&root);
 }

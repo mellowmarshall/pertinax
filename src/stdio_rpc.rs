@@ -8,6 +8,14 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
+pub fn strip_secrets(cmd: &mut Command) {
+    for (k, _) in std::env::vars_os() {
+        if k.to_string_lossy().starts_with("DOMSTEP_SECRET_") {
+            cmd.env_remove(&k);
+        }
+    }
+}
+
 pub struct RpcChild {
     child: Child,
     stdin: ChildStdin,
@@ -19,12 +27,14 @@ pub struct RpcChild {
 impl RpcChild {
     pub fn spawn(mut cmd: Command, max_line: usize) -> Result<RpcChild, ClientError> {
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        strip_secrets(&mut cmd);
+        let parent = unsafe { libc::getpid() };
         unsafe {
-            cmd.pre_exec(|| {
+            cmd.pre_exec(move || {
                 if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong) != 0 {
                     return Err(std::io::Error::last_os_error());
                 }
-                if libc::getppid() == 1 {
+                if libc::getppid() != parent {
                     return Err(std::io::Error::other("parent already exited"));
                 }
                 Ok(())
@@ -77,6 +87,10 @@ impl RpcChild {
         self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))?;
         let deadline = Instant::now() + Duration::from_millis(timeout_ms);
         loop {
+            if Instant::now() >= deadline {
+                self.dead = true;
+                return Err(ClientError::Timeout);
+            }
             let left = deadline.saturating_duration_since(Instant::now());
             let line = match self.rx.recv_timeout(left) {
                 Ok(l) => l,
@@ -119,6 +133,26 @@ mod tests {
         let mut c = RpcChild::spawn(cmd, 1024).unwrap();
         assert!(matches!(c.request("ping", json!({}), 2_000), Err(ClientError::Io(_))));
         assert!(c.is_dead());
+    }
+
+    #[test]
+    fn flooding_child_cannot_outlive_the_deadline() {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "while :; do echo '{\"jsonrpc\":\"2.0\",\"id\":999}'; done"]);
+        let mut c = RpcChild::spawn(cmd, 1024).unwrap();
+        let t = Instant::now();
+        assert_eq!(c.request("ping", json!({}), 200), Err(ClientError::Timeout));
+        assert!(t.elapsed() < Duration::from_secs(2) && c.is_dead());
+    }
+
+    #[test]
+    fn secrets_never_reach_children() {
+        unsafe { std::env::set_var("DOMSTEP_SECRET_RPCTEST", "hunter2") };
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "read l; printf '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"v\":\"%s\"}}\\n' \"${DOMSTEP_SECRET_RPCTEST:-absent}\"; sleep 1"]);
+        let mut c = RpcChild::spawn(cmd, 1024).unwrap();
+        assert_eq!(c.request("ping", json!({}), 2_000).unwrap()["v"], "absent");
+        unsafe { std::env::remove_var("DOMSTEP_SECRET_RPCTEST") };
     }
 
     #[test]
