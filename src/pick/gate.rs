@@ -1,10 +1,13 @@
+use super::wire::PickResponse;
 use crate::dom::candidates::{Candidate, duplicates};
+use crate::ledger::redact::parse_origin;
 use crate::run::escalate::Reason;
 use serde::Serialize;
 
 pub const TAU_ABS: f64 = 0.80;
 pub const TAU_MARGIN: f64 = 0.35;
 pub const TAU_NONE: f64 = 0.20;
+pub const ABSTAIN_REFUSE: f64 = 0.5;
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq)]
 pub struct Platt {
@@ -13,20 +16,42 @@ pub struct Platt {
 }
 
 impl Platt {
-    pub fn for_model(model: &str) -> Platt {
-        if let Some(p) = std::env::var("DOMSTEP_PLATT").ok().and_then(|v| Platt::parse(&v)) {
-            return p;
-        }
-        if model.starts_with("lexical") { Platt { a: -8.0, b: 4.0 } } else { Platt { a: -1.0, b: 0.0 } }
+    pub const LEXICAL: Platt = Platt { a: -8.0, b: 4.0 };
+    pub const IDENTITY_SIGMOID: Platt = Platt { a: -1.0, b: 0.0 };
+
+    pub fn for_logits() -> Platt {
+        std::env::var("DOMSTEP_PLATT").ok().and_then(|v| Platt::parse(&v)).unwrap_or(Platt::IDENTITY_SIGMOID)
     }
 
     pub fn parse(v: &str) -> Option<Platt> {
         let (a, b) = v.split_once(',')?;
-        Some(Platt { a: a.trim().parse().ok()?, b: b.trim().parse().ok()? })
+        let p = Platt { a: a.trim().parse().ok()?, b: b.trim().parse().ok()? };
+        (p.a.is_finite() && p.b.is_finite()).then_some(p)
     }
 
     pub fn calibrate(&self, s: f64) -> f64 {
         1.0 / (1.0 + (self.a * s + self.b).exp())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Family {
+    Lexical,
+    Gte,
+    Laya,
+}
+
+impl Family {
+    pub fn of(model: &str) -> Family {
+        let m = model.to_ascii_lowercase();
+        if m.starts_with("lexical") {
+            Family::Lexical
+        } else if m.contains("laya") {
+            Family::Laya
+        } else {
+            Family::Gte
+        }
     }
 }
 
@@ -53,16 +78,59 @@ pub struct Verdict {
     pub would_pick: Option<Pick>,
     pub probs: Vec<f64>,
     pub model: String,
+    pub family: Family,
+    pub abstention: Option<f64>,
 }
 
-pub fn decide(cands: &[Candidate], raw: &[f64], abstention: Option<f64>, model: &str, has_within: bool) -> Verdict {
-    let platt = Platt::for_model(model);
-    let probs: Vec<f64> = raw.iter().map(|s| platt.calibrate(*s)).collect();
-    let mut v = Verdict { accept: false, reason: None, detail: None, would_pick: None, probs: probs.clone(), model: model.to_string() };
-    if cands.is_empty() || probs.len() != cands.len() {
+fn finite_all(xs: &[f64]) -> bool {
+    xs.iter().all(|x| x.is_finite())
+}
+
+pub fn probabilities(resp: &PickResponse, n: usize) -> Result<Vec<f64>, String> {
+    let family = Family::of(&resp.model);
+    let src = match family {
+        Family::Gte => &resp.logits,
+        Family::Lexical | Family::Laya => &resp.scores,
+    };
+    if src.len() != n {
+        return Err(format!("{family:?} picker returned {} values for {n} candidates", src.len()));
+    }
+    if !finite_all(src) {
+        return Err("picker returned non-finite values".into());
+    }
+    Ok(match family {
+        Family::Gte => src.iter().map(|l| Platt::for_logits().calibrate(*l)).collect(),
+        Family::Lexical => src.iter().map(|s| Platt::LEXICAL.calibrate(*s)).collect(),
+        Family::Laya => {
+            if src.iter().any(|p| !(0.0..=1.0).contains(p)) {
+                return Err("laya scores outside [0,1]".into());
+            }
+            src.clone()
+        }
+    })
+}
+
+pub fn decide(cands: &[Candidate], resp: &PickResponse, has_within: bool) -> Verdict {
+    let family = Family::of(&resp.model);
+    let mut v = Verdict { accept: false, reason: None, detail: None, would_pick: None, probs: Vec::new(), model: resp.model.clone(), family, abstention: resp.abstention };
+    if cands.is_empty() {
         v.reason = Some(Reason::NoCandidate);
         return v;
     }
+    match probabilities(resp, cands.len()) {
+        Ok(p) => v.probs = p,
+        Err(e) => {
+            v.reason = Some(Reason::ToolError);
+            v.detail = Some(e);
+            return v;
+        }
+    }
+    if resp.abstention.is_some_and(|a| !a.is_finite() || !(0.0..=1.0).contains(&a)) {
+        v.reason = Some(Reason::ToolError);
+        v.detail = Some("picker abstention outside [0,1]".into());
+        return v;
+    }
+    let probs = &v.probs;
     let mut idx: Vec<usize> = (0..probs.len()).collect();
     idx.sort_by(|a, b| probs[*b].total_cmp(&probs[*a]).then(cands[*a].order.cmp(&cands[*b].order)));
     let top = idx[0];
@@ -70,41 +138,45 @@ pub fn decide(cands: &[Candidate], raw: &[f64], abstention: Option<f64>, model: 
     let p_second = idx.get(1).map(|i| probs[*i]).unwrap_or(0.0);
     let dups = duplicates(cands, &cands[top]);
     v.would_pick = Some(Pick { id: cands[top].id.clone(), p: p_top, margin: p_top - p_second, duplicates: dups });
-    if p_top < TAU_NONE || abstention.is_some_and(|a| a >= p_top) {
-        v.reason = Some(Reason::NoCandidate);
-        v.detail = Some(format!("p_top={p_top:.3} abstention={abstention:?}"));
+    let abst = resp.abstention;
+    let (reason, detail) = if p_top < TAU_NONE || abst.is_some_and(|a| a >= ABSTAIN_REFUSE) {
+        (Some(Reason::NoCandidate), format!("p_top={p_top:.3} abstention={abst:?}"))
     } else if dups > 1 && !has_within {
-        v.reason = Some(Reason::LowMargin);
-        v.detail = Some(format!("{dups} candidates share role+name; add `within`"));
-    } else if p_top < TAU_ABS {
-        v.reason = Some(Reason::LowScore);
-        v.detail = Some(format!("p_top={p_top:.3} < {TAU_ABS}"));
+        (Some(Reason::LowMargin), format!("{dups} candidates share role+name; add `within`"))
+    } else if p_top < TAU_ABS || abst.is_some_and(|a| 1.0 - a < TAU_ABS) {
+        (Some(Reason::LowScore), format!("p_top={p_top:.3} abstention={abst:?} below {TAU_ABS}"))
     } else if p_top - p_second < TAU_MARGIN {
-        v.reason = Some(Reason::LowMargin);
-        v.detail = Some(format!("margin={:.3} < {TAU_MARGIN}", p_top - p_second));
+        (Some(Reason::LowMargin), format!("margin={:.3} < {TAU_MARGIN}", p_top - p_second))
+    } else if family == Family::Lexical {
+        (Some(Reason::ShadowHold), "lexical fallback never auto-accepts".to_string())
     } else {
-        v.accept = true;
-    }
+        (None, String::new())
+    };
+    v.accept = reason.is_none();
+    v.reason = reason;
+    v.detail = (!detail.is_empty()).then_some(detail);
     v
 }
 
-pub fn mode_for(auto_accept: bool, origin: Option<&str>, allow: &[String]) -> Mode {
-    match origin {
-        Some(o) if auto_accept && origin_allowed(o, allow) => Mode::AutoAccept,
+pub fn mode_for(auto_accept: bool, url: Option<&str>, allow: &[String]) -> Mode {
+    match url {
+        Some(u) if auto_accept && origin_allowed(u, allow) => Mode::AutoAccept,
         _ => Mode::Shadow,
     }
 }
 
-pub fn origin_allowed(origin: &str, allow: &[String]) -> bool {
-    let host = origin.split("://").nth(1).unwrap_or(origin).split(['/', ':']).next().unwrap_or("");
-    allow.iter().any(|a| {
-        let a = a.trim_end_matches('/');
-        if a.contains("://") {
-            origin.trim_end_matches('/') == a
-        } else if let Some(sfx) = a.strip_prefix("*.") {
-            host.ends_with(&format!(".{sfx}"))
+pub fn origin_allowed(url: &str, allow: &[String]) -> bool {
+    let Some(o) = parse_origin(url).filter(|o| o.is_web()) else {
+        return false;
+    };
+    allow.iter().any(|entry| {
+        let entry = entry.trim().to_ascii_lowercase();
+        if entry.contains("://") {
+            parse_origin(&entry).is_some_and(|e| e.is_web() && e == o)
+        } else if let Some(sfx) = entry.strip_prefix("*.") {
+            o.scheme == "https" && !sfx.is_empty() && o.host.ends_with(&format!(".{sfx}"))
         } else {
-            host == a
+            o.scheme == "https" && !entry.is_empty() && o.host == entry
         }
     })
 }
@@ -117,46 +189,74 @@ mod tests {
         Candidate { id: id.into(), role: "button".into(), name: name.into(), ancestor: ancestor.into(), state: String::new(), value: None, lexical: 0.0, order }
     }
 
-    #[test]
-    fn platt_lexical_maps_exact_to_high() {
-        let p = Platt { a: -8.0, b: 4.0 };
-        assert!(p.calibrate(1.0) > 0.98);
-        assert!((p.calibrate(0.5) - 0.5).abs() < 1e-9);
+    fn resp(model: &str, scores: Vec<f64>, logits: Vec<f64>, abstention: Option<f64>) -> PickResponse {
+        PickResponse { scores, logits, abstention, model: model.into(), latency_ms: None }
     }
 
     #[test]
-    fn duplicate_without_within_escalates() {
-        let cs = [c("e2", "Save", "Shipping", 1), c("e5", "Save", "Billing", 4)];
-        let v = decide(&cs, &[1.0, 1.0], None, "lexical-v1", false);
-        assert_eq!(v.reason, Some(Reason::LowMargin));
-        assert_eq!(v.would_pick.unwrap().id, "e2");
-    }
-
-    #[test]
-    fn within_resolves_duplicate() {
-        let cs = [c("e5", "Save", "Billing", 4), c("e2", "Save", "Shipping", 1)];
-        let v = decide(&cs, &[1.0, 0.3], None, "lexical-v1", true);
+    fn gte_uses_logits_once_not_double_sigmoid() {
+        let cs = [c("e5", "Save", "Billing", 0), c("e2", "Save", "Shipping", 1)];
+        let r = resp("gte-reranker-modernbert-base", vec![0.952, 0.119], vec![2.99, -2.0], Some(0.048));
+        let v = decide(&cs, &r, true);
+        assert!((v.probs[0] - 0.952).abs() < 0.01, "{:?}", v.probs);
         assert!(v.accept, "{v:?}");
+        let double = 1.0 / (1.0 + (-0.952f64).exp());
+        assert!(double < TAU_ABS, "double sigmoid would have capped at {double}");
     }
 
     #[test]
-    fn thresholds_low_score_low_margin_none() {
+    fn gte_fails_closed_on_bad_logits() {
         let cs = [c("e1", "A", "", 0), c("e2", "B", "", 1)];
-        assert_eq!(decide(&cs, &[0.6, 0.0], None, "lexical-v1", false).reason, Some(Reason::LowScore));
-        assert_eq!(decide(&cs, &[1.0, 0.75], None, "lexical-v1", false).reason, Some(Reason::LowMargin));
-        assert_eq!(decide(&cs, &[0.2, 0.1], None, "lexical-v1", false).reason, Some(Reason::NoCandidate));
-        assert_eq!(decide(&cs, &[3.0, -3.0], Some(0.99), "m", false).reason, Some(Reason::NoCandidate));
-        assert!(decide(&cs, &[3.0, -3.0], Some(0.01), "m", false).accept);
-        assert_eq!(decide(&[], &[], None, "m", false).reason, Some(Reason::NoCandidate));
+        assert_eq!(decide(&cs, &resp("gte-x", vec![0.9, 0.1], vec![3.0], None), false).reason, Some(Reason::ToolError));
+        assert_eq!(decide(&cs, &resp("gte-x", vec![0.9, 0.1], vec![f64::NAN, 1.0], None), false).reason, Some(Reason::ToolError));
+        assert_eq!(decide(&cs, &resp("gte-x", vec![], vec![3.0, -3.0], Some(f64::INFINITY)), false).reason, Some(Reason::ToolError));
     }
 
     #[test]
-    fn shadow_is_default_and_auto_accept_needs_allowlisted_origin() {
-        let allow = vec!["http://127.0.0.1:18731".to_string(), "*.example.com".to_string()];
-        assert_eq!(mode_for(false, Some("http://127.0.0.1:18731"), &allow), Mode::Shadow);
-        assert_eq!(mode_for(true, Some("http://127.0.0.1:18731"), &allow), Mode::AutoAccept);
+    fn laya_uses_scores_directly_and_abstention_in_prob_space() {
+        let cs = [c("e1", "A", "", 0), c("e2", "B", "", 1)];
+        let ok = decide(&cs, &resp("laya-browser", vec![0.93, 0.07], vec![5.0, 2.4], Some(0.07)), false);
+        assert!(ok.accept && (ok.probs[0] - 0.93).abs() < 1e-12, "{ok:?}");
+        assert_eq!(decide(&cs, &resp("laya-browser", vec![0.93, 0.07], vec![0.0, 0.0], Some(0.6)), false).reason, Some(Reason::NoCandidate));
+        assert_eq!(decide(&cs, &resp("laya-browser", vec![0.93, 0.07], vec![0.0, 0.0], Some(0.25)), false).reason, Some(Reason::LowScore));
+        let one = [c("e1", "A", "", 0)];
+        assert_eq!(decide(&one, &resp("laya-browser", vec![0.7], vec![0.8], Some(0.3)), false).reason, Some(Reason::LowScore));
+        assert_eq!(decide(&cs, &resp("laya-browser", vec![1.5, 0.0], vec![0.0, 0.0], None), false).reason, Some(Reason::ToolError));
+    }
+
+    #[test]
+    fn lexical_never_auto_accepts() {
+        let cs = [c("e5", "Save", "Billing", 0), c("e2", "Save", "Shipping", 1)];
+        let v = decide(&cs, &resp("lexical-v1", vec![1.0, 0.3], vec![], None), true);
+        assert!(!v.accept);
+        assert_eq!(v.reason, Some(Reason::ShadowHold));
+        assert_eq!(v.would_pick.unwrap().id, "e5");
+    }
+
+    #[test]
+    fn duplicate_and_threshold_reasons() {
+        let dup = [c("e2", "Save", "Shipping", 1), c("e5", "Save", "Billing", 4)];
+        assert_eq!(decide(&dup, &resp("gte", vec![], vec![4.0, 4.0], None), false).reason, Some(Reason::LowMargin));
+        let cs = [c("e1", "A", "", 0), c("e2", "B", "", 1)];
+        assert_eq!(decide(&cs, &resp("gte", vec![], vec![1.0, -3.0], None), false).reason, Some(Reason::LowScore));
+        assert_eq!(decide(&cs, &resp("gte", vec![], vec![3.0, 1.5], None), false).reason, Some(Reason::LowMargin));
+        assert_eq!(decide(&cs, &resp("gte", vec![], vec![-2.0, -3.0], None), false).reason, Some(Reason::NoCandidate));
+        assert_eq!(decide(&[], &resp("gte", vec![], vec![], None), false).reason, Some(Reason::NoCandidate));
+        assert!(Platt::parse("nan,1").is_none());
+    }
+
+    #[test]
+    fn allowlist_is_structured_and_web_only() {
+        let allow = vec!["http://127.0.0.1:18731".to_string(), "*.example.com".to_string(), "bank.test".to_string()];
+        assert_eq!(mode_for(false, Some("http://127.0.0.1:18731/x"), &allow), Mode::Shadow);
+        assert_eq!(mode_for(true, Some("http://127.0.0.1:18731/x?q"), &allow), Mode::AutoAccept);
         assert_eq!(mode_for(true, Some("https://evil.test"), &allow), Mode::Shadow);
         assert_eq!(mode_for(true, Some("https://app.example.com"), &allow), Mode::AutoAccept);
+        assert_eq!(mode_for(true, Some("http://app.example.com"), &allow), Mode::Shadow);
+        assert_eq!(mode_for(true, Some("javascript://bank.test/%0a"), &allow), Mode::Shadow);
+        assert_eq!(mode_for(true, Some("https://evil.test\\@bank.test"), &allow), Mode::Shadow);
+        assert_eq!(mode_for(true, Some("https://BANK.test/"), &allow), Mode::AutoAccept);
+        assert_eq!(mode_for(true, Some("https://xexample.com"), &allow), Mode::Shadow);
         assert_eq!(mode_for(true, None, &allow), Mode::Shadow);
     }
 }

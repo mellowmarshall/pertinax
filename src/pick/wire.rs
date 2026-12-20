@@ -1,9 +1,12 @@
 use crate::dom::candidates::Candidate;
 use serde::{Deserialize, Serialize};
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+pub const MAX_BODY: usize = 4 * 1024 * 1024;
+const MAX_RESPONSE: usize = MAX_BODY + 16 * 1024;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct WireCandidate<'a> {
@@ -15,15 +18,21 @@ pub struct WireCandidate<'a> {
 pub struct PickRequest<'a> {
     pub query: &'a str,
     pub candidates: Vec<WireCandidate<'a>>,
+    pub mode: &'a str,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 pub struct PickResponse {
+    #[serde(default)]
     pub scores: Vec<f64>,
+    #[serde(default)]
+    pub logits: Vec<f64>,
     #[serde(default)]
     pub abstention: Option<f64>,
     #[serde(default)]
     pub model: String,
+    #[serde(default)]
+    pub latency_ms: Option<f64>,
 }
 
 pub trait Picker {
@@ -34,7 +43,7 @@ pub trait Picker {
 pub struct LexicalPicker;
 
 pub fn lexical_response(cands: &[Candidate]) -> PickResponse {
-    PickResponse { scores: cands.iter().map(|c| c.lexical).collect(), abstention: None, model: "lexical-v1".into() }
+    PickResponse { scores: cands.iter().map(|c| c.lexical).collect(), logits: Vec::new(), abstention: None, model: "lexical-v1".into(), latency_ms: None }
 }
 
 impl Picker for LexicalPicker {
@@ -50,19 +59,28 @@ impl Picker for LexicalPicker {
 pub struct SocketPicker {
     pub path: PathBuf,
     pub timeout: Duration,
+    pub mode: String,
 }
 
-pub fn default_socket() -> PathBuf {
+pub fn default_socket() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("DOMSTEP_PICKER_SOCK") {
-        return PathBuf::from(p);
+        return (!p.is_empty()).then(|| PathBuf::from(p));
     }
-    let base = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into());
-    PathBuf::from(base).join("domstep").join("picker.sock")
+    let base = std::env::var("XDG_RUNTIME_DIR").ok().filter(|b| b.starts_with('/'))?;
+    Some(PathBuf::from(base).join("domstep").join("picker.sock"))
+}
+
+pub fn picker_mode() -> String {
+    match std::env::var("DOMSTEP_PICKER_MODE").as_deref() {
+        Ok("gte") => "gte".into(),
+        Ok("laya") => "laya".into(),
+        _ => "auto".into(),
+    }
 }
 
 impl SocketPicker {
     pub fn new(path: PathBuf) -> SocketPicker {
-        SocketPicker { path, timeout: Duration::from_millis(1500) }
+        SocketPicker { path, timeout: Duration::from_millis(1500), mode: picker_mode() }
     }
 }
 
@@ -71,14 +89,11 @@ impl Picker for SocketPicker {
         let req = PickRequest {
             query,
             candidates: cands.iter().map(|c| WireCandidate { id: &c.id, text: c.serialized() }).collect(),
+            mode: &self.mode,
         };
         let body = serde_json::to_vec(&req).map_err(|e| e.to_string())?;
         let raw = post(&self.path, "/v1/pick", &body, self.timeout)?;
-        let resp: PickResponse = serde_json::from_slice(&raw).map_err(|e| format!("bad picker body: {e}"))?;
-        if resp.scores.len() != cands.len() || resp.scores.iter().any(|s| !s.is_finite()) {
-            return Err(format!("picker returned {} scores for {} candidates", resp.scores.len(), cands.len()));
-        }
-        Ok(resp)
+        serde_json::from_slice(&raw).map_err(|e| format!("bad picker body: {e}"))
     }
 
     fn name(&self) -> String {
@@ -86,18 +101,42 @@ impl Picker for SocketPicker {
     }
 }
 
-pub fn post(path: &PathBuf, route: &str, body: &[u8], timeout: Duration) -> Result<Vec<u8>, String> {
+pub fn post(path: &Path, route: &str, body: &[u8], timeout: Duration) -> Result<Vec<u8>, String> {
+    let deadline = Instant::now() + timeout;
+    let left = || deadline.saturating_duration_since(Instant::now());
     let mut s = UnixStream::connect(path).map_err(|e| format!("connect: {e}"))?;
-    s.set_read_timeout(Some(timeout)).map_err(|e| e.to_string())?;
-    s.set_write_timeout(Some(timeout)).map_err(|e| e.to_string())?;
+    s.set_write_timeout(Some(left().max(Duration::from_millis(1)))).map_err(|e| e.to_string())?;
     let head = format!(
         "POST {route} HTTP/1.1\r\nHost: domstep\r\nContent-Type: application/json\r\nAccept: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
     s.write_all(head.as_bytes()).and_then(|_| s.write_all(body)).map_err(|e| format!("write: {e}"))?;
     let mut buf = Vec::new();
-    s.take(4 * 1024 * 1024).read_to_end(&mut buf).map_err(|e| format!("read: {e}"))?;
+    let mut chunk = [0u8; 16 * 1024];
+    loop {
+        let remaining = left();
+        if remaining.is_zero() {
+            return Err("picker deadline exceeded".into());
+        }
+        s.set_read_timeout(Some(remaining)).map_err(|e| e.to_string())?;
+        match s.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                buf.extend_from_slice(&chunk[..n]);
+                if buf.len() > MAX_RESPONSE {
+                    return Err("picker response too large".into());
+                }
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => return Err("picker deadline exceeded".into()),
+            Err(e) => return Err(format!("read: {e}")),
+        }
+    }
     parse_response(&buf)
+}
+
+fn snippet(b: &[u8]) -> String {
+    String::from_utf8_lossy(&b[..b.len().min(160)]).chars().filter(|c| !c.is_control()).collect()
 }
 
 pub fn parse_response(buf: &[u8]) -> Result<Vec<u8>, String> {
@@ -118,39 +157,52 @@ pub fn parse_response(buf: &[u8]) -> Result<Vec<u8>, String> {
         if k == "transfer-encoding" && v.to_ascii_lowercase().contains("chunked") {
             chunked = true;
         } else if k == "content-length" {
-            length = v.parse::<usize>().ok();
+            let n = v.parse::<usize>().map_err(|_| format!("malformed content-length {:?}", snippet(v.as_bytes())))?;
+            if length.is_some_and(|m| m != n) {
+                return Err("conflicting content-length".into());
+            }
+            length = Some(n);
         }
     }
     let body = if chunked {
         dechunk(body)?
     } else {
         match length {
+            Some(n) if n > MAX_BODY => return Err("picker body too large".into()),
             Some(n) if n <= body.len() => body[..n].to_vec(),
             Some(_) => return Err("truncated body".into()),
+            None if body.len() > MAX_BODY => return Err("picker body too large".into()),
             None => body.to_vec(),
         }
     };
     if !(200..300).contains(&status) {
-        return Err(format!("picker http {status}"));
+        return Err(format!("picker http {status}: {}", snippet(&body)));
     }
     Ok(body)
 }
 
-fn dechunk(mut b: &[u8]) -> Result<Vec<u8>, String> {
+pub fn dechunk(mut b: &[u8]) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     loop {
-        let eol = b.windows(2).position(|w| w == b"\r\n").ok_or("bad chunk")?;
+        let eol = b.windows(2).position(|w| w == b"\r\n").ok_or("bad chunk header")?;
         let size_str = std::str::from_utf8(&b[..eol]).map_err(|_| "bad chunk size")?;
         let size = usize::from_str_radix(size_str.split(';').next().unwrap_or("").trim(), 16).map_err(|_| "bad chunk size")?;
         b = &b[eol + 2..];
         if size == 0 {
-            return Ok(out);
+            return if b.starts_with(b"\r\n") { Ok(out) } else { Err("missing chunked terminator".into()) };
         }
-        if b.len() < size + 2 {
+        if out.len().checked_add(size).is_none_or(|t| t > MAX_BODY) {
+            return Err("chunked body too large".into());
+        }
+        let end = size.checked_add(2).ok_or("chunk size overflow")?;
+        if b.len() < end {
             return Err("truncated chunk".into());
         }
+        if &b[size..end] != b"\r\n" {
+            return Err("chunk missing CRLF".into());
+        }
         out.extend_from_slice(&b[..size]);
-        b = &b[size + 2..];
+        b = &b[end..];
     }
 }
 
@@ -158,11 +210,10 @@ pub fn connect_picker() -> Box<dyn Picker> {
     connect_picker_at(default_socket())
 }
 
-pub fn connect_picker_at(path: PathBuf) -> Box<dyn Picker> {
-    if path.exists() && UnixStream::connect(&path).is_ok() {
-        Box::new(SocketPicker::new(path))
-    } else {
-        Box::new(LexicalPicker)
+pub fn connect_picker_at(path: Option<PathBuf>) -> Box<dyn Picker> {
+    match path {
+        Some(p) if p.exists() => Box::new(SocketPicker::new(p)),
+        _ => Box::new(LexicalPicker),
     }
 }
 
@@ -176,14 +227,16 @@ mod tests {
         Candidate { id: id.into(), role: "button".into(), name: name.into(), ancestor: "Billing".into(), state: String::new(), value: None, lexical: 0.5, order: 0 }
     }
 
-    #[test]
-    fn http_over_unix_socket_round_trip() {
-        let dir = std::env::temp_dir().join(format!("domstep-wire-{}", std::process::id()));
+    static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    fn serve_once(reply: String) -> (PathBuf, std::thread::JoinHandle<serde_json::Value>) {
+        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("domstep-wire-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let sock = dir.join("picker.sock");
-        let _ = std::fs::remove_file(&sock);
         let listener = UnixListener::bind(&sock).unwrap();
-        let server = std::thread::spawn(move || {
+        let h = std::thread::spawn(move || {
             let (mut conn, _) = listener.accept().unwrap();
             let mut reader = BufReader::new(conn.try_clone().unwrap());
             let mut first = String::new();
@@ -201,28 +254,75 @@ mod tests {
             }
             let mut body = vec![0; len];
             reader.read_exact(&mut body).unwrap();
-            let req: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            conn.write_all(reply.as_bytes()).unwrap();
             assert_eq!(first.trim(), "POST /v1/pick HTTP/1.1");
-            assert_eq!(req["candidates"][1]["text"], "button | Save | Billing |  | ");
-            let out = r#"{"scores":[0.1,2.5],"abstention":0.05,"model":"m"}"#;
-            let resp = format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{out}\r\n0\r\n\r\n", out.len());
-            conn.write_all(resp.as_bytes()).unwrap();
+            serde_json::from_slice(&body).unwrap()
         });
-        let mut p = SocketPicker::new(sock.clone());
-        let r = p.pick("Save", &[cand("e1", "Cancel"), cand("e5", "Save")]).unwrap();
-        server.join().unwrap();
-        assert_eq!(r.scores, vec![0.1, 2.5]);
-        assert_eq!(r.abstention, Some(0.05));
+        (sock, h)
+    }
+
+    #[test]
+    fn http_over_unix_socket_round_trip_with_logits_and_mode() {
+        let out = r#"{"scores":[0.1,0.92],"logits":[-2.2,2.44],"abstention":0.08,"model":"gte-reranker-modernbert-base","latency_ms":11.7}"#;
+        let (sock, h) = serve_once(format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{out}\r\n0\r\n\r\n", out.len()));
+        let r = SocketPicker::new(sock.clone()).pick("Save", &[cand("e1", "Cancel"), cand("e5", "Save")]).unwrap();
+        let req = h.join().unwrap();
+        assert_eq!(req["mode"], "auto");
+        assert_eq!(req["candidates"][1]["text"], "button | Save | Billing |  | ");
+        assert_eq!(r.logits, vec![-2.2, 2.44]);
+        assert_eq!(r.latency_ms, Some(11.7));
+        let _ = std::fs::remove_dir_all(sock.parent().unwrap());
+    }
+
+    #[test]
+    fn non_200_keeps_bounded_snippet() {
+        let (sock, h) = serve_once("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 16\r\n\r\n{\"error\":\"busy\"}".into());
+        let e = SocketPicker::new(sock.clone()).pick("x", &[cand("e1", "x")]).unwrap_err();
+        h.join().unwrap();
+        assert_eq!(e, "picker http 503: {\"error\":\"busy\"}");
+        let _ = std::fs::remove_dir_all(sock.parent().unwrap());
+    }
+
+    #[test]
+    fn chunked_decoder_rejects_overflow_bad_crlf_and_missing_terminator() {
+        assert!(dechunk(b"ffffffffffffffff\r\nabc").is_err());
+        assert!(dechunk(b"fffffffffffffffff\r\nabc").is_err());
+        assert!(dechunk(b"3\r\nabcXX0\r\n\r\n").is_err());
+        assert!(dechunk(b"3\r\nabc\r\n0\r\n").is_err());
+        assert!(dechunk(format!("{:x}\r\n", MAX_BODY + 1).as_bytes()).is_err());
+        assert_eq!(dechunk(b"3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n").unwrap(), b"abcde");
+    }
+
+    #[test]
+    fn rejects_malformed_or_oversize_length() {
+        assert!(parse_response(b"HTTP/1.1 200 OK\r\nContent-Length: 1x\r\n\r\n{}").is_err());
+        assert!(parse_response(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length: 3\r\n\r\n{}x").is_err());
+        assert!(parse_response(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", MAX_BODY + 1).as_bytes()).is_err());
+        assert_eq!(parse_response(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}").unwrap(), b"{}");
+    }
+
+    #[test]
+    fn deadline_bounds_a_silent_server() {
+        let dir = std::env::temp_dir().join(format!("domstep-slow-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("s.sock");
+        let _ = std::fs::remove_file(&sock);
+        let listener = UnixListener::bind(&sock).unwrap();
+        let h = std::thread::spawn(move || {
+            let (_c, _) = listener.accept().unwrap();
+            std::thread::sleep(Duration::from_millis(400));
+        });
+        let t = Instant::now();
+        let e = post(&sock, "/v1/pick", b"{}", Duration::from_millis(150)).unwrap_err();
+        assert!(e.contains("deadline") && t.elapsed() < Duration::from_millis(350), "{e}");
+        h.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn absent_socket_falls_back_to_lexical() {
-        let path = PathBuf::from("/nonexistent/domstep/picker.sock");
-        assert!(SocketPicker::new(path.clone()).pick("x", &[cand("e1", "x")]).is_err());
-        let mut p = connect_picker_at(path);
-        assert_eq!(p.name(), "lexical-v1");
-        assert_eq!(p.pick("x", &[cand("e1", "x")]).unwrap().scores, vec![0.5]);
-        assert!(parse_response(b"HTTP/1.1 500 X\r\nContent-Length: 0\r\n\r\n").is_err());
+    fn absent_socket_uses_lexical_and_no_tmp_fallback() {
+        assert_eq!(connect_picker_at(None).name(), "lexical-v1");
+        assert_eq!(connect_picker_at(Some(PathBuf::from("/nonexistent/picker.sock"))).name(), "lexical-v1");
+        assert!(SocketPicker::new(PathBuf::from("/nonexistent/p.sock")).pick("x", &[cand("e1", "x")]).is_err());
     }
 }

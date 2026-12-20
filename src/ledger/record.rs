@@ -27,6 +27,8 @@ pub struct StepRecord {
     pub would_pick: Option<String>,
     pub top_p: Option<f64>,
     pub margin: Option<f64>,
+    pub pick_ms: Option<f64>,
+    pub model_ms: Option<f64>,
     pub value: Option<ValueShape>,
     pub candidates: CandidateLog,
     pub latency_ms: u64,

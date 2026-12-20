@@ -1,6 +1,7 @@
 use super::client::{BrowseClient, ClientError, ToolOutput};
 use super::snapshot::Snapshot;
 use crate::grammar::step::Verb;
+use crate::safety::confirm::FieldMeta;
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -22,12 +23,15 @@ pub struct Readback {
     pub url: Option<String>,
     pub url_changed: bool,
     pub navigated: bool,
+    #[serde(serialize_with = "untrusted_opt")]
     pub dialog: Option<String>,
     pub new_tabs: usize,
+    #[serde(serialize_with = "untrusted_opt")]
     pub challenge: Option<String>,
     pub filled: bool,
+    #[serde(skip)]
     pub selected: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "untrusted_opt")]
     pub error: Option<String>,
     pub timed_out: bool,
 }
@@ -132,7 +136,7 @@ pub fn dispatch(d: &mut dyn Driver, tab: &str, verb: Verb, ref_id: Option<&str>,
         Verb::Scroll => {
             match value {
                 Some(v) if v == "top" || v == "bottom" => args["to"] = json!(v),
-                Some(v) => args["deltaY"] = json!(v.parse::<f64>().unwrap_or(600.0)),
+                Some(v) => args["deltaY"] = json!(v.parse::<f64>().ok().filter(|d| d.is_finite() && d.abs() <= 100_000.0).unwrap_or(600.0)),
                 None if ref_id.is_none() => args["deltaY"] = json!(600.0),
                 None => {}
             }
@@ -183,6 +187,10 @@ pub fn readback(res: Result<ToolOutput, ClientError>, before_url: Option<&str>) 
     }
 }
 
+fn untrusted_opt<S: serde::Serializer>(v: &Option<String>, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_some(&v.as_deref().map(crate::handoff::packet::Untrusted::new))
+}
+
 fn stripped_url<S: serde::Serializer>(url: &Option<String>, s: S) -> Result<S::Ok, S::Error> {
     s.serialize_some(&url.as_deref().map(crate::ledger::redact::strip_url))
 }
@@ -203,7 +211,17 @@ fn flag_text(v: &Value) -> Option<String> {
 }
 
 fn first_line(s: &str) -> String {
-    s.lines().next().unwrap_or_default().chars().take(200).collect()
+    crate::ledger::redact::scrub_urls(&s.lines().next().unwrap_or_default().chars().take(200).collect::<String>())
+}
+
+const FIELD_PROBE: &str = "(e)=>({type:String(e.type||''),autocomplete:String(e.autocomplete||e.getAttribute('autocomplete')||''),name:String(e.name||e.getAttribute('name')||''),id:String(e.id||''),label:String(e.getAttribute('aria-label')||(e.labels&&e.labels[0]?e.labels[0].textContent:'')||'').slice(0,120)})";
+
+pub fn field_meta(d: &mut dyn Driver, tab: &str, ref_id: &str) -> Option<FieldMeta> {
+    let out = d.call("eval", json!({"tab": tab, "ref": ref_id, "expression": FIELD_PROBE}), 5_000).ok()?;
+    if out.is_error {
+        return None;
+    }
+    serde_json::from_value(out.structured?.get("value")?.clone()).ok()
 }
 
 #[cfg(test)]
@@ -220,6 +238,11 @@ mod tests {
         assert!(rb.ok && rb.filled && !rb.url_changed);
         let out = serde_json::to_string(&rb).unwrap();
         assert!(!out.contains("Ada") && !out.contains("t0k"), "{out}");
+        let rb = readback(Ok(ToolOutput { text: "Navigation to https://h/p?sid=zz9 failed".into(), structured: None, is_error: true }), None);
+        let out = serde_json::to_string(&rb).unwrap();
+        assert!(out.contains(r#""error":{"untrusted":"Navigation to https://h/p failed"}"#), "{out}");
+        let rb = readback(ok(json!({"url": "http://h/x", "dialog": {"type": "confirm"}})), None);
+        assert!(serde_json::to_string(&rb).unwrap().contains(r#""dialog":{"untrusted":"confirm"}"#));
     }
 
     #[test]

@@ -1,34 +1,57 @@
 use super::schema::{PROTOCOL_VERSION, tools};
 use crate::browse::act;
 use crate::browse::client::BrowseClient;
+use crate::framing::{Line, read_line_bounded};
 use crate::grammar::step::{Plan, Step};
 use crate::handoff::packet::NoHint;
 use crate::ledger::record::{FeedbackRecord, now_ms};
+use crate::ledger::redact::parse_origin;
 use crate::ledger::writer::Ledger;
 use crate::pick::wire::connect_picker;
 use crate::run::engine::Engine;
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 
+pub const MAX_LINE: usize = 1024 * 1024;
+pub const MAX_STEPS: usize = 32;
+const LABELS: &[&str] = &["correct", "wrong_target", "should_escalate", "should_not_escalate"];
+
 pub struct Server {
     ledger: Ledger,
     browse: Option<BrowseClient>,
+    policy: Option<Vec<String>>,
 }
 
-const LABELS: &[&str] = &["correct", "wrong_target", "should_escalate", "should_not_escalate"];
+pub fn policy_from_env() -> Option<Vec<String>> {
+    let raw = std::env::var("DOMSTEP_ALLOW_ORIGINS").ok()?;
+    Some(raw.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect())
+}
+
+fn same_entry(a: &str, b: &str) -> bool {
+    match (parse_origin(a), parse_origin(b)) {
+        (Some(x), Some(y)) => x == y,
+        (None, None) => a.trim().eq_ignore_ascii_case(b.trim()),
+        _ => false,
+    }
+}
+
+fn error(id: Value, code: i64, message: &str) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+}
 
 impl Server {
-    pub fn new(ledger: Ledger) -> Server {
-        Server { ledger, browse: None }
+    pub fn new(ledger: Ledger, policy: Option<Vec<String>>) -> Server {
+        Server { ledger, browse: None, policy }
     }
 
-    pub fn serve(&mut self, input: impl BufRead, mut output: impl Write) -> std::io::Result<()> {
-        for line in input.lines() {
-            let line = line?;
-            if line.trim().is_empty() {
-                continue;
-            }
-            if let Some(resp) = self.handle_line(&line) {
+    pub fn serve(&mut self, mut input: impl BufRead, mut output: impl Write) -> std::io::Result<()> {
+        while let Some(line) = read_line_bounded(&mut input, MAX_LINE)? {
+            let resp = match line {
+                Line::Oversize => Some(error(Value::Null, -32600, "request line too large")),
+                Line::Text(t) if t.trim().is_empty() => None,
+                Line::Text(t) => self.handle_line(&t),
+            };
+            if let Some(resp) = resp {
                 writeln!(output, "{resp}")?;
                 output.flush()?;
             }
@@ -39,25 +62,25 @@ impl Server {
     pub fn handle_line(&mut self, line: &str) -> Option<Value> {
         let msg: Value = match serde_json::from_str(line) {
             Ok(v) => v,
-            Err(e) => return Some(json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": e.to_string()}})),
+            Err(e) => return Some(error(Value::Null, -32700, &e.to_string())),
         };
-        let id = msg.get("id").cloned()?;
-        let method = msg["method"].as_str().unwrap_or_default();
+        let id = msg.get("id").cloned();
+        let Some(method) = msg.get("method").and_then(Value::as_str) else {
+            return Some(error(id.unwrap_or(Value::Null), -32600, "missing method"));
+        };
+        let id = id?;
         let result = match method {
-            "initialize" => Ok(json!({
+            "initialize" => json!({
                 "protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or(PROTOCOL_VERSION),
                 "capabilities": {"tools": {"listChanged": false}},
                 "serverInfo": {"name": "domstep", "version": env!("CARGO_PKG_VERSION")}
-            })),
-            "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({"tools": tools()})),
-            "tools/call" => Ok(self.call(msg["params"]["name"].as_str().unwrap_or_default(), &msg["params"]["arguments"])),
-            _ => Err(json!({"code": -32601, "message": format!("unknown method {method}")})),
+            }),
+            "ping" => json!({}),
+            "tools/list" => json!({"tools": tools()}),
+            "tools/call" => self.call(msg["params"]["name"].as_str().unwrap_or_default(), &msg["params"]["arguments"]),
+            _ => return Some(error(id, -32601, &format!("unknown method {method}"))),
         };
-        Some(match result {
-            Ok(r) => json!({"jsonrpc": "2.0", "id": id, "result": r}),
-            Err(e) => json!({"jsonrpc": "2.0", "id": id, "error": e}),
-        })
+        Some(json!({"jsonrpc": "2.0", "id": id, "result": result}))
     }
 
     fn call(&mut self, name: &str, args: &Value) -> Value {
@@ -67,48 +90,66 @@ impl Server {
             "web_feedback" => self.web_feedback(args),
             _ => Err(format!("unknown tool {name}")),
         };
+        if self.browse.as_ref().is_some_and(BrowseClient::is_dead) {
+            self.browse = None;
+        }
         match out {
             Ok(v) => json!({"content": [{"type": "text", "text": v.to_string()}], "structuredContent": v, "isError": false}),
             Err(e) => json!({"content": [{"type": "text", "text": e}], "isError": true}),
         }
     }
 
-    fn client(&mut self) -> Result<&mut BrowseClient, String> {
+    fn ensure_client(&mut self) -> Result<(), String> {
         if self.browse.is_none() {
             self.browse = Some(BrowseClient::spawn().map_err(|e| format!("browse unavailable: {e}"))?);
         }
-        self.browse.as_mut().ok_or_else(|| "browse unavailable".into())
+        Ok(())
     }
 
-    fn plan(args: &Value) -> Result<Plan, String> {
+    pub fn plan(&self, args: &Value) -> Result<Plan, String> {
         let mut a = args.clone();
         if a.get("steps").is_none() {
             a["steps"] = json!([]);
         }
-        serde_json::from_value(a).map_err(|e| format!("invalid arguments: {e}"))
+        let mut plan: Plan = serde_json::from_value(a).map_err(|e| format!("invalid arguments: {e}"))?;
+        if plan.steps.len() > MAX_STEPS {
+            return Err(format!("at most {MAX_STEPS} steps per call"));
+        }
+        match &self.policy {
+            Some(server) => plan.allow_origins.retain(|o| server.iter().any(|s| same_entry(o, s))),
+            None => plan.auto_accept = false,
+        }
+        Ok(plan)
     }
 
     fn web_run(&mut self, args: &Value) -> Result<Value, String> {
-        let plan = Self::plan(args)?;
+        let plan = self.plan(args)?;
         let close = args["close_tab"].as_bool().unwrap_or(false);
-        self.client()?;
+        self.ensure_client()?;
         let mut picker = connect_picker();
         let client = self.browse.as_mut().ok_or("browse unavailable")?;
         let report = Engine::new(client, picker.as_mut(), &NoHint, Some(&mut self.ledger)).run(&plan);
-        if close && let Some(t) = &report.tab {
+        if close && plan.tab.is_none() && let Some(t) = &report.tab {
             act::close_tab(client, t);
         }
         serde_json::to_value(report).map_err(|e| e.to_string())
     }
 
     fn web_resolve(&mut self, args: &Value) -> Result<Value, String> {
-        let plan = Self::plan(args)?;
-        let step: Step = serde_json::from_value(json!({"verb": args["verb"], "target": args["target"]})).map_err(|e| format!("invalid step: {e}"))?;
+        let plan = self.plan(args)?;
+        let step: Step = serde_json::from_value(json!({"verb": args["verb"], "target": args["target"], "value": args["value"]})).map_err(|e| format!("invalid step: {e}"))?;
+        self.ensure_client()?;
         let mut picker = connect_picker();
-        let client = self.client()?;
-        let mut engine = Engine::new(client, picker.as_mut(), &NoHint, None);
-        engine.attach(&plan)?;
-        serde_json::to_value(engine.resolve_only(&step)).map_err(|e| e.to_string())
+        let client = self.browse.as_mut().ok_or("browse unavailable")?;
+        let (report, opened) = {
+            let mut engine = Engine::new(client, picker.as_mut(), &NoHint, None);
+            engine.attach(&plan)?;
+            (engine.resolve_only(&step), engine.opened_tab().map(String::from))
+        };
+        if let Some(t) = opened {
+            act::close_tab(client, &t);
+        }
+        serde_json::to_value(report).map_err(|e| e.to_string())
     }
 
     fn web_feedback(&mut self, args: &Value) -> Result<Value, String> {
@@ -116,10 +157,14 @@ impl Server {
         if !LABELS.contains(&label) {
             return Err(format!("label must be one of {LABELS:?}"));
         }
+        let run_id: String = args["run_id"].as_str().unwrap_or_default().trim().chars().take(64).collect();
+        if run_id.is_empty() {
+            return Err("run_id required".into());
+        }
         let rec = FeedbackRecord {
             kind: "feedback",
             ts_ms: now_ms(),
-            run_id: args["run_id"].as_str().ok_or("run_id required")?.chars().take(64).collect(),
+            run_id,
             step_index: args["step_index"].as_u64().ok_or("step_index required")? as usize,
             label: label.to_string(),
             correct_ref: args["correct_ref"].as_str().map(|s| s.chars().take(16).collect()),
@@ -133,33 +178,62 @@ impl Server {
 mod tests {
     use super::*;
 
-    fn server() -> (Server, std::path::PathBuf) {
-        let root = std::env::temp_dir().join(format!("domstep-mcp-{}-{}", std::process::id(), now_ms()));
-        (Server::new(Ledger::open(&root).unwrap()), root)
+    fn server(policy: Option<Vec<String>>) -> (Server, std::path::PathBuf) {
+        static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let root = std::env::temp_dir().join(format!("domstep-mcp-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        (Server::new(Ledger::open(&root).unwrap(), policy), root)
     }
 
     #[test]
-    fn initialize_list_and_unknown() {
-        let (mut s, root) = server();
+    fn initialize_list_unknown_and_missing_method() {
+        let (mut s, root) = server(None);
         let init = s.handle_line(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#).unwrap();
         assert_eq!(init["result"]["serverInfo"]["name"], "domstep");
         assert!(s.handle_line(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).is_none());
         let list = s.handle_line(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#).unwrap();
         assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 3);
-        let bad = s.handle_line(r#"{"jsonrpc":"2.0","id":3,"method":"nope"}"#).unwrap();
-        assert_eq!(bad["error"]["code"], -32601);
+        assert_eq!(s.handle_line(r#"{"jsonrpc":"2.0","id":3,"method":"nope"}"#).unwrap()["error"]["code"], -32601);
+        assert_eq!(s.handle_line(r#"{"jsonrpc":"2.0","id":4}"#).unwrap()["error"]["code"], -32600);
         let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
+    fn oversize_lines_rejected_without_killing_the_loop() {
+        let (mut s, root) = server(None);
+        let input = format!("{}\n{}\n", "x".repeat(MAX_LINE + 10), r#"{"jsonrpc":"2.0","id":9,"method":"ping"}"#);
+        let mut out = Vec::new();
+        s.serve(input.as_bytes(), &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("request line too large") && text.contains(r#""id":9"#), "{text}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn policy_intersects_and_defaults_to_shadow() {
+        let args = json!({"url": "http://127.0.0.1:1/", "auto_accept": true, "allow_origins": ["http://127.0.0.1:1", "https://evil.test"], "steps": []});
+        let (s, root) = server(None);
+        let p = s.plan(&args).unwrap();
+        assert!(!p.auto_accept);
+        let (s2, root2) = server(Some(vec!["HTTP://127.0.0.1:1/".into()]));
+        let p = s2.plan(&args).unwrap();
+        assert!(p.auto_accept);
+        assert_eq!(p.allow_origins, vec!["http://127.0.0.1:1"]);
+        let many = json!({"url": "http://x/", "steps": vec![json!({"verb": "wait"}); MAX_STEPS + 1]});
+        assert!(s2.plan(&many).is_err());
+        let _ = std::fs::remove_dir_all(root);
+        let _ = std::fs::remove_dir_all(root2);
+    }
+
+    #[test]
     fn feedback_validates_and_records() {
-        let (mut s, root) = server();
-        let bad = s.handle_line(r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"web_feedback","arguments":{"run_id":"r","step_index":0,"label":"meh"}}}"#).unwrap();
-        assert_eq!(bad["result"]["isError"], true);
-        let ok = s.handle_line(r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"web_feedback","arguments":{"run_id":"r","step_index":0,"label":"correct","correct_ref":"e5"}}}"#).unwrap();
-        assert_eq!(ok["result"]["structuredContent"]["recorded"], true);
-        let text = std::fs::read_to_string(&s.ledger.path).unwrap();
-        assert!(text.contains(r#""kind":"feedback""#));
+        let (mut s, root) = server(None);
+        let call = |label: &str, run: &str| format!(r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"web_feedback","arguments":{{"run_id":"{run}","step_index":0,"label":"{label}","correct_ref":"e5"}}}}}}"#);
+        assert_eq!(s.handle_line(&call("meh", "r")).unwrap()["result"]["isError"], true);
+        assert_eq!(s.handle_line(&call("correct", " ")).unwrap()["result"]["isError"], true);
+        assert_eq!(s.handle_line(&call("correct", "r1")).unwrap()["result"]["structuredContent"]["recorded"], true);
+        assert!(std::fs::read_to_string(&s.ledger.path).unwrap().contains(r#""kind":"feedback""#));
         let _ = std::fs::remove_dir_all(root);
     }
 }

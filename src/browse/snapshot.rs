@@ -19,6 +19,7 @@ pub struct Snapshot {
 }
 
 struct Parsed {
+    normalized: String,
     indent: usize,
     role: String,
     name: String,
@@ -39,13 +40,15 @@ impl Snapshot {
                 }
                 continue;
             };
-            snap.lines.push(normalize(raw));
+            snap.lines.push(p.normalized.clone());
             while stack.last().is_some_and(|(i, _)| *i >= p.indent) {
                 stack.pop();
             }
             let ancestor = stack.last().map(|(_, l)| l.clone()).unwrap_or_default();
-            match p.ref_id {
-                Some(ref_id) => snap.elements.push(Element {
+            let label = if p.name.is_empty() { p.role.clone() } else { p.name.clone() };
+            let context = is_context_role(&p.role);
+            if let Some(ref_id) = p.ref_id {
+                snap.elements.push(Element {
                     order: snap.elements.len(),
                     ref_id,
                     role: p.role,
@@ -53,12 +56,10 @@ impl Snapshot {
                     ancestor,
                     state: p.state.join(","),
                     value: p.value,
-                }),
-                None if is_context_role(&p.role) => {
-                    let label = if p.name.is_empty() { p.role } else { p.name };
-                    stack.push((p.indent, label));
-                }
-                None => {}
+                });
+            }
+            if context {
+                stack.push((p.indent, label));
             }
         }
         snap
@@ -78,18 +79,6 @@ impl Snapshot {
     }
 }
 
-fn normalize(raw: &str) -> String {
-    let trimmed = raw.trim_end();
-    match (trimmed.find("[ref="), trimmed.find("[ref=").and_then(|s| trimmed[s..].find([' ', ']']).map(|e| s + e))) {
-        (Some(s), Some(e)) => {
-            let rest = &trimmed[e..];
-            let rest = rest.strip_prefix(' ').map(|r| format!("[{r}")).unwrap_or_else(|| rest[1..].to_string());
-            format!("{}{}", &trimmed[..s], rest).trim_end().to_string()
-        }
-        _ => trimmed.to_string(),
-    }
-}
-
 fn parse_line(raw: &str) -> Option<Parsed> {
     let spaces = raw.len() - raw.trim_start_matches(' ').len();
     let body = raw[spaces..].strip_prefix("- ")?;
@@ -102,11 +91,14 @@ fn parse_line(raw: &str) -> Option<Parsed> {
     }
     rest = rest.trim_start();
     let mut name = String::new();
+    let mut name_raw = "";
     if rest.starts_with('"') {
         let (n, after) = take_quoted(rest)?;
+        name_raw = &rest[..rest.len() - after.len()];
         name = n;
         rest = after.trim_start();
     }
+    let mut kept: Vec<String> = Vec::new();
     let mut ref_id = None;
     let mut state = Vec::new();
     let mut value = None;
@@ -118,7 +110,10 @@ fn parse_line(raw: &str) -> Option<Parsed> {
         for tok in split_attrs(inner) {
             if let Some(r) = tok.strip_prefix("ref=") {
                 ref_id = Some(r.to_string());
-            } else if let Some((k, v)) = tok.split_once('=') {
+                continue;
+            }
+            kept.push(tok.clone());
+            if let Some((k, v)) = tok.split_once('=') {
                 let v = v.trim_matches('"').to_string();
                 if matches!(k, "selected" | "value") {
                     value = Some(v);
@@ -139,7 +134,22 @@ fn parse_line(raw: &str) -> Option<Parsed> {
             value = Some(v.trim_matches('"').to_string());
         }
     }
-    Some(Parsed { indent: spaces, role: role.to_string(), name, ref_id, state, value })
+    let mut normalized = format!("{}- {role}", &raw[..spaces]);
+    if !name_raw.is_empty() {
+        normalized.push(' ');
+        normalized.push_str(name_raw);
+    }
+    if !kept.is_empty() {
+        normalized.push_str(&format!(" [{}]", kept.join(" ")));
+    }
+    let tail = rest.trim_end();
+    if !tail.is_empty() {
+        if !tail.starts_with(':') {
+            normalized.push(' ');
+        }
+        normalized.push_str(tail);
+    }
+    Some(Parsed { normalized, indent: spaces, role: role.to_string(), name, ref_id, state, value })
 }
 
 fn take_quoted(s: &str) -> Option<(String, &str)> {
@@ -181,8 +191,18 @@ fn split_attrs(inner: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut in_q = false;
+    let mut esc = false;
     for c in inner.chars() {
+        if esc {
+            esc = false;
+            cur.push(c);
+            continue;
+        }
         match c {
+            '\\' if in_q => {
+                esc = true;
+                cur.push(c);
+            }
             '"' => {
                 in_q = !in_q;
                 cur.push(c);
@@ -228,6 +248,24 @@ mod tests {
         let e = s.by_ref("e1").unwrap();
         assert_eq!(e.name, "Say \"hi\"");
         assert_eq!(e.state, "disabled");
+    }
+
+    #[test]
+    fn ref_text_inside_name_and_escaped_quotes_survive() {
+        let s = Snapshot::parse("- button \"Go [ref=e1] now\" [ref=e7 value=\"a\\\" b\"]\n");
+        let e = s.by_ref("e7").unwrap();
+        assert_eq!(e.name, "Go [ref=e1] now");
+        assert_eq!(e.value.as_deref(), Some("a\\\" b"));
+        assert_eq!(s.lines[0], "- button \"Go [ref=e1] now\" [value=\"a\\\" b\"]");
+    }
+
+    #[test]
+    fn context_roles_with_refs_become_ancestors() {
+        let s = Snapshot::parse("- dialog \"Delete account?\" [ref=e1]\n  - button \"Confirm\" [ref=e2]\n");
+        assert_eq!(s.by_ref("e2").unwrap().ancestor, "Delete account?");
+        let v2 = Snapshot::parse(include_str!("../../tests/fixtures/fixture_snapshot_v2.txt"));
+        let confirm = v2.elements.iter().find(|e| e.name == "Confirm").unwrap();
+        assert_eq!(confirm.ancestor, "Delete account?");
     }
 
     #[test]

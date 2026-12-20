@@ -1,6 +1,7 @@
 use crate::browse::act::Readback;
 use crate::browse::snapshot::Snapshot;
 use crate::grammar::step::{Expect, Verb};
+use crate::ledger::redact::{origin, path_of, strip_url};
 use serde::Serialize;
 use std::collections::HashMap;
 
@@ -64,7 +65,17 @@ pub fn diff(before: &Snapshot, after: &Snapshot, before_url: Option<&str>, after
 }
 
 pub fn url_matches(url: &str, want: &str) -> bool {
-    url.contains(want)
+    let want = want.trim();
+    if want.is_empty() {
+        return false;
+    }
+    if want.contains("://") {
+        let (u, w) = (strip_url(url), strip_url(want));
+        let w = w.trim_end_matches('/');
+        return origin(url) == origin(want) && (u == w || u.trim_end_matches('/') == w || u.starts_with(&format!("{w}/")));
+    }
+    let path = path_of(url);
+    if want.starts_with('/') { path.starts_with(want) } else { path.contains(want) }
 }
 
 pub fn expect_holds(expect: &Expect, after: &Snapshot, url: Option<&str>) -> Option<bool> {
@@ -134,6 +145,17 @@ mod tests {
         let d = diff(&a, &b, None, None);
         assert_eq!(d.removed.len(), 1);
         assert!(d.added.is_empty());
+    }
+
+    #[test]
+    fn url_matching_is_structured() {
+        assert!(url_matches("http://h/next.html?x=1", "/next"));
+        assert!(!url_matches("http://h/index.html?next=/next", "/next"));
+        assert!(!url_matches("http://h/index.html?q=checkout", "checkout"));
+        assert!(url_matches("https://a.com/app/x", "https://a.com/app"));
+        assert!(!url_matches("https://a.com.evil.test/app", "https://a.com"));
+        assert!(!url_matches("https://a.com/application", "https://a.com/app"));
+        assert!(!url_matches("http://h/x", ""));
     }
 
     #[test]

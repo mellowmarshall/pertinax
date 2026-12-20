@@ -6,32 +6,121 @@ pub struct ValueShape {
     pub len: &'static str,
 }
 
-pub fn strip_url(url: &str) -> String {
-    let cut = url.find(['?', '#']).unwrap_or(url.len());
-    let base = &url[..cut];
-    match base.split_once("://") {
-        Some((scheme, rest)) => {
-            let rest = match rest.find('/') {
-                Some(slash) => {
-                    let (auth, path) = rest.split_at(slash);
-                    format!("{}{}", auth.rsplit('@').next().unwrap_or(auth), path)
-                }
-                None => rest.rsplit('@').next().unwrap_or(rest).to_string(),
-            };
-            format!("{scheme}://{rest}")
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Origin {
+    pub scheme: String,
+    pub host: String,
+    pub port: Option<u16>,
+}
+
+impl Origin {
+    pub fn serialize(&self) -> String {
+        match self.port {
+            Some(p) => format!("{}://{}:{p}", self.scheme, self.host),
+            None => format!("{}://{}", self.scheme, self.host),
         }
-        None => base.to_string(),
+    }
+
+    pub fn is_web(&self) -> bool {
+        matches!(self.scheme.as_str(), "http" | "https")
     }
 }
 
-pub fn origin(url: &str) -> Option<String> {
-    let (scheme, rest) = url.split_once("://")?;
-    let auth = rest.split(['/', '?', '#']).next()?;
-    let host = auth.rsplit('@').next()?;
-    if host.is_empty() {
+const AUTH_END: [char; 4] = ['/', '\\', '?', '#'];
+
+fn split_scheme(url: &str) -> Option<(String, &str)> {
+    let (scheme, rest) = url.trim().split_once("://")?;
+    let ok = !scheme.is_empty()
+        && scheme.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+        && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+    ok.then(|| (scheme.to_ascii_lowercase(), rest))
+}
+
+pub fn parse_origin(url: &str) -> Option<Origin> {
+    let (scheme, rest) = split_scheme(url)?;
+    let auth = &rest[..rest.find(AUTH_END).unwrap_or(rest.len())];
+    let hostport = auth.rsplit('@').next().unwrap_or(auth);
+    let (host, port) = if let Some(v6) = hostport.strip_prefix('[') {
+        let end = v6.find(']')?;
+        let after = &v6[end + 1..];
+        let port = match after.strip_prefix(':') {
+            Some(p) => Some(p.parse::<u16>().ok()?),
+            None if after.is_empty() => None,
+            None => return None,
+        };
+        (format!("[{}]", &v6[..end]), port)
+    } else {
+        match hostport.rsplit_once(':') {
+            Some((h, p)) => (h.to_string(), Some(p.parse::<u16>().ok()?)),
+            None => (hostport.to_string(), None),
+        }
+    };
+    let host = host.to_ascii_lowercase();
+    if host.is_empty() || host.contains(['\\', ' ', '@']) {
         return None;
     }
-    Some(format!("{scheme}://{host}"))
+    let port = match (scheme.as_str(), port) {
+        ("http", Some(80)) | ("https", Some(443)) => None,
+        (_, p) => p,
+    };
+    Some(Origin { scheme, host, port })
+}
+
+pub fn origin(url: &str) -> Option<String> {
+    parse_origin(url).map(|o| o.serialize())
+}
+
+pub fn strip_url(url: &str) -> String {
+    let url = url.trim();
+    let Some((scheme, rest)) = split_scheme(url) else {
+        return match url.split_once(':') {
+            Some((s, r)) if s.eq_ignore_ascii_case("about") => format!("about:{}", &r[..r.find(['?', '#']).unwrap_or(r.len())]),
+            Some((s, _)) if !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric()) => format!("{}:[redacted]", s.to_ascii_lowercase()),
+            _ => "[redacted]".into(),
+        };
+    };
+    let auth_end = rest.find(AUTH_END).unwrap_or(rest.len());
+    let auth = &rest[..auth_end];
+    let host = auth.rsplit('@').next().unwrap_or(auth).to_ascii_lowercase();
+    let tail = &rest[auth_end..];
+    let path = &tail[..tail.find(['?', '#']).unwrap_or(tail.len())];
+    format!("{scheme}://{host}{path}")
+}
+
+pub fn path_of(url: &str) -> String {
+    let stripped = strip_url(url);
+    match split_scheme(&stripped) {
+        Some((_, rest)) => {
+            let i = rest.find(AUTH_END).unwrap_or(rest.len());
+            let p = &rest[i..];
+            if p.is_empty() { "/".into() } else { p.to_string() }
+        }
+        None => stripped,
+    }
+}
+
+pub fn scrub_urls(text: &str) -> String {
+    text.split(' ')
+        .map(|w| {
+            let lw = w.to_ascii_lowercase();
+            match ["http://", "https://", "ws://", "wss://", "file://"].iter().find_map(|p| lw.find(p)) {
+                Some(i) => format!("{}{}", &w[..i], strip_url(&w[i..])),
+                None => w.to_string(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub fn redact_lines(lines: &mut [String], value: &str) {
+    if value.is_empty() {
+        return;
+    }
+    for l in lines.iter_mut() {
+        if l.contains(value) {
+            *l = "[redacted]".into();
+        }
+    }
 }
 
 pub fn len_bucket(n: usize) -> &'static str {
@@ -53,21 +142,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn strips_query_fragment_and_userinfo() {
-        assert_eq!(strip_url("https://u:pw@ex.com/a/b?tok=1#f"), "https://ex.com/a/b");
+    fn strips_query_fragment_userinfo_and_case() {
+        assert_eq!(strip_url("https://u:pw@Ex.COM/a/b?tok=1#f"), "https://ex.com/a/b");
         assert_eq!(strip_url("http://127.0.0.1:18731/index.html?x=1"), "http://127.0.0.1:18731/index.html");
         assert_eq!(strip_url("about:blank"), "about:blank");
         assert_eq!(strip_url("https://ex.com?q=secret"), "https://ex.com");
+        assert_eq!(strip_url("data:text/html,<b>secret</b>"), "data:[redacted]");
+        assert_eq!(strip_url("javascript:alert(document.cookie)"), "javascript:[redacted]");
     }
 
     #[test]
-    fn origin_and_buckets() {
+    fn origin_parsing_is_structured() {
         assert_eq!(origin("http://127.0.0.1:18731/x?y").as_deref(), Some("http://127.0.0.1:18731"));
+        assert_eq!(origin("HTTPS://Example.COM:443/"), Some("https://example.com".into()));
+        assert_eq!(origin("http://[::1]:8080/p").as_deref(), Some("http://[::1]:8080"));
+        assert_eq!(origin("https://evil.test\\@good.test/").as_deref(), Some("https://evil.test"));
+        assert_eq!(origin("https://good.test@evil.test/").as_deref(), Some("https://evil.test"));
+        assert_eq!(origin("https://a.test:99999/"), None);
         assert_eq!(origin("about:blank"), None);
+        assert_eq!(origin("javascript://good.test/%0aalert(1)").map(|o| o.starts_with("javascript")), Some(true));
+    }
+
+    #[test]
+    fn scrubs_urls_in_text_and_redacts_values() {
+        assert_eq!(scrub_urls("navigated to https://h/p?token=abc now"), "navigated to https://h/p now");
+        let mut lines = vec!["- textbox \"Pw\": hunter2".to_string(), "- button \"Go\"".to_string()];
+        redact_lines(&mut lines, "hunter2");
+        assert_eq!(lines, vec!["[redacted]", "- button \"Go\""]);
+        assert_eq!(path_of("http://h:1/a/b?x"), "/a/b");
+        assert_eq!(path_of("http://h"), "/");
+    }
+
+    #[test]
+    fn buckets() {
         assert_eq!(len_bucket(0), "0");
         assert_eq!(len_bucket(7), "1-8");
         assert_eq!(len_bucket(200), "129+");
-        let s = value_shape("literal", Some("hunter2"));
-        assert_eq!(s, ValueShape { class: "literal", len: "1-8" });
+        assert_eq!(value_shape("literal", Some("hunter2")), ValueShape { class: "literal", len: "1-8" });
     }
 }
