@@ -1,0 +1,89 @@
+use serde_json::{Value, json};
+
+pub const PROTOCOL_VERSION: &str = "2025-06-18";
+
+fn target_schema() -> Value {
+    json!({
+        "description": "A snapshot ref like \"e12\", or a query {text, role?, within?}",
+        "anyOf": [
+            {"type": "string"},
+            {"type": "object", "properties": {
+                "text": {"type": "string"},
+                "role": {"type": "string"},
+                "within": {"type": "string", "description": "Heading or landmark the target sits under; required to disambiguate duplicate role+name"}
+            }, "required": ["text"]}
+        ]
+    })
+}
+
+fn step_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "verb": {"type": "string", "enum": ["click", "fill", "select", "press", "scroll", "wait", "assert_url", "assert_dom"]},
+            "target": target_schema(),
+            "value": {"description": "Literal string, or {\"secret\": NAME} read from DOMSTEP_SECRET_<NAME>; never logged", "anyOf": [{"type": "string"}, {"type": "object", "properties": {"secret": {"type": "string"}}, "required": ["secret"]}]},
+            "expect": {"type": "object", "properties": {"url": {"type": "string"}, "text": {"type": "string"}, "gone": {"type": "string"}}},
+            "timeout_ms": {"type": "integer", "minimum": 100, "maximum": 120000}
+        },
+        "required": ["verb"]
+    })
+}
+
+pub fn tools() -> Value {
+    let page = json!({
+        "url": {"type": "string", "description": "Open a new background tab at this url"},
+        "tab": {"type": "string", "description": "Continue in an existing browse tab id"},
+        "allow_origins": {"type": "array", "items": {"type": "string"}, "description": "Origins where auto_accept may act and candidate text may be logged"}
+    });
+    let mut run_props = page.clone();
+    run_props["steps"] = json!({"type": "array", "items": step_schema()});
+    run_props["auto_accept"] = json!({"type": "boolean", "description": "Act on picked query targets without escalation, only on allow_origins (default false: shadow mode)"});
+    run_props["close_tab"] = json!({"type": "boolean"});
+    let mut resolve_props = page;
+    resolve_props["verb"] = json!({"type": "string"});
+    resolve_props["target"] = target_schema();
+    json!([
+        {
+            "name": "web_run",
+            "description": "Run deterministic DOM steps in the user's browser through browse. Stops at the first step that needs a decision and returns a versioned handoff packet (reason, route, candidates marked untrusted).",
+            "inputSchema": {"type": "object", "properties": run_props, "required": ["steps"]}
+        },
+        {
+            "name": "web_resolve",
+            "description": "Resolve a target to ranked candidates and a gate verdict without acting.",
+            "inputSchema": {"type": "object", "properties": resolve_props, "required": ["verb", "target"]}
+        },
+        {
+            "name": "web_feedback",
+            "description": "Record whether a step's pick or escalation was right, for picker calibration.",
+            "inputSchema": {"type": "object", "properties": {
+                "run_id": {"type": "string"},
+                "step_index": {"type": "integer", "minimum": 0},
+                "label": {"type": "string", "enum": ["correct", "wrong_target", "should_escalate", "should_not_escalate"]},
+                "correct_ref": {"type": "string"}
+            }, "required": ["run_id", "step_index", "label"]}
+        }
+    ])
+}
+
+#[cfg(test)]
+pub fn tool_names() -> Vec<String> {
+    tools()
+        .as_array()
+        .map(|a| a.iter().filter_map(|t| t["name"].as_str().map(String::from)).collect())
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exposes_three_tools_with_schemas() {
+        assert_eq!(tool_names(), vec!["web_run", "web_resolve", "web_feedback"]);
+        for t in tools().as_array().unwrap() {
+            assert_eq!(t["inputSchema"]["type"], "object");
+        }
+    }
+}
