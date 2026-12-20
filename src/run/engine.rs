@@ -10,6 +10,7 @@ use crate::ledger::record;
 use crate::ledger::redact::{origin, strip_url};
 use crate::ledger::writer::Ledger;
 use crate::pick::gate::{self, Mode};
+use crate::pick::policy::Policy;
 use crate::pick::wire::Picker;
 use std::time::Instant;
 
@@ -21,6 +22,7 @@ pub struct Engine<'a> {
     pub run_id: String,
     pub allow_origins: Vec<String>,
     pub auto_accept: bool,
+    pub policy: Policy,
     tab: String,
     url: Option<String>,
     opened: bool,
@@ -38,8 +40,8 @@ pub fn new_run_id() -> String {
 }
 
 impl<'a> Engine<'a> {
-    pub fn new(driver: &'a mut dyn Driver, picker: &'a mut dyn Picker, hints: &'a dyn HintEncoder, ledger: Option<&'a mut Ledger>) -> Engine<'a> {
-        Engine { driver, picker, hints, ledger, run_id: new_run_id(), allow_origins: Vec::new(), auto_accept: false, tab: String::new(), url: None, opened: false }
+    pub fn new(driver: &'a mut dyn Driver, picker: &'a mut dyn Picker, hints: &'a dyn HintEncoder, ledger: Option<&'a mut Ledger>, policy: Policy) -> Engine<'a> {
+        Engine { driver, picker, hints, ledger, run_id: new_run_id(), allow_origins: Vec::new(), auto_accept: false, policy, tab: String::new(), url: None, opened: false }
     }
 
     pub fn opened_tab(&self) -> Option<&str> {
@@ -99,7 +101,7 @@ impl<'a> Engine<'a> {
     pub fn step(&mut self, index: usize, step: &Step) -> StepReport {
         let t0 = Instant::now();
         self.refresh_url();
-        let mut ctx = StepCtx { pre_url: self.url.clone(), mode: Some(self.mode()), ..StepCtx::default() };
+        let mut ctx = StepCtx { pre_url: self.url.clone(), mode: Some(self.mode()), bundle_id: self.policy.bundle_id.clone(), ..StepCtx::default() };
         let result = self.execute(step, &mut ctx);
         let mut rep = StepReport {
             index,
@@ -137,6 +139,9 @@ impl<'a> Engine<'a> {
                 }
                 if h.timing.is_some() {
                     ctx.timing = h.timing.clone();
+                }
+                if h.response.is_some() {
+                    ctx.response = h.response.clone();
                 }
                 ctx.top_p = h.would_pick.as_ref().map(|p| p.p);
                 ctx.margin = h.would_pick.as_ref().map(|p| p.margin);
@@ -210,10 +215,12 @@ impl<'a> Engine<'a> {
         }
         let before = self.snapshot().map_err(bare)?;
         let mode = self.mode();
-        let resolved = resolve::resolve(self.driver, &self.tab, &before, step, self.picker, mode).map_err(bare)?;
+        let resolved = resolve::resolve(self.driver, &self.tab, &before, step, self.picker, mode, &self.policy).map_err(bare)?;
         ctx.candidates = resolved.candidates;
         ctx.picker = resolved.picker;
         ctx.timing = resolved.timing;
+        ctx.response = resolved.response;
+        ctx.auto_accepted = resolved.verdict.is_some();
         if let Some(v) = &resolved.verdict {
             ctx.probs = v.probs.clone();
             ctx.top_p = v.would_pick.as_ref().map(|p| p.p);
@@ -250,7 +257,7 @@ impl<'a> Engine<'a> {
         let mut ctx = StepCtx::default();
         let outcome = resolve::pre_snapshot_confirm(step).map(Err).unwrap_or_else(|| {
             let snap = self.snapshot()?;
-            resolve::resolve(self.driver, &self.tab, &snap, step, self.picker, Mode::AutoAccept)
+            resolve::resolve(self.driver, &self.tab, &snap, step, self.picker, Mode::AutoAccept, &self.policy)
         });
         let mut rep = ResolveReport { run_id: self.run_id.clone(), tab: self.tab.clone(), shadow: self.mode() == Mode::Shadow, accepted_ref: None, verdict: None, pick_timing: None, escalation: None };
         let h = match outcome {
@@ -307,3 +314,6 @@ impl<'a> Engine<'a> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

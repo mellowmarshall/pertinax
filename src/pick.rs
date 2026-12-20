@@ -1,3 +1,4 @@
-pub mod lexical;
-pub mod wire;
 pub mod gate;
+pub mod lexical;
+pub mod policy;
+pub mod wire;

@@ -1,15 +1,29 @@
+use super::policy::Policy;
 use super::wire::PickResponse;
 use crate::dom::candidates::{Candidate, duplicates};
 use crate::ledger::redact::parse_origin;
 use crate::run::escalate::Reason;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-pub const TAU_ABS: f64 = 0.80;
-pub const TAU_MARGIN: f64 = 0.35;
-pub const TAU_NONE: f64 = 0.20;
 pub const ABSTAIN_REFUSE: f64 = 0.5;
 
-#[derive(Debug, Clone, Copy, Serialize, PartialEq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct Thresholds {
+    pub tau_abs: f64,
+    pub tau_margin: f64,
+    pub tau_none: f64,
+}
+
+impl Thresholds {
+    pub const DEFAULT: Thresholds = Thresholds { tau_abs: 0.80, tau_margin: 0.35, tau_none: 0.20 };
+
+    pub fn valid(&self) -> bool {
+        let unit = |x: f64| x.is_finite() && (0.0..=1.0).contains(&x);
+        unit(self.tau_abs) && unit(self.tau_margin) && unit(self.tau_none) && self.tau_none < self.tau_abs
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 pub struct Platt {
     pub a: f64,
     pub b: f64,
@@ -19,14 +33,14 @@ impl Platt {
     pub const LEXICAL: Platt = Platt { a: -8.0, b: 4.0 };
     pub const IDENTITY_SIGMOID: Platt = Platt { a: -1.0, b: 0.0 };
 
-    pub fn for_logits() -> Platt {
-        std::env::var("DOMSTEP_PLATT").ok().and_then(|v| Platt::parse(&v)).unwrap_or(Platt::IDENTITY_SIGMOID)
-    }
-
     pub fn parse(v: &str) -> Option<Platt> {
         let (a, b) = v.split_once(',')?;
         let p = Platt { a: a.trim().parse().ok()?, b: b.trim().parse().ok()? };
         (p.a.is_finite() && p.b.is_finite()).then_some(p)
+    }
+
+    pub fn valid(&self) -> bool {
+        self.a.is_finite() && self.b.is_finite()
     }
 
     pub fn calibrate(&self, s: f64) -> f64 {
@@ -86,12 +100,9 @@ fn finite_all(xs: &[f64]) -> bool {
     xs.iter().all(|x| x.is_finite())
 }
 
-pub fn probabilities(resp: &PickResponse, n: usize) -> Result<Vec<f64>, String> {
+pub fn probabilities(resp: &PickResponse, n: usize, platt: Platt) -> Result<Vec<f64>, String> {
     let family = Family::of(&resp.model);
-    let src = match family {
-        Family::Gte => &resp.logits,
-        Family::Lexical | Family::Laya => &resp.scores,
-    };
+    let src = raw_values(resp);
     if src.len() != n {
         return Err(format!("{family:?} picker returned {} values for {n} candidates", src.len()));
     }
@@ -99,25 +110,32 @@ pub fn probabilities(resp: &PickResponse, n: usize) -> Result<Vec<f64>, String> 
         return Err("picker returned non-finite values".into());
     }
     Ok(match family {
-        Family::Gte => src.iter().map(|l| Platt::for_logits().calibrate(*l)).collect(),
+        Family::Gte => src.iter().map(|l| platt.calibrate(*l)).collect(),
         Family::Lexical => src.iter().map(|s| Platt::LEXICAL.calibrate(*s)).collect(),
         Family::Laya => {
             if src.iter().any(|p| !(0.0..=1.0).contains(p)) {
                 return Err("laya scores outside [0,1]".into());
             }
-            src.clone()
+            src.to_vec()
         }
     })
 }
 
-pub fn decide(cands: &[Candidate], resp: &PickResponse, has_within: bool) -> Verdict {
+pub fn raw_values(resp: &PickResponse) -> &[f64] {
+    match Family::of(&resp.model) {
+        Family::Gte => &resp.logits,
+        Family::Lexical | Family::Laya => &resp.scores,
+    }
+}
+
+pub fn decide(cands: &[Candidate], resp: &PickResponse, has_within: bool, policy: &Policy) -> Verdict {
     let family = Family::of(&resp.model);
     let mut v = Verdict { accept: false, reason: None, detail: None, would_pick: None, probs: Vec::new(), model: resp.model.clone(), family, abstention: resp.abstention };
     if cands.is_empty() {
         v.reason = Some(Reason::NoCandidate);
         return v;
     }
-    match probabilities(resp, cands.len()) {
+    match probabilities(resp, cands.len(), policy.platt) {
         Ok(p) => v.probs = p,
         Err(e) => {
             v.reason = Some(Reason::ToolError);
@@ -130,6 +148,7 @@ pub fn decide(cands: &[Candidate], resp: &PickResponse, has_within: bool) -> Ver
         v.detail = Some("picker abstention outside [0,1]".into());
         return v;
     }
+    let Thresholds { tau_abs, tau_margin, tau_none } = policy.thresholds;
     let probs = &v.probs;
     let mut idx: Vec<usize> = (0..probs.len()).collect();
     idx.sort_by(|a, b| probs[*b].total_cmp(&probs[*a]).then(cands[*a].order.cmp(&cands[*b].order)));
@@ -139,14 +158,14 @@ pub fn decide(cands: &[Candidate], resp: &PickResponse, has_within: bool) -> Ver
     let dups = duplicates(cands, &cands[top]);
     v.would_pick = Some(Pick { id: cands[top].id.clone(), p: p_top, margin: p_top - p_second, duplicates: dups });
     let abst = resp.abstention;
-    let (reason, detail) = if p_top < TAU_NONE || abst.is_some_and(|a| a >= ABSTAIN_REFUSE) {
+    let (reason, detail) = if p_top < tau_none || abst.is_some_and(|a| a >= ABSTAIN_REFUSE) {
         (Some(Reason::NoCandidate), format!("p_top={p_top:.3} abstention={abst:?}"))
     } else if dups > 1 && !has_within {
         (Some(Reason::LowMargin), format!("{dups} candidates share role+name; add `within`"))
-    } else if p_top < TAU_ABS || abst.is_some_and(|a| 1.0 - a < TAU_ABS) {
-        (Some(Reason::LowScore), format!("p_top={p_top:.3} abstention={abst:?} below {TAU_ABS}"))
-    } else if p_top - p_second < TAU_MARGIN {
-        (Some(Reason::LowMargin), format!("margin={:.3} < {TAU_MARGIN}", p_top - p_second))
+    } else if p_top < tau_abs || abst.is_some_and(|a| 1.0 - a < tau_abs) {
+        (Some(Reason::LowScore), format!("p_top={p_top:.3} abstention={abst:?} below {tau_abs}"))
+    } else if p_top - p_second < tau_margin {
+        (Some(Reason::LowMargin), format!("margin={:.3} < {tau_margin}", p_top - p_second))
     } else if family == Family::Lexical {
         (Some(Reason::ShadowHold), "lexical fallback never auto-accepts".to_string())
     } else {
@@ -189,6 +208,10 @@ mod tests {
         Candidate { id: id.into(), role: "button".into(), name: name.into(), ancestor: ancestor.into(), state: String::new(), value: None, lexical: 0.0, order }
     }
 
+    fn decide(cands: &[Candidate], resp: &PickResponse, has_within: bool) -> Verdict {
+        super::decide(cands, resp, has_within, &Policy::builtin())
+    }
+
     fn resp(model: &str, scores: Vec<f64>, logits: Vec<f64>, abstention: Option<f64>) -> PickResponse {
         PickResponse { scores, logits, abstention, model: model.into(), latency_ms: None }
     }
@@ -201,7 +224,7 @@ mod tests {
         assert!((v.probs[0] - 0.952).abs() < 0.01, "{:?}", v.probs);
         assert!(v.accept, "{v:?}");
         let double = 1.0 / (1.0 + (-0.952f64).exp());
-        assert!(double < TAU_ABS, "double sigmoid would have capped at {double}");
+        assert!(double < Thresholds::DEFAULT.tau_abs, "double sigmoid would have capped at {double}");
     }
 
     #[test]

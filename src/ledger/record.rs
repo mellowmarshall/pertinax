@@ -1,6 +1,7 @@
 use super::redact::{ValueShape, strip_url};
 use crate::dom::candidates::Candidate;
 use crate::pick::gate::Mode;
+use crate::pick::wire::PickResponse;
 use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -32,6 +33,11 @@ pub struct StepRecord {
     pub value: Option<ValueShape>,
     pub candidates: CandidateLog,
     pub latency_ms: u64,
+    pub bundle_id: Option<String>,
+    pub auto_accepted: bool,
+    pub query: Option<String>,
+    pub within: Option<String>,
+    pub pick: Option<PickResponse>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
