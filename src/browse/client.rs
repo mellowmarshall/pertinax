@@ -1,8 +1,11 @@
+use crate::framing::{Line, read_line_bounded};
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
 use std::thread;
 use std::time::Duration;
 
@@ -37,37 +40,57 @@ pub struct BrowseClient {
     stdin: ChildStdin,
     rx: Receiver<String>,
     next_id: u64,
+    dead: bool,
+}
+
+const MAX_LINE: usize = 8 * 1024 * 1024;
+
+fn executable(p: &std::path::Path) -> bool {
+    std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
 pub fn browse_path() -> PathBuf {
     if let Ok(p) = std::env::var("DOMSTEP_BROWSE") {
         return PathBuf::from(p);
     }
-    let home = std::env::var("HOME").unwrap_or_default();
-    PathBuf::from(home).join(".local/bin/browse")
+    let on_path = std::env::var_os("PATH")
+        .into_iter()
+        .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
+        .filter(|d| d.is_absolute())
+        .map(|d| d.join("browse"))
+        .find(|c| executable(c));
+    on_path.unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".local/bin/browse"))
 }
 
 impl BrowseClient {
     pub fn spawn() -> Result<BrowseClient, ClientError> {
-        let mut child = Command::new(browse_path())
-            .args(["mcp", "--tools", "plain"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| ClientError::Spawn(e.to_string()))?;
+        let mut cmd = Command::new(browse_path());
+        cmd.args(["mcp", "--tools", "plain"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                if libc::getppid() == 1 {
+                    return Err(std::io::Error::other("parent already exited"));
+                }
+                Ok(())
+            });
+        }
+        let mut child = cmd.spawn().map_err(|e| ClientError::Spawn(e.to_string()))?;
         let stdin = child.stdin.take().ok_or_else(|| ClientError::Spawn("no stdin".into()))?;
         let stdout = child.stdout.take().ok_or_else(|| ClientError::Spawn("no stdout".into()))?;
-        let (tx, rx) = channel();
+        let (tx, rx) = sync_channel(64);
         thread::spawn(move || {
-            for line in BufReader::new(stdout).lines() {
-                let Ok(line) = line else { break };
+            let mut reader = BufReader::new(stdout);
+            while let Ok(Some(line)) = read_line_bounded(&mut reader, MAX_LINE) {
+                let Line::Text(line) = line else { continue };
                 if tx.send(line).is_err() {
                     break;
                 }
             }
         });
-        let mut client = BrowseClient { child, stdin, rx, next_id: 0 };
+        let mut client = BrowseClient { child, stdin, rx, next_id: 0, dead: false };
         client.request(
             "initialize",
             json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "domstep", "version": env!("CARGO_PKG_VERSION")}}),
@@ -77,7 +100,19 @@ impl BrowseClient {
         Ok(client)
     }
 
+    pub fn is_dead(&self) -> bool {
+        self.dead
+    }
+
     fn send(&mut self, msg: &Value) -> Result<(), ClientError> {
+        let r = self.send_raw(msg);
+        if r.is_err() {
+            self.dead = true;
+        }
+        r
+    }
+
+    fn send_raw(&mut self, msg: &Value) -> Result<(), ClientError> {
         let mut line = msg.to_string();
         line.push('\n');
         self.stdin.write_all(line.as_bytes()).map_err(|e| ClientError::Io(e.to_string()))?;
@@ -93,8 +128,14 @@ impl BrowseClient {
             let left = deadline.saturating_duration_since(std::time::Instant::now());
             let line = match self.rx.recv_timeout(left) {
                 Ok(l) => l,
-                Err(RecvTimeoutError::Timeout) => return Err(ClientError::Timeout),
-                Err(RecvTimeoutError::Disconnected) => return Err(ClientError::Io("browse exited".into())),
+                Err(RecvTimeoutError::Timeout) => {
+                    self.dead = true;
+                    return Err(ClientError::Timeout);
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    self.dead = true;
+                    return Err(ClientError::Io("browse exited".into()));
+                }
             };
             let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
             if msg.get("id").and_then(Value::as_u64) != Some(id) {
@@ -150,6 +191,18 @@ mod tests {
         let out = tool_output(&raw);
         assert!(!out.is_error);
         assert_eq!(out.structured.unwrap()["url"], "http://127.0.0.1:18731/index.html");
+    }
+
+    #[test]
+    fn executable_lookup_requires_exec_bit() {
+        let dir = std::env::temp_dir().join(format!("domstep-fakebrowse-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("browse");
+        std::fs::write(&fake, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(executable(&fake));
+        assert!(!executable(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

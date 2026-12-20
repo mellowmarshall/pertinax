@@ -1,6 +1,7 @@
 mod bench;
 mod browse;
 mod dom;
+mod framing;
 mod grammar;
 mod handoff;
 mod ledger;
@@ -59,7 +60,11 @@ impl Args {
 }
 
 fn open_ledger() -> Result<Ledger, ExitCode> {
-    Ledger::open(&default_root()).map_err(|e| {
+    let Some(root) = default_root() else {
+        eprintln!("domstep: set DOMSTEP_LEDGER_DIR, XDG_STATE_HOME or HOME for the ledger");
+        return Err(ExitCode::from(2));
+    };
+    Ledger::open(&root).map_err(|e| {
         eprintln!("domstep: {e}");
         ExitCode::from(2)
     })
@@ -79,7 +84,7 @@ fn cmd_mcp() -> ExitCode {
         Err(c) => return c,
     };
     let stdin = std::io::stdin();
-    match mcp::server::Server::new(ledger).serve(stdin.lock(), std::io::stdout()) {
+    match mcp::server::Server::new(ledger, mcp::server::policy_from_env()).serve(stdin.lock(), std::io::stdout()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("domstep mcp: {e}");

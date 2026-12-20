@@ -2,50 +2,102 @@ use super::escalate::Reason;
 use crate::browse::act::{self, Driver, OpaqueSurface};
 use crate::browse::snapshot::Snapshot;
 use crate::dom::candidates::{self, Candidate};
-use crate::grammar::step::{Step, TargetSpec};
+use crate::grammar::step::{Step, TargetSpec, ValueSpec, Verb};
 use crate::pick::gate::{self, Mode, Pick, Verdict};
 use crate::pick::lexical;
 use crate::pick::wire::{Picker, lexical_response};
-use crate::safety::confirm;
+use crate::safety::confirm::{self, Ask, ConfirmHit, Target};
+use serde::Serialize;
+use std::time::Instant;
+
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+pub struct PickTiming {
+    pub wall_ms: f64,
+    pub model_ms: Option<f64>,
+}
 
 pub struct Resolved {
     pub ref_id: Option<String>,
     pub candidates: Vec<Candidate>,
     pub verdict: Option<Verdict>,
     pub picker: String,
+    pub timing: Option<PickTiming>,
 }
 
 pub struct Halt {
     pub reason: Reason,
     pub detail: Option<String>,
+    pub page_text: Option<String>,
     pub candidates: Vec<Candidate>,
     pub probs: Vec<f64>,
     pub would_pick: Option<Pick>,
     pub opaque: Vec<OpaqueSurface>,
     pub picker: String,
+    pub timing: Option<PickTiming>,
 }
 
 impl Halt {
     pub fn new(reason: Reason, detail: impl Into<Option<String>>) -> Halt {
-        Halt { reason, detail: detail.into(), candidates: Vec::new(), probs: Vec::new(), would_pick: None, opaque: Vec::new(), picker: String::new() }
+        Halt { reason, detail: detail.into(), page_text: None, candidates: Vec::new(), probs: Vec::new(), would_pick: None, opaque: Vec::new(), picker: String::new(), timing: None }
     }
-}
 
-pub fn pre_snapshot_confirm(step: &Step) -> Option<Box<Halt>> {
-    let query = step.target.as_ref().and_then(TargetSpec::query_text);
-    confirm::check(step.verb, query, None, None)
-        .map(|h| Box::new(Halt::new(Reason::ConfirmRequired, format!("{} matched `{}`", h.source, h.term))))
+    fn confirm(h: ConfirmHit, candidates: &[Candidate]) -> Box<Halt> {
+        Box::new(Halt { candidates: candidates.to_vec(), ..Halt::new(Reason::ConfirmRequired, format!("{} matched `{}`", h.source, h.term)) })
+    }
 }
 
 const CONFIRM_LEXICAL_FLOOR: f64 = 0.5;
 
+fn ask(step: &Step, with_key: bool) -> Ask<'_> {
+    let target = step.target.as_ref();
+    Ask {
+        query: target.and_then(TargetSpec::query_text),
+        within: target.and_then(TargetSpec::within),
+        key: match (&step.value, with_key) {
+            (Some(ValueSpec::Literal(k)), true) => Some(k.as_str()),
+            (Some(ValueSpec::Secret { .. }), true) => Some("Enter"),
+            _ => None,
+        },
+        explicit_ref: matches!(target, Some(TargetSpec::Ref(_))),
+        secret: matches!(step.value, Some(ValueSpec::Secret { .. })),
+    }
+}
+
+fn as_target(c: &Candidate) -> Target<'_> {
+    Target { name: &c.name, role: &c.role, ancestor: &c.ancestor, state: &c.state }
+}
+
+pub fn pre_snapshot_confirm(step: &Step) -> Option<Box<Halt>> {
+    let targetless = step.target.is_none();
+    let a = ask(step, targetless);
+    let a = if targetless || step.verb != Verb::Press { a } else { Ask { key: None, ..a } };
+    confirm::check(step.verb, a, None).map(|h| Halt::confirm(h, &[]))
+}
+
+fn post_pick_confirm(d: &mut dyn Driver, tab: &str, step: &Step, c: &Candidate, cands: &[Candidate]) -> Option<Box<Halt>> {
+    let a = ask(step, true);
+    if let Some(h) = confirm::check(step.verb, a, Some(as_target(c))) {
+        return Some(Halt::confirm(h, cands));
+    }
+    if step.verb != Verb::Fill {
+        return None;
+    }
+    match act::field_meta(d, tab, &c.id) {
+        Some(meta) => confirm::check_field(a, &meta).map(|h| Halt::confirm(h, cands)),
+        None if a.explicit_ref && a.secret => None,
+        None => Some(Box::new(Halt { candidates: cands.to_vec(), ..Halt::new(Reason::ConfirmRequired, "field metadata unavailable; fail closed".to_string()) })),
+    }
+}
+
 pub fn resolve(d: &mut dyn Driver, tab: &str, snap: &Snapshot, step: &Step, picker: &mut dyn Picker, mode: Mode) -> Result<Resolved, Box<Halt>> {
     let Some(target) = step.target.as_ref() else {
-        return if step.verb.needs_target() {
-            Err(Box::new(Halt::new(Reason::NoCandidate, "step has no target".to_string())))
-        } else {
-            Ok(Resolved { ref_id: None, candidates: Vec::new(), verdict: None, picker: String::new() })
-        };
+        if step.verb.needs_target() {
+            return Err(Box::new(Halt::new(Reason::NoCandidate, "step has no target".to_string())));
+        }
+        if step.verb == Verb::Press && mode == Mode::Shadow {
+            return Err(Box::new(Halt::new(Reason::ShadowHold, "targetless press in shadow mode".to_string())));
+        }
+        return Ok(Resolved { ref_id: None, candidates: Vec::new(), verdict: None, picker: String::new(), timing: None });
     };
     let cands = candidates::prune(snap, step.verb, target);
     if let TargetSpec::Ref(r) = target {
@@ -56,50 +108,81 @@ pub fn resolve(d: &mut dyn Driver, tab: &str, snap: &Snapshot, step: &Step, pick
             };
             return Err(Box::new(Halt::new(Reason::NoCandidate, detail)));
         };
-        if let Some(h) = confirm::check(step.verb, None, Some(&c.name), Some(&c.role)) {
-            return Err(Box::new(Halt { candidates: cands.clone(), ..Halt::new(Reason::ConfirmRequired, format!("{} matched `{}`", h.source, h.term)) }));
+        if let Some(h) = post_pick_confirm(d, tab, step, c, &cands) {
+            return Err(h);
         }
-        return Ok(Resolved { ref_id: Some(r.clone()), candidates: cands, verdict: None, picker: "explicit-ref".into() });
+        return Ok(Resolved { ref_id: Some(r.clone()), candidates: cands, verdict: None, picker: "explicit-ref".into(), timing: None });
     }
     let query = target.query_text().unwrap_or_default();
-    if let Some((c, h)) = cands
+    let a = ask(step, true);
+    if let Some(h) = cands
         .iter()
         .filter(|c| c.lexical >= CONFIRM_LEXICAL_FLOOR)
-        .find_map(|c| confirm::check(step.verb, None, Some(&c.name), Some(&c.role)).map(|h| (c, h)))
+        .find_map(|c| confirm::check(step.verb, a, Some(as_target(c))))
     {
-        return Err(Box::new(Halt { candidates: cands.clone(), ..Halt::new(Reason::ConfirmRequired, format!("candidate {} matched `{}`", c.id, h.term)) }));
+        return Err(Halt::confirm(h, &cands));
     }
     if cands.is_empty() {
-        let opaque = act::opaque_surfaces(d, tab);
-        let hit = opaque.iter().any(|o| lexical::similarity(query, &o.label) >= 0.5);
-        if !opaque.is_empty() && (hit || snap.interactive_count() == 0) {
-            return Err(Box::new(Halt { opaque, ..Halt::new(Reason::OpaqueSurface, format!("`{query}` not in accessibility tree; opaque surface present")) }));
-        }
-        return Err(Box::new(Halt::new(Reason::NoCandidate, format!("no `{}` candidate for `{query}`", step.verb.as_str()))));
+        return Err(opaque_or_none(d, tab, snap, step, query));
     }
-    let (resp, picker_name) = match picker.pick(query, &cands) {
+    let t0 = Instant::now();
+    let picked = picker.pick(query, &cands);
+    let wall_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let (resp, picker_name) = match picked {
         Ok(r) => (r, picker.name()),
-        Err(e) => (lexical_response(&cands), format!("lexical-v1 (fallback: {e})")),
+        Err(e) => {
+            let info = gate::decide(&cands, &lexical_response(&cands), target.within().is_some());
+            return Err(Box::new(Halt {
+                candidates: cands.clone(),
+                probs: info.probs,
+                would_pick: info.would_pick,
+                picker: picker.name(),
+                timing: Some(PickTiming { wall_ms, model_ms: None }),
+                ..Halt::new(Reason::ToolError, format!("picker unavailable: {e}"))
+            }));
+        }
     };
-    let verdict = gate::decide(&cands, &resp.scores, resp.abstention, &resp.model, target.within().is_some());
+    let timing = Some(PickTiming { wall_ms, model_ms: resp.latency_ms.filter(|m| m.is_finite()) });
+    let verdict = gate::decide(&cands, &resp, target.within().is_some());
     let halt_with = |reason: Reason, detail: Option<String>| Halt {
         candidates: cands.clone(),
         probs: verdict.probs.clone(),
         would_pick: verdict.would_pick.clone(),
         picker: picker_name.clone(),
+        timing: timing.clone(),
         ..Halt::new(reason, detail)
     };
     if !verdict.accept {
         return Err(Box::new(halt_with(verdict.reason.unwrap_or(Reason::NoCandidate), verdict.detail.clone())));
     }
     let chosen = verdict.would_pick.as_ref().map(|p| p.id.clone()).unwrap_or_default();
-    if let Some(c) = cands.iter().find(|c| c.id == chosen)
-        && let Some(h) = confirm::check(step.verb, None, Some(&c.name), Some(&c.role))
-    {
-        return Err(Box::new(halt_with(Reason::ConfirmRequired, Some(format!("picked {} matched `{}`", c.id, h.term)))));
+    let Some(c) = cands.iter().find(|c| c.id == chosen) else {
+        return Err(Box::new(halt_with(Reason::ToolError, Some("picked id not among candidates".into()))));
+    };
+    if let Some(mut h) = post_pick_confirm(d, tab, step, c, &cands) {
+        h.probs = verdict.probs.clone();
+        h.would_pick = verdict.would_pick.clone();
+        h.picker = picker_name.clone();
+        h.timing = timing.clone();
+        return Err(h);
     }
     if mode == Mode::Shadow {
         return Err(Box::new(halt_with(Reason::ShadowHold, Some(format!("shadow mode: would pick {chosen}; pass ref or auto_accept on an allowlisted origin")))));
     }
-    Ok(Resolved { ref_id: Some(chosen), candidates: cands, verdict: Some(verdict), picker: picker_name })
+    Ok(Resolved { ref_id: Some(chosen), candidates: cands, verdict: Some(verdict), picker: picker_name, timing })
+}
+
+fn opaque_or_none(d: &mut dyn Driver, tab: &str, snap: &Snapshot, step: &Step, query: &str) -> Box<Halt> {
+    let opaque = act::opaque_surfaces(d, tab);
+    let matching: Vec<&OpaqueSurface> = opaque.iter().filter(|o| lexical::similarity(query, &o.label) >= 0.5).collect();
+    let risky = matching
+        .iter()
+        .find_map(|o| confirm::detect_text(&o.label).or_else(|| confirm::detect_sensitive(&o.label)).map(|t| (o.tag.clone(), t)));
+    if let Some((tag, term)) = risky {
+        return Box::new(Halt { opaque, ..Halt::new(Reason::ConfirmRequired, format!("opaque {tag} label matched `{term}`")) });
+    }
+    if !opaque.is_empty() && (!matching.is_empty() || snap.interactive_count() == 0) {
+        return Box::new(Halt { opaque, ..Halt::new(Reason::OpaqueSurface, format!("`{query}` not in accessibility tree; opaque surface present")) });
+    }
+    Box::new(Halt::new(Reason::NoCandidate, format!("no `{}` candidate for `{query}`", step.verb.as_str())))
 }

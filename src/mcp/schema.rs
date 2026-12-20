@@ -37,16 +37,17 @@ pub fn tools() -> Value {
         "allow_origins": {"type": "array", "items": {"type": "string"}, "description": "Origins where auto_accept may act and candidate text may be logged"}
     });
     let mut run_props = page.clone();
-    run_props["steps"] = json!({"type": "array", "items": step_schema()});
+    run_props["steps"] = json!({"type": "array", "items": step_schema(), "maxItems": 32});
     run_props["auto_accept"] = json!({"type": "boolean", "description": "Act on picked query targets without escalation, only on allow_origins (default false: shadow mode)"});
     run_props["close_tab"] = json!({"type": "boolean"});
     let mut resolve_props = page;
-    resolve_props["verb"] = json!({"type": "string"});
+    resolve_props["verb"] = json!({"type": "string", "enum": ["click", "fill", "select", "press"]});
     resolve_props["target"] = target_schema();
+    resolve_props["value"] = step_schema()["properties"]["value"].clone();
     json!([
         {
             "name": "web_run",
-            "description": "Run deterministic DOM steps in the user's browser through browse. Stops at the first step that needs a decision and returns a versioned handoff packet (reason, route, candidates marked untrusted).",
+            "description": "Run deterministic DOM steps in the user's browser through browse. Stops at the first step that needs a decision and returns a versioned handoff packet (reason, route, candidates marked untrusted). Auto-accept only applies to origins also listed in the server's DOMSTEP_ALLOW_ORIGINS.",
             "inputSchema": {"type": "object", "properties": run_props, "required": ["steps"]}
         },
         {

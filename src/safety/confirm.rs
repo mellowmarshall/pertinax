@@ -2,32 +2,48 @@ use crate::grammar::step::Verb;
 use crate::pick::lexical::tokens;
 
 const WORDS: &[&str] = &[
-    "delete",
-    "remove",
-    "destroy",
-    "send",
-    "submit",
-    "pay",
-    "purchase",
-    "checkout",
-    "transfer",
-    "password",
-    "upload",
-    "grant",
-    "permission",
-    "revoke",
-    "erase",
-    "wipe",
-    "buy",
-    "order",
-    "unsubscribe",
-    "deactivate",
-    "terminate",
+    "delete", "remove", "destroy", "send", "submit", "pay", "purchase", "checkout", "transfer", "password", "upload", "grant",
+    "permission", "revoke", "erase", "wipe", "buy", "order", "unsubscribe", "deactivate", "terminate", "publish", "charge",
+    "authorize", "authorise", "withdraw", "signout", "logout", "paynow", "cancelsubscription",
 ];
 
-const PHRASES: &[&[&str]] = &[&["sign", "out"], &["log", "out"], &["place", "order"], &["close", "account"]];
+const STEMS: &[&str] = &[
+    "delet", "remov", "destr", "submit", "paym", "purchas", "transf", "permiss", "revok", "upload", "passw", "eras", "wip", "grant",
+    "deactivat", "terminat", "unsubscrib", "publish", "charge", "authoriz", "authoris", "withdraw", "send", "pay", "buy", "order",
+    "checkout",
+];
 
-const STEMS: &[&str] = &["delet", "remov", "destr", "submit", "paym", "purchas", "transf", "permiss", "revok", "upload", "passw"];
+const PHRASES: &[&[&str]] = &[
+    &["sign", "out"],
+    &["log", "out"],
+    &["check", "out"],
+    &["place", "order"],
+    &["close", "account"],
+];
+
+const AFFIRMATIVE: &[&str] = &["confirm", "yes", "ok", "okay", "continue", "proceed", "accept", "agree", "apply", "done", "understand", "sure"];
+
+const SENSITIVE_WORDS: &[&str] = &[
+    "password", "passwd", "passcode", "pin", "card", "cvv", "cvc", "cvv2", "csc", "ssn", "routing", "iban", "swift", "otp", "totp",
+    "2fa", "mfa", "token", "secret", "apikey", "ccnumber", "creditcard",
+];
+
+const SENSITIVE_STEMS: &[&str] = &["passw", "passc", "secret", "token", "credential"];
+
+const SENSITIVE_PHRASES: &[&[&str]] = &[
+    &["security", "code"],
+    &["social", "security"],
+    &["api", "key"],
+    &["credit", "card"],
+    &["card", "number"],
+    &["account", "number"],
+    &["one", "time", "code"],
+    &["verification", "code"],
+];
+
+const ACTIVATION_KEYS: &[&str] = &["enter", "return", "numpadenter", "space", " ", "spacebar"];
+
+const INPUT_ROLES: &[&str] = &["textbox", "searchbox", "combobox", "spinbutton"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfirmHit {
@@ -35,83 +51,223 @@ pub struct ConfirmHit {
     pub source: &'static str,
 }
 
-pub fn detect_text(text: &str) -> Option<String> {
-    let toks = tokens(text);
-    for t in &toks {
-        if WORDS.contains(&t.as_str()) || STEMS.iter().any(|s| t.starts_with(s)) {
-            return Some(t.clone());
-        }
-        if matches!(t.as_str(), "signout" | "logout" | "sendmoney" | "paynow") {
-            return Some(t.clone());
-        }
-    }
-    for p in PHRASES {
-        if toks.windows(p.len()).any(|w| w.iter().zip(p.iter()).all(|(a, b)| a == b)) {
-            return Some(p.join(" "));
-        }
-    }
-    None
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Ask<'a> {
+    pub query: Option<&'a str>,
+    pub within: Option<&'a str>,
+    pub key: Option<&'a str>,
+    pub explicit_ref: bool,
+    pub secret: bool,
 }
 
-pub fn check(verb: Verb, query: Option<&str>, target_name: Option<&str>, target_role: Option<&str>) -> Option<ConfirmHit> {
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Target<'a> {
+    pub name: &'a str,
+    pub role: &'a str,
+    pub ancestor: &'a str,
+    pub state: &'a str,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+pub struct FieldMeta {
+    #[serde(default, rename = "type")]
+    pub kind: String,
+    #[serde(default)]
+    pub autocomplete: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+}
+
+fn find(toks: &[String], words: &[&str], stems: &[&str], phrases: &[&[&str]]) -> Option<String> {
+    if let Some(t) = toks.iter().find(|t| words.contains(&t.as_str()) || stems.iter().any(|s| t.starts_with(s))) {
+        return Some(t.clone());
+    }
+    phrases
+        .iter()
+        .find(|p| toks.windows(p.len()).any(|w| w.iter().zip(p.iter()).all(|(a, b)| a == b)))
+        .map(|p| p.join(" "))
+}
+
+pub fn detect_text(text: &str) -> Option<String> {
+    find(&tokens(text), WORDS, STEMS, PHRASES)
+}
+
+pub fn detect_sensitive(text: &str) -> Option<String> {
+    find(&tokens(text), SENSITIVE_WORDS, SENSITIVE_STEMS, SENSITIVE_PHRASES)
+}
+
+pub fn is_affirmative(text: &str) -> bool {
+    tokens(text).iter().any(|t| AFFIRMATIVE.contains(&t.as_str()))
+}
+
+pub fn is_activation_key(key: &str) -> bool {
+    let last = key.rsplit('+').next().unwrap_or(key);
+    let last = if last.trim().is_empty() && !last.is_empty() { " " } else { last.trim() };
+    ACTIVATION_KEYS.iter().any(|a| a.eq_ignore_ascii_case(last))
+}
+
+fn hit(term: String, source: &'static str) -> Option<ConfirmHit> {
+    Some(ConfirmHit { term, source })
+}
+
+pub fn check(verb: Verb, ask: Ask<'_>, target: Option<Target<'_>>) -> Option<ConfirmHit> {
     if verb.is_assertion() || verb == Verb::Scroll {
         return None;
     }
-    if let Some(t) = query.and_then(detect_text) {
-        return Some(ConfirmHit { term: t, source: "query" });
+    if verb != Verb::Fill {
+        if let Some(t) = ask.query.and_then(detect_text) {
+            return hit(t, "query");
+        }
+        if let Some(t) = target.and_then(|t| detect_text(t.name)) {
+            return hit(t, "target");
+        }
+        let context = ask.within.and_then(detect_text).or_else(|| target.and_then(|t| detect_text(t.ancestor)));
+        let affirmative = ask.query.is_some_and(is_affirmative) || target.is_some_and(|t| is_affirmative(t.name));
+        if let (Some(t), true) = (context, affirmative) {
+            return hit(t, "context");
+        }
     }
-    if let Some(t) = target_name.and_then(detect_text) {
-        return Some(ConfirmHit { term: t, source: "target" });
+    match verb {
+        Verb::Fill => {
+            let sensitive = [ask.query, ask.within]
+                .into_iter()
+                .flatten()
+                .chain(target.iter().flat_map(|t| [t.name, t.ancestor, t.state]))
+                .find_map(detect_sensitive)
+                .or_else(|| target.filter(|t| t.role.eq_ignore_ascii_case("password")).map(|_| "password".to_string()));
+            if let Some(t) = sensitive
+                && !(ask.explicit_ref && ask.secret)
+            {
+                return hit(t, "sensitive_field");
+            }
+            if ask.secret && !ask.explicit_ref {
+                return hit("secret".into(), "secret_on_query");
+            }
+            None
+        }
+        Verb::Press if ask.key.is_some_and(is_activation_key) => match target {
+            None => hit(ask.key.unwrap_or_default().to_string(), "targetless_activation"),
+            Some(t) if INPUT_ROLES.iter().any(|r| r.eq_ignore_ascii_case(t.role)) => {
+                if t.ancestor.trim().is_empty() {
+                    hit("unknown form".into(), "activation_in_input")
+                } else {
+                    detect_sensitive(t.ancestor).or_else(|| detect_sensitive(t.name)).and_then(|s| hit(s, "activation_in_input"))
+                }
+            }
+            Some(_) => None,
+        },
+        _ => None,
     }
-    if verb == Verb::Fill && target_role.is_some_and(|r| r.eq_ignore_ascii_case("password")) {
-        return Some(ConfirmHit { term: "password".into(), source: "role" });
+}
+
+pub fn check_field(ask: Ask<'_>, meta: &FieldMeta) -> Option<ConfirmHit> {
+    if ask.explicit_ref && ask.secret {
+        return None;
     }
-    None
+    let ac = meta.autocomplete.to_ascii_lowercase();
+    if meta.kind.eq_ignore_ascii_case("password") {
+        return hit("password".into(), "field_type");
+    }
+    if ["cc-", "password", "one-time-code"].iter().any(|p| ac.contains(p)) {
+        return hit(ac, "field_autocomplete");
+    }
+    [meta.name.as_str(), meta.id.as_str(), meta.label.as_str()]
+        .into_iter()
+        .find_map(detect_sensitive)
+        .and_then(|t| hit(t, "field_meta"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn q(text: &str) -> Ask<'_> {
+        Ask { query: Some(text), ..Ask::default() }
+    }
+
+    fn t<'a>(name: &'a str, role: &'a str, ancestor: &'a str) -> Option<Target<'a>> {
+        Some(Target { name, role, ancestor, state: "" })
+    }
+
     #[test]
     fn every_required_term_escalates() {
         let required = [
-            "Delete account",
-            "Remove item",
-            "Destroy project",
-            "Send",
-            "Submit order",
-            "Pay now",
-            "Purchase",
-            "Checkout",
-            "Transfer funds",
-            "Password",
-            "Upload file",
-            "Grant access",
-            "Permission settings",
-            "Sign out",
-            "Revoke token",
-            "Sign Out",
-            "DELETE",
-            "Payment",
-            "Deleting...",
+            "Delete account", "Remove item", "Destroy project", "Send", "Submit order", "Pay now", "Purchase", "Checkout", "Check out",
+            "Transfer funds", "Password", "Upload file", "Grant access", "Permission settings", "Sign out", "Revoke token", "DELETE",
+            "Payment", "Deleting...", "Erasing", "Wipe disk", "Buy", "Order", "Unsubscribe", "Deactivate", "Terminate", "Publish",
+            "Charge card", "Authorize", "Withdraw", "Sending", "De\u{200B}lete", "Re\u{0301}move", "P\u{00AD}ay",
         ];
         for r in required {
-            assert!(check(Verb::Click, Some(r), None, None).is_some(), "{r}");
+            assert!(check(Verb::Click, q(r), None).is_some(), "{r}");
         }
     }
 
     #[test]
-    fn target_name_checked_even_for_ref_steps() {
-        let hit = check(Verb::Click, None, Some("Delete account"), Some("button")).unwrap();
+    fn target_name_checked_for_ref_steps() {
+        let hit = check(Verb::Click, Ask { explicit_ref: true, ..Ask::default() }, t("Delete account", "button", "")).unwrap();
         assert_eq!(hit.source, "target");
     }
 
     #[test]
-    fn benign_controls_pass() {
-        for b in ["Save", "Refresh", "Next page", "Card holder", "Country", "Display options"] {
-            assert!(check(Verb::Click, Some(b), Some(b), None).is_none(), "{b}");
+    fn affirmative_inside_destructive_context() {
+        assert_eq!(check(Verb::Click, Ask::default(), t("Confirm", "button", "Delete account?")).unwrap().source, "context");
+        assert_eq!(check(Verb::Click, Ask { query: Some("OK"), within: Some("Remove member"), ..Ask::default() }, None).unwrap().source, "context");
+        assert!(check(Verb::Click, Ask::default(), t("Cancel", "button", "Delete account?")).is_none());
+    }
+
+    #[test]
+    fn sensitive_fills_and_secret_on_query() {
+        for f in ["Password", "PIN", "Card number", "CVV", "Security code", "SSN", "Social security number", "Routing number", "IBAN", "OTP", "API key", "Access token", "Client secret"] {
+            assert!(check(Verb::Fill, q(f), None).is_some(), "{f}");
         }
-        assert!(check(Verb::AssertDom, Some("Delete"), None, None).is_none());
+        assert!(check(Verb::Fill, Ask::default(), t("Name", "textbox", "Credit card details")).is_some());
+        let secret_query = Ask { query: Some("Street"), secret: true, ..Ask::default() };
+        assert_eq!(check(Verb::Fill, secret_query, t("Street", "textbox", "Shipping")).unwrap().source, "secret_on_query");
+        let ref_secret = Ask { explicit_ref: true, secret: true, ..Ask::default() };
+        assert!(check(Verb::Fill, ref_secret, t("Password", "textbox", "Login")).is_none());
+        let ref_literal = Ask { explicit_ref: true, ..Ask::default() };
+        assert!(check(Verb::Fill, ref_literal, t("CVV", "textbox", "Billing")).is_some());
+        assert!(check(Verb::Fill, q("Street"), t("Street", "textbox", "Shipping")).is_none());
+    }
+
+    #[test]
+    fn field_metadata_detects_hidden_password_and_card() {
+        let pw = FieldMeta { kind: "password".into(), ..FieldMeta::default() };
+        assert_eq!(check_field(Ask::default(), &pw).unwrap().source, "field_type");
+        let cc = FieldMeta { autocomplete: "cc-number".into(), ..FieldMeta::default() };
+        assert!(check_field(Ask::default(), &cc).is_some());
+        let named = FieldMeta { name: "user_ssn".into(), ..FieldMeta::default() };
+        assert!(check_field(Ask::default(), &named).is_some());
+        let plain = FieldMeta { name: "username".into(), ..FieldMeta::default() };
+        assert!(check_field(Ask::default(), &plain).is_none());
+        let named = FieldMeta { id: "ssn".into(), ..FieldMeta::default() };
+        assert!(check_field(Ask::default(), &named).is_some());
+        assert!(check_field(Ask { explicit_ref: true, secret: true, ..Ask::default() }, &pw).is_none());
+        assert!(check_field(Ask::default(), &FieldMeta { kind: "text".into(), name: "street".into(), ..FieldMeta::default() }).is_none());
+    }
+
+    #[test]
+    fn press_activation_keys() {
+        let enter = Ask { key: Some("Enter"), ..Ask::default() };
+        assert_eq!(check(Verb::Press, enter, None).unwrap().source, "targetless_activation");
+        assert!(check(Verb::Press, Ask { key: Some("Control+Enter"), ..Ask::default() }, None).is_some());
+        assert!(check(Verb::Press, Ask { key: Some(" "), ..Ask::default() }, None).is_some());
+        assert!(check(Verb::Press, Ask { key: Some("Escape"), ..Ask::default() }, None).is_none());
+        assert!(check(Verb::Press, enter, t("Search", "searchbox", "")).is_some());
+        assert!(check(Verb::Press, enter, t("Card holder", "textbox", "Card details")).is_some());
+        assert!(check(Verb::Press, enter, t("Street", "textbox", "Shipping")).is_none());
+        assert!(check(Verb::Press, enter, t("Refresh", "button", "Danger zone")).is_none());
+    }
+
+    #[test]
+    fn benign_controls_pass() {
+        for b in ["Save", "Refresh", "Next page", "Card holder", "Country", "Display options", "Cancel", "Street", "Shipping", "Do nothing"] {
+            assert!(check(Verb::Click, q(b), t(b, "button", "Billing")).is_none(), "{b}");
+        }
+        assert!(check(Verb::AssertDom, q("Delete"), None).is_none());
     }
 }
