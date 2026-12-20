@@ -1,0 +1,241 @@
+use super::client::{BrowseClient, ClientError, ToolOutput};
+use super::snapshot::Snapshot;
+use crate::grammar::step::Verb;
+use serde::Serialize;
+use serde_json::{Value, json};
+
+pub trait Driver {
+    fn call(&mut self, tool: &str, args: Value, timeout_ms: u64) -> Result<ToolOutput, ClientError>;
+}
+
+impl Driver for BrowseClient {
+    fn call(&mut self, tool: &str, args: Value, timeout_ms: u64) -> Result<ToolOutput, ClientError> {
+        BrowseClient::call(self, tool, args, timeout_ms)
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Readback {
+    pub ok: bool,
+    #[serde(serialize_with = "stripped_url")]
+    pub url: Option<String>,
+    pub url_changed: bool,
+    pub navigated: bool,
+    pub dialog: Option<String>,
+    pub new_tabs: usize,
+    pub challenge: Option<String>,
+    pub filled: bool,
+    pub selected: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub timed_out: bool,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct OpaqueSurface {
+    pub tag: String,
+    pub label: String,
+}
+
+const OPAQUE_PROBE: &str = "Array.from(document.querySelectorAll('canvas,embed,object,iframe,video,svg[role=img]')).filter(e=>{const r=e.getBoundingClientRect();return r.width>8&&r.height>8}).slice(0,16).map(e=>({tag:e.tagName.toLowerCase(),label:(e.getAttribute('aria-label')||e.getAttribute('title')||e.getAttribute('name')||'').slice(0,80)}))";
+
+pub fn open_tab(d: &mut dyn Driver, url: &str, allow: &[String]) -> Result<(String, String), String> {
+    let mut args = json!({"url": url, "group": "domstep", "waitUntil": "settle"});
+    if !allow.is_empty() {
+        args["allowedOrigins"] = json!(allow);
+    }
+    let out = d.call("navigate", args, 30_000).map_err(|e| e.to_string())?;
+    if out.is_error {
+        return Err(out.text);
+    }
+    let s = out.structured.unwrap_or(Value::Null);
+    let tab = match &s["tab"] {
+        Value::Number(n) => n.to_string(),
+        Value::String(t) => t.clone(),
+        _ => return Err("navigate returned no tab".into()),
+    };
+    let final_url = s["url"].as_str().unwrap_or(url).to_string();
+    Ok((tab, final_url))
+}
+
+pub fn close_tab(d: &mut dyn Driver, tab: &str) {
+    let _ = d.call("tabs", json!({"action": "close", "tab": tab}), 5_000);
+}
+
+pub fn snapshot(d: &mut dyn Driver, tab: &str) -> Result<(Snapshot, String), String> {
+    let out = d
+        .call("snapshot", json!({"tab": tab, "within": "body", "maxItems": 200}), 10_000)
+        .map_err(|e| e.to_string())?;
+    if out.is_error {
+        return Err(out.text);
+    }
+    Ok((Snapshot::parse(&out.text), out.text))
+}
+
+pub fn current_url(d: &mut dyn Driver, tab: &str) -> Option<String> {
+    let out = d.call("eval", json!({"tab": tab, "expression": "location.href"}), 5_000).ok()?;
+    out.structured?.get("value")?.as_str().map(String::from)
+}
+
+pub fn opaque_surfaces(d: &mut dyn Driver, tab: &str) -> Vec<OpaqueSurface> {
+    let Ok(out) = d.call("eval", json!({"tab": tab, "expression": OPAQUE_PROBE}), 5_000) else {
+        return Vec::new();
+    };
+    let items = out.structured.and_then(|s| s.get("value").cloned()).unwrap_or(Value::Null);
+    items
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|v| OpaqueSurface {
+                    tag: v["tag"].as_str().unwrap_or_default().to_string(),
+                    label: v["label"].as_str().unwrap_or_default().to_string(),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn wait_for(d: &mut dyn Driver, tab: &str, text: Option<&str>, url: Option<&str>, timeout_ms: u64) -> Readback {
+    let mut args = json!({"tab": tab, "timeout": timeout_ms});
+    if let Some(t) = text {
+        args["text"] = json!(t);
+    }
+    if let Some(u) = url {
+        args["url"] = json!(u);
+    }
+    if text.is_none() && url.is_none() {
+        args["load"] = json!("settle");
+    }
+    readback(d.call("wait_for", args, timeout_ms), None)
+}
+
+pub fn dispatch(d: &mut dyn Driver, tab: &str, verb: Verb, ref_id: Option<&str>, value: Option<&str>, timeout_ms: u64, before_url: Option<&str>) -> Readback {
+    let mut args = json!({"tab": tab, "timeout": timeout_ms});
+    if let Some(r) = ref_id {
+        args["ref"] = json!(r);
+    }
+    let tool = match verb {
+        Verb::Click => "click",
+        Verb::Fill => {
+            args["value"] = json!(value.unwrap_or_default());
+            "fill"
+        }
+        Verb::Select => {
+            args["values"] = json!(value.unwrap_or_default());
+            "select"
+        }
+        Verb::Press => {
+            args["key"] = json!(value.unwrap_or("Enter"));
+            "press"
+        }
+        Verb::Scroll => {
+            match value {
+                Some(v) if v == "top" || v == "bottom" => args["to"] = json!(v),
+                Some(v) => args["deltaY"] = json!(v.parse::<f64>().unwrap_or(600.0)),
+                None if ref_id.is_none() => args["deltaY"] = json!(600.0),
+                None => {}
+            }
+            "scroll"
+        }
+        Verb::Wait | Verb::AssertUrl | Verb::AssertDom => {
+            return Readback { ok: false, error: Some("not an action verb".into()), ..Readback::default() };
+        }
+    };
+    readback(d.call(tool, args, timeout_ms), before_url)
+}
+
+pub fn readback(res: Result<ToolOutput, ClientError>, before_url: Option<&str>) -> Readback {
+    let out = match res {
+        Ok(o) => o,
+        Err(ClientError::Timeout) => return Readback { timed_out: true, error: Some("timeout".into()), ..Readback::default() },
+        Err(e) => return Readback { error: Some(e.to_string()), ..Readback::default() },
+    };
+    if out.is_error {
+        let lower = out.text.to_lowercase();
+        let timed_out = lower.contains("timeout") || lower.contains("timed out");
+        let dialog = lower.contains("dialog").then(|| first_line(&out.text));
+        return Readback { error: Some(first_line(&out.text)), timed_out, dialog, ..Readback::default() };
+    }
+    let s = out.structured.unwrap_or(Value::Null);
+    let url = s["url"].as_str().map(String::from);
+    let url_changed = s["urlChanged"].as_bool().unwrap_or(false)
+        || matches!((before_url, url.as_deref()), (Some(b), Some(a)) if b != a);
+    Readback {
+        ok: true,
+        url,
+        url_changed,
+        navigated: s["navigated"].as_bool().unwrap_or(false),
+        dialog: flag_text(&s["dialog"]),
+        new_tabs: match &s["newTabs"] {
+            Value::Array(a) => a.len(),
+            Value::Number(n) => n.as_u64().unwrap_or(0) as usize,
+            _ => 0,
+        },
+        challenge: flag_text(&s["challenge"]),
+        filled: s["filled"].as_array().is_some_and(|a| !a.is_empty()),
+        selected: s["selected"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+            .unwrap_or_default(),
+        error: None,
+        timed_out: false,
+    }
+}
+
+fn stripped_url<S: serde::Serializer>(url: &Option<String>, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_some(&url.as_deref().map(crate::ledger::redact::strip_url))
+}
+
+fn flag_text(v: &Value) -> Option<String> {
+    match v {
+        Value::Null | Value::Bool(false) => None,
+        Value::String(s) => Some(s.chars().take(120).collect()),
+        Value::Object(o) => Some(
+            o.get("type")
+                .or_else(|| o.get("kind"))
+                .and_then(Value::as_str)
+                .unwrap_or("present")
+                .to_string(),
+        ),
+        _ => Some("present".into()),
+    }
+}
+
+fn first_line(s: &str) -> String {
+    s.lines().next().unwrap_or_default().chars().take(200).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ok(s: Value) -> Result<ToolOutput, ClientError> {
+        Ok(ToolOutput { text: String::new(), structured: Some(s), is_error: false })
+    }
+
+    #[test]
+    fn readback_from_real_fill_shape_hides_nothing_but_flags_fill() {
+        let rb = readback(ok(json!({"filled": [{"target": "textbox \"Card holder\" (e3)", "value": "Ada"}], "url": "http://h/x?token=t0k"})), Some("http://h/x?token=t0k"));
+        assert!(rb.ok && rb.filled && !rb.url_changed);
+        let out = serde_json::to_string(&rb).unwrap();
+        assert!(!out.contains("Ada") && !out.contains("t0k"), "{out}");
+    }
+
+    #[test]
+    fn readback_detects_dialog_newtab_challenge_and_nav() {
+        let rb = readback(ok(json!({"url": "http://h/y", "dialog": {"type": "confirm", "message": "x"}, "newTabs": [1], "challenge": "captcha"})), Some("http://h/x"));
+        assert_eq!(rb.dialog.as_deref(), Some("confirm"));
+        assert_eq!(rb.new_tabs, 1);
+        assert_eq!(rb.challenge.as_deref(), Some("captcha"));
+        assert!(rb.url_changed);
+    }
+
+    #[test]
+    fn readback_classifies_tool_errors() {
+        let rb = readback(Ok(ToolOutput { text: "Timeout 3000ms exceeded".into(), structured: None, is_error: true }), None);
+        assert!(rb.timed_out && !rb.ok);
+        let rb = readback(Err(ClientError::Timeout), None);
+        assert!(rb.timed_out);
+    }
+}

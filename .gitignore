@@ -1,0 +1,7 @@
+/target
+*.log
+*.jsonl
+/ledger
+/scratch
+.env
+*.sock
