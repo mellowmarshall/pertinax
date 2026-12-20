@@ -14,7 +14,7 @@ use crate::ledger::writer::Ledger;
 use crate::pick::gate::{self, Mode};
 use crate::pick::policy::Policy;
 use crate::pick::wire::Picker;
-use crate::visual::{VisualRequest, VisualStatus, VisualTier};
+use crate::visual::VisualTier;
 use std::time::Instant;
 
 pub struct Engine<'a> {
@@ -205,14 +205,36 @@ impl<'a> Engine<'a> {
         Ok(s)
     }
 
-    fn scoped(&mut self, step: &Step, full: &Snapshot) -> Option<Snapshot> {
-        let scope = match step.target.as_ref()? {
-            TargetSpec::Ref(r) if full.by_ref(r).is_none() => Scope::Ref(r),
-            TargetSpec::Query { within: Some(w), .. } if self.truncated => Scope::Find(w),
-            TargetSpec::Query { text, .. } if !full.contains_text(text) => Scope::Find(text),
-            _ => return None,
-        };
-        act::scoped_snapshot(self.driver, &self.tab, &scope).filter(|s| !s.elements.is_empty())
+    fn scope_for<'s>(&self, step: &'s Step, full: &Snapshot) -> Option<Scope<'s>> {
+        let has_within = |w: &str| full.elements.iter().any(|e| e.ancestor.to_lowercase().contains(&w.to_lowercase()));
+        match step.target.as_ref()? {
+            TargetSpec::Ref(r) if full.by_ref(r).is_none() => Some(Scope::Ref(r)),
+            TargetSpec::Query { within: Some(w), .. } if self.truncated && !has_within(w) => Some(Scope::Find(w)),
+            TargetSpec::Query { text, .. } if !full.contains_text(text) => Some(Scope::Find(text)),
+            _ => None,
+        }
+    }
+
+    fn scoped<'s>(&mut self, step: &'s Step, full: &Snapshot) -> Option<(Scope<'s>, Snapshot)> {
+        let scope = self.scope_for(step, full)?;
+        act::scoped_snapshot(self.driver, &self.tab, &scope).filter(|s| !s.elements.is_empty()).map(|s| (scope, s))
+    }
+
+    fn observe(&mut self, before: &Snapshot, scoped: Option<&(Scope<'_>, Snapshot)>, truncated: bool, urls: (Option<&str>, Option<&str>)) -> Result<(Snapshot, SnapshotDiff), Box<Halt>> {
+        let mut after = self.snapshot()?;
+        let mut d = diff::diff(before, &after, urls.0, urls.1);
+        if d.is_empty()
+            && truncated
+            && let Some((scope, sb)) = scoped
+            && let Some(sa) = act::scoped_snapshot(self.driver, &self.tab, scope)
+        {
+            let sd = diff::diff(sb, &sa, urls.0, urls.1);
+            if !sd.is_empty() {
+                d = sd;
+                after.lines.extend(sa.lines);
+            }
+        }
+        Ok((after, d))
     }
 
     fn execute(&mut self, step: &Step, ctx: &mut StepCtx) -> Result<StepOk, StepErr> {
@@ -233,9 +255,10 @@ impl<'a> Engine<'a> {
             return self.assert(step, value.as_deref()).map(|o| (o, None, None, None)).map_err(bare);
         }
         let before = self.snapshot().map_err(bare)?;
+        let truncated = self.truncated;
         let mode = self.mode();
         let scoped = self.scoped(step, &before);
-        let resolved = resolve::resolve(self.driver, &self.tab, scoped.as_ref().unwrap_or(&before), step, self.picker, mode, &self.policy).map_err(bare)?;
+        let resolved = resolve::resolve(self.driver, &self.tab, scoped.as_ref().map_or(&before, |s| &s.1), step, self.picker, mode, &self.policy).map_err(bare)?;
         ctx.candidates = resolved.candidates;
         ctx.picker = resolved.picker;
         ctx.timing = resolved.timing;
@@ -267,30 +290,38 @@ impl<'a> Engine<'a> {
             let to = after_url.as_deref().map(strip_url).unwrap_or_default();
             return Err(Box::new((Box::new(Halt::new(Reason::UnexpectedNav, format!("navigated to {to}"))), Some(rb), None)));
         }
-        let mut after = self.snapshot().map_err(|h| Box::new((h, Some(rb.clone()), None)))?;
-        let mut d = diff::diff(&before, &after, before_url.as_deref(), after_url.as_deref());
+        let (mut after, mut d) = self.observe(&before, scoped.as_ref(), truncated, (before_url.as_deref(), after_url.as_deref())).map_err(|h| Box::new((h, Some(rb.clone()), None)))?;
         let mut outcome = diff::classify(step.verb, &expect, &d, &rb, &after, after_url.as_deref());
-        if outcome == Outcome::NoEffect && d.is_empty() && !rb.url_changed {
-            let act = deliver::redeliver(self.driver, &self.tab, &job, &rb);
-            if act != Activation::Failed {
-                rb.activation = Some("dom_fallback");
-            }
-            if let Activation::Dialog(t) = act {
-                rb.dialog = Some(t.clone());
-                let h = Halt { page_text: Some(t), ..Halt::new(Reason::JsDialog, "dom fallback opened a dialog".to_string()) };
-                return Err(Box::new((Box::new(h), Some(rb), Some(d))));
-            }
-            if act == Activation::Done {
-                self.refresh_url();
-                let now = self.url.clone();
-                if before_url.as_deref().and_then(origin) != now.as_deref().and_then(origin) {
-                    let to = now.as_deref().map(strip_url).unwrap_or_default();
-                    return Err(Box::new((halt(Reason::UnexpectedNav, &format!("navigated to {to}")), Some(rb), None)));
+        if outcome == Outcome::NoEffect
+            && d.is_empty()
+            && !rb.url_changed
+            && let Some(act) = deliver::redeliver(self.driver, &self.tab, &job, &rb)
+        {
+            match act {
+                Activation::NotActionable => {}
+                Activation::Error(e) => {
+                    rb.activation = Some("dom_fallback");
+                    let h = Halt { page_text: Some(e), ..Halt::new(Reason::ToolError, "dom fallback failed; not retried".to_string()) };
+                    return Err(Box::new((Box::new(h), Some(rb), Some(d))));
                 }
-                after = self.snapshot().map_err(|h| Box::new((h, Some(rb.clone()), None)))?;
-                d = diff::diff(&before, &after, before_url.as_deref(), now.as_deref());
-                rb.url_changed = d.url_changed;
-                outcome = diff::classify(step.verb, &expect, &d, &rb, &after, now.as_deref());
+                Activation::Dialog(t) => {
+                    rb.activation = Some("dom_fallback");
+                    rb.dialog = Some(t.clone());
+                    let h = Halt { page_text: Some(t), ..Halt::new(Reason::JsDialog, "dom fallback opened a dialog".to_string()) };
+                    return Err(Box::new((Box::new(h), Some(rb), Some(d))));
+                }
+                Activation::Done => {
+                    rb.activation = Some("dom_fallback");
+                    self.refresh_url();
+                    let now = self.url.clone();
+                    if expect.url.is_none() && before_url.as_deref().and_then(origin) != now.as_deref().and_then(origin) {
+                        let to = now.as_deref().map(strip_url).unwrap_or_default();
+                        return Err(Box::new((halt(Reason::UnexpectedNav, &format!("navigated to {to}")), Some(rb), None)));
+                    }
+                    (after, d) = self.observe(&before, scoped.as_ref(), truncated, (before_url.as_deref(), now.as_deref())).map_err(|h| Box::new((h, Some(rb.clone()), None)))?;
+                    rb.url_changed = d.url_changed;
+                    outcome = diff::classify(step.verb, &expect, &d, &rb, &after, now.as_deref());
+                }
             }
         }
         match outcome {
@@ -300,33 +331,12 @@ impl<'a> Engine<'a> {
         }
     }
 
-    fn visual_fallback(&mut self, step: &Step, result: Result<StepOk, StepErr>, ctx: &mut StepCtx) -> Result<StepOk, StepErr> {
-        let Err(mut e) = result else { return result };
-        let Some(v) = self.visual.as_deref_mut() else { return Err(e) };
-        if e.0.reason != Reason::OpaqueSurface {
-            return Err(e);
-        }
-        let expect = step.expect();
-        let req = VisualRequest { reason: e.0.reason, verb: step.verb, query: step.target.as_ref().and_then(TargetSpec::query_text), expect: expect.text.as_deref(), budget_ms: step.timeout() };
-        let out = v.attempt(&req);
-        ctx.visual = Some(out.clone());
-        match (out.status, out.confirm_required) {
-            (VisualStatus::Confirmed, _) => return Ok((Outcome::Confirmed, None, None, None)),
-            (_, true) => {
-                e.0.reason = Reason::ConfirmRequired;
-                e.0.detail = Some("visual tier confirmation gate".into());
-            }
-            (s, false) => e.0.detail = Some(format!("{}; visual tier {}", e.0.detail.clone().unwrap_or_default(), s.as_str())),
-        }
-        Err(e)
-    }
-
     pub fn resolve_only(&mut self, step: &Step) -> ResolveReport {
         self.refresh_url();
         let mut ctx = StepCtx::default();
         let outcome = resolve::pre_snapshot_confirm(step).map(Err).unwrap_or_else(|| {
             let snap = self.snapshot()?;
-            let snap = self.scoped(step, &snap).unwrap_or(snap);
+            let snap = self.scoped(step, &snap).map_or(snap, |s| s.1);
             resolve::resolve(self.driver, &self.tab, &snap, step, self.picker, Mode::AutoAccept, &self.policy)
         });
         let mut rep = ResolveReport { run_id: self.run_id.clone(), tab: self.tab.clone(), shadow: self.mode() == Mode::Shadow, accepted_ref: None, verdict: None, pick_timing: None, escalation: None };
@@ -385,5 +395,10 @@ impl<'a> Engine<'a> {
     }
 }
 
+mod visual_step;
+
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod tests_visual;

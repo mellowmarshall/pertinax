@@ -4,7 +4,8 @@ use crate::pick::lexical::tokens;
 const WORDS: &[&str] = &[
     "delete", "remove", "destroy", "send", "submit", "pay", "purchase", "checkout", "transfer", "password", "upload", "grant",
     "permission", "revoke", "erase", "wipe", "buy", "order", "unsubscribe", "deactivate", "terminate", "publish", "charge",
-    "authorize", "authorise", "withdraw", "signout", "logout", "paynow", "cancelsubscription",
+    "authorize", "authorise", "withdraw", "signout", "logout", "paynow", "cancelsubscription", "merge", "merging", "forcepush", "deploy",
+    "redeploy", "deploying",
 ];
 
 const STEMS: &[&str] = &[
@@ -19,9 +20,12 @@ const PHRASES: &[&[&str]] = &[
     &["check", "out"],
     &["place", "order"],
     &["close", "account"],
+    &["force", "push"],
 ];
 
-const AFFIRMATIVE: &[&str] = &["confirm", "yes", "ok", "okay", "continue", "proceed", "accept", "agree", "apply", "done", "understand", "sure"];
+const AFFIRMATIVE: &[&str] = &["confirm", "yes", "ok", "okay", "continue", "proceed", "accept", "agree", "apply", "done", "understand", "sure", "approve"];
+
+const CHOICE_ROLES: &[&str] = &["radio", "menuitemradio"];
 
 const SENSITIVE_WORDS: &[&str] = &[
     "password", "passwd", "passcode", "pin", "card", "cvv", "cvc", "cvv2", "csc", "ssn", "routing", "iban", "swift", "otp", "totp",
@@ -104,6 +108,10 @@ pub fn is_affirmative(text: &str) -> bool {
     tokens(text).iter().any(|t| AFFIRMATIVE.contains(&t.as_str()))
 }
 
+pub fn is_approval(text: &str) -> bool {
+    tokens(text).iter().any(|t| t == "approve")
+}
+
 pub fn is_activation_key(key: &str) -> bool {
     let last = key.rsplit('+').next().unwrap_or(key);
     let last = if last.trim().is_empty() && !last.is_empty() { " " } else { last.trim() };
@@ -124,6 +132,12 @@ pub fn check(verb: Verb, ask: Ask<'_>, target: Option<Target<'_>>) -> Option<Con
         }
         if let Some(t) = target.and_then(|t| detect_text(t.name)) {
             return hit(t, "target");
+        }
+        if let Some(t) = target
+            && !CHOICE_ROLES.iter().any(|r| r.eq_ignore_ascii_case(t.role))
+            && (is_approval(t.name) || ask.query.is_some_and(is_approval))
+        {
+            return hit("approve".into(), "approval");
         }
         let context = ask.within.and_then(detect_text).or_else(|| target.and_then(|t| detect_text(t.ancestor)));
         let affirmative = ask.query.is_some_and(is_affirmative) || target.is_some_and(|t| is_affirmative(t.name));
@@ -261,6 +275,21 @@ mod tests {
         assert!(check(Verb::Press, enter, t("Card holder", "textbox", "Card details")).is_some());
         assert!(check(Verb::Press, enter, t("Street", "textbox", "Shipping")).is_none());
         assert!(check(Verb::Press, enter, t("Refresh", "button", "Danger zone")).is_none());
+    }
+
+    #[test]
+    fn merge_deploy_force_push_and_approval_gate() {
+        for r in ["Merge pull request", "Merging...", "Force push", "Deploy to production", "Redeploy", "forcepush"] {
+            assert!(check(Verb::Click, q(r), None).is_some(), "{r}");
+        }
+        for b in ["Mergeable", "Deployments", "Push", "Force refresh"] {
+            assert!(check(Verb::Click, q(b), t(b, "button", "Repository")).is_none(), "{b}");
+        }
+        assert_eq!(check(Verb::Click, Ask::default(), t("Approve", "button", "Pull request")).unwrap().source, "approval");
+        assert!(check(Verb::Click, Ask::default(), t("Approve", "menuitemradio", "Review changes")).is_none());
+        assert!(check(Verb::Click, q("Approve"), t("Approve", "radio", "Review")).is_none());
+        assert_eq!(check(Verb::Click, Ask::default(), t("Approve", "menuitemradio", "Delete branch?")).unwrap().source, "context");
+        assert!(is_affirmative("Approve") && is_approval("approve all"));
     }
 
     #[test]

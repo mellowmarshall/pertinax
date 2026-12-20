@@ -181,9 +181,11 @@ pub fn resolve(d: &mut dyn Driver, tab: &str, snap: &Snapshot, step: &Step, pick
 fn opaque_or_none(d: &mut dyn Driver, tab: &str, snap: &Snapshot, step: &Step, query: &str) -> Box<Halt> {
     let opaque = act::opaque_surfaces(d, tab);
     let matching: Vec<&OpaqueSurface> = opaque.iter().filter(|o| lexical::similarity(query, &o.label) >= 0.5).collect();
-    let risky = matching
+    let scan: Vec<&OpaqueSurface> = if matching.is_empty() && snap.interactive_count() == 0 { opaque.iter().collect() } else { matching.clone() };
+    let risky = scan
         .iter()
-        .find_map(|o| confirm::detect_text(&o.label).or_else(|| confirm::detect_sensitive(&o.label)).map(|t| (o.tag.clone(), t)));
+        .find_map(|o| confirm::detect_text(&o.label).or_else(|| confirm::detect_sensitive(&o.label)).map(|t| (o.tag.clone(), t)))
+        .or_else(|| (!opaque.is_empty() && confirm::is_approval(query)).then(|| ("surface".to_string(), "approve".to_string())));
     if let Some((tag, term)) = risky {
         return Box::new(Halt { opaque, ..Halt::new(Reason::ConfirmRequired, format!("opaque {tag} label matched `{term}`")) });
     }

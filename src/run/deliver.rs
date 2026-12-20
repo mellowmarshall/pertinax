@@ -32,8 +32,12 @@ pub fn send(d: &mut dyn Driver, tab: &str, job: &Delivery<'_>, before_url: Optio
         let mut rb = match activate::dom_activate(d, tab, r) {
             Activation::Done => Readback { ok: true, ..Readback::default() },
             Activation::Dialog(t) => Readback { ok: true, dialog: Some(t), ..Readback::default() },
-            Activation::Failed => return trusted(d, tab, job, before_url),
+            Activation::NotActionable => return Readback { error: Some("target not actionable at activation".into()), ..Readback::default() },
+            Activation::Error(e) => Readback { error: Some(e), activation: Some("dom_direct"), ..Readback::default() },
         };
+        if !rb.ok {
+            return rb;
+        }
         rb.activation = Some("dom_direct");
         if rb.dialog.is_none() {
             rb.url = act::current_url(d, tab);
@@ -59,10 +63,10 @@ pub fn check_fill(d: &mut dyn Driver, tab: &str, job: &Delivery<'_>, rb: &mut Re
     }
 }
 
-pub fn redeliver(d: &mut dyn Driver, tab: &str, job: &Delivery<'_>, rb: &Readback) -> Activation {
-    let Some(r) = job.click_ref() else { return Activation::Failed };
-    if rb.activation.is_some() || !activate::may_fallback(job.role, job.probe.as_ref()) || activate::delivered(d, tab) != Some(false) {
-        return Activation::Failed;
+pub fn redeliver(d: &mut dyn Driver, tab: &str, job: &Delivery<'_>, rb: &Readback) -> Option<Activation> {
+    let r = job.click_ref()?;
+    if rb.activation.is_some() || !activate::may_fallback(job.role, job.probe.as_ref()) || activate::delivered(d, tab, r) != Some(false) {
+        return None;
     }
-    activate::dom_activate(d, tab, r)
+    Some(activate::dom_activate(d, tab, r))
 }

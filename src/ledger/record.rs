@@ -58,6 +58,8 @@ pub struct FeedbackRecord {
     pub correct_ref: Option<String>,
 }
 
+const ANCESTOR_MAX: usize = 200;
+
 pub fn now_ms() -> u128 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -68,7 +70,7 @@ pub fn now_ms() -> u128 {
 pub fn candidate_log(cands: &[Candidate], top_p: Option<f64>, text_allowed: bool) -> CandidateLog {
     let lines: Vec<String> = cands
         .iter()
-        .map(|c| format!("{} {} | {} | {} | {}", sanitize(&c.id).replace(' ', ""), sanitize(&c.role), sanitize(&c.name), sanitize(&c.ancestor), sanitize(&c.state)))
+        .map(|c| format!("{} {} | {} | {} | {}", sanitize(&c.id).replace(' ', ""), sanitize(&c.role), sanitize(&c.name), sanitize(&c.ancestor).chars().take(ANCESTOR_MAX).collect::<String>(), sanitize(&c.state)))
         .collect();
     if text_allowed && !lines.iter().any(|l| looks_secret(l)) {
         CandidateLog::Text(lines)
@@ -92,6 +94,13 @@ mod tests {
         assert!(shown.contains("Save") && !shown.contains("\"v\"") && !shown.contains("| v"));
         let hidden = serde_json::to_string(&candidate_log(&[c], Some(0.9), false)).unwrap();
         assert_eq!(hidden, r#"{"count":1,"top_p":0.9}"#);
+    }
+
+    #[test]
+    fn long_ancestor_is_capped_on_char_boundary() {
+        let c = Candidate { id: "e1".into(), role: "button".into(), name: "Edit".into(), ancestor: "é".repeat(500), state: String::new(), value: None, lexical: 1.0, order: 0 };
+        let CandidateLog::Text(lines) = candidate_log(&[c], None, true) else { panic!() };
+        assert_eq!(lines[0].matches('é').count(), ANCESTOR_MAX);
     }
 
     #[test]

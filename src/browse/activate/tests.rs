@@ -1,0 +1,87 @@
+use super::*;
+use crate::browse::client::{ClientError, ToolOutput};
+
+struct Fake {
+    replies: Vec<Value>,
+    calls: Vec<Value>,
+}
+
+impl Driver for Fake {
+    fn call(&mut self, _tool: &str, args: Value, _t: u64) -> Result<ToolOutput, ClientError> {
+        self.calls.push(args);
+        let v = self.replies.remove(0);
+        if let Some(t) = v.get("err").and_then(Value::as_str) {
+            return Ok(ToolOutput { text: t.to_string(), structured: None, is_error: true });
+        }
+        Ok(ToolOutput { text: String::new(), structured: Some(json!({"value": v})), is_error: false })
+    }
+}
+
+fn fake(replies: Vec<Value>) -> Fake {
+    Fake { replies, calls: Vec::new() }
+}
+
+#[test]
+fn forced_trusted_click_only_when_actionable() {
+    let mut d = fake(vec![json!({"connected": true, "visible": true, "enabled": true, "uncovered": true, "stable": true, "frames": false})]);
+    let p = probe(&mut d, "1", "e7").unwrap();
+    assert!(p.actionable() && may_fallback("button", Some(&p)));
+    for bad in [ClickProbe { uncovered: false, ..p }, ClickProbe { enabled: false, ..p }, ClickProbe { stable: false, ..p }, ClickProbe { visible: false, ..p }] {
+        assert!(!bad.actionable() && !may_fallback("button", Some(&bad)));
+    }
+    assert!(!may_fallback("textbox", Some(&p)) && !may_fallback("button", None));
+}
+
+#[test]
+fn actionability_js_covers_inert_disabled_opacity_collapse_and_frame_realm() {
+    for js in [PROBE, ACTIVATE] {
+        for needle in [":disabled", "[inert]", "aria-disabled=\"true\"", "'collapse'", "parseFloat(cs.opacity)>0", "D.elementFromPoint", "e.ownerDocument", "D.defaultView"] {
+            assert!(js.contains(needle), "{needle} missing");
+        }
+    }
+    assert!(ACTIVATE.find("not_actionable';e.click()").is_some(), "re-check precedes click");
+}
+
+#[test]
+fn hit_counter_reads_the_element_realm() {
+    let mut d = fake(vec![json!(0), json!(2)]);
+    assert_eq!(delivered(&mut d, "1", "f1e3"), Some(false));
+    assert_eq!(delivered(&mut d, "1", "f1e3"), Some(true));
+    assert_eq!(d.calls[0]["ref"], "f1e3");
+    assert!(d.calls[0]["expression"].as_str().unwrap().contains("ownerDocument.defaultView"));
+}
+
+#[test]
+fn activation_outcomes_are_distinct_and_dialog_text_is_scrubbed() {
+    let mut d = fake(vec![
+        json!("done"),
+        json!("not_actionable"),
+        json!({"err": "A confirm dialog is open: \"Leave https://h/p?sid=9 now?\"."}),
+        json!({"err": "No element"}),
+        json!(true),
+    ]);
+    assert_eq!(dom_activate(&mut d, "1", "e7"), Activation::Done);
+    assert_eq!(dom_activate(&mut d, "1", "e7"), Activation::NotActionable);
+    match dom_activate(&mut d, "1", "e7") {
+        Activation::Dialog(t) => assert!(t.contains("confirm dialog") && !t.contains("sid=9"), "{t}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(matches!(dom_activate(&mut d, "1", "e7"), Activation::Error(_)));
+    assert!(matches!(dom_activate(&mut d, "1", "e7"), Activation::Error(_)));
+}
+
+#[test]
+fn fill_value_travels_as_arg_never_in_source() {
+    let mut d = fake(vec![json!("ok"), json!("set"), json!("fail"), json!("ok")]);
+    assert_eq!(verify_fill(&mut d, "1", "e5", "textbox", "s3cr3t\"x"), FillCheck::Held);
+    assert_eq!(verify_fill(&mut d, "1", "e5", "textbox", "x"), FillCheck::Set);
+    assert_eq!(verify_fill(&mut d, "1", "e5", "searchbox", "x"), FillCheck::Failed);
+    assert_eq!(verify_fill(&mut d, "1", "e5", "textbox", "4111111111111111"), FillCheck::Held);
+    assert_eq!(verify_fill(&mut d, "1", "e5", "combobox", "x"), FillCheck::Held);
+    assert_eq!(d.calls[0]["arg"], "s3cr3t\"x");
+    assert!(d.calls.iter().all(|c| !c["expression"].as_str().unwrap().contains("s3cr3t")));
+    for needle in ["HTMLInputElement.prototype", "HTMLTextAreaElement.prototype", "return 'ok'"] {
+        assert!(FILL_CHECK.contains(needle), "{needle}");
+    }
+    assert!(!FILL_CHECK.contains("getPrototypeOf") && !FILL_CHECK.contains("differs"), "stale values are repaired, not trusted");
+}
