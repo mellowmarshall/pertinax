@@ -5,3 +5,7 @@
 /scratch
 .env
 *.sock
+__pycache__/
+*.pyc
+*.safetensors
+/models
