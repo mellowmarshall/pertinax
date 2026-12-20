@@ -158,6 +158,21 @@ def test_runtime_bundle_merge_and_laya(bundle_dir: Path) -> None:
         k2_bill = eng.pick(PickRequest(query="click Save within Billing", candidates=cands, mode="laya"))
         k2_ship = eng.pick(PickRequest(query="click Save within Shipping", candidates=cands, mode="laya"))
         assert k2_bill["abstention"] < 0.05 and auroc >= 0.87
+        auto_bill = eng.pick(PickRequest(query="Save | Billing", candidates=cands, mode="auto"))
+        assert auto_bill["model"] == "laya-browser", f"expected laya-browser cascade, got {auto_bill}"
+        assert cands[max(range(len(auto_bill["scores"])), key=lambda i: auto_bill["scores"][i])].id == "e5"
+        assert auto_bill["abstention"] < 0.05, auto_bill
+        auto_abs = eng.pick(
+            PickRequest(
+                query="Nonexistent flux capacitor",
+                candidates=[
+                    Candidate(id="e1", text="button | Save profile |  |  | "),
+                    Candidate(id="e2", text="checkbox | Email alerts |  |  | "),
+                ],
+                mode="auto",
+            )
+        )
+        assert auto_abs["model"] == "gte-reranker-modernbert-base" or (1.0 - auto_abs["abstention"] < 0.80), auto_abs
         print(
             json.dumps(
                 {
@@ -168,6 +183,8 @@ def test_runtime_bundle_merge_and_laya(bundle_dir: Path) -> None:
                     "runtime_bundle_id": eng.bundle_id,
                     "runtime_merge_max_abs_diff": max_diff,
                     "bad_sha256_rejected": True,
+                    "auto_cascade_billing": {"model": auto_bill["model"], "abstention": round(auto_bill["abstention"], 4)},
+                    "auto_absent_fast_path": {"model": auto_abs["model"], "abstention": round(auto_abs["abstention"], 4)},
                     "laya_top1": f"{hits}/21 ({hits/21:.1%})",
                     "laya_absent_auroc": round(auroc, 4),
                     "laya_present_conf_mean": round(statistics.mean(pres), 4),

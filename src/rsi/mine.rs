@@ -231,13 +231,14 @@ fn label_step(m: &mut Mined, idx: &Confirmations<'_>, s: &LedgerStep, fb: Option
         m.report.labels.skipped_no_candidates += 1;
         return;
     }
+    let train_query = crate::dom::candidates::picker_query(&query, s.within.as_deref());
     if let Some(f) = overriding {
         let correct = f.correct_ref.as_deref().unwrap_or_default();
         if !idx.verifies(s, correct) {
             m.report.labels.unverified_overrides += 1;
             return;
         }
-        if m.emit(Example { query: &query, cands: &cands, pos: correct, hard: s.picked() }, s.origin(), "brain_override", s.bundle_id.clone()) {
+        if m.emit(Example { query: &train_query, cands: &cands, pos: correct, hard: s.picked() }, s.origin(), "brain_override", s.bundle_id.clone()) {
             m.replay(s, &query, &cands, Some(correct), false);
         }
     } else if confirmed {
@@ -246,7 +247,7 @@ fn label_step(m: &mut Mined, idx: &Confirmations<'_>, s: &LedgerStep, fb: Option
             return;
         }
         let pos = s.accepted_ref.as_deref().unwrap_or_default();
-        if m.emit(Example { query: &query, cands: &cands, pos, hard: None }, s.origin(), "confirmed", s.bundle_id.clone()) {
+        if m.emit(Example { query: &train_query, cands: &cands, pos, hard: None }, s.origin(), "confirmed", s.bundle_id.clone()) {
             m.replay(s, &query, &cands, Some(pos), false);
         }
     } else if !cands.iter().any(|c| looks_secret(&serialized(c))) {

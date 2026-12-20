@@ -246,3 +246,24 @@ fn confirm_targets_never_dispatch_or_redeliver() {
         assert!(tab.forced.is_empty() && tab.activations == 0);
     }
 }
+
+#[test]
+fn resolve_passes_within_to_picker_query() {
+    struct CapturingPicker(Option<String>);
+    impl Picker for CapturingPicker {
+        fn pick(&mut self, query: &str, cands: &[Candidate]) -> Result<PickResponse, String> {
+            self.0 = Some(query.to_string());
+            let logits = cands.iter().map(|c| if c.ancestor.contains("Billing") { 3.0 } else { -3.0 }).collect();
+            Ok(PickResponse { scores: Vec::new(), logits, abstention: None, model: "gte-reranker-modernbert-base".into(), latency_ms: Some(1.0) })
+        }
+        fn name(&self) -> String { "socket:capture".into() }
+    }
+    let mut tab = BackgroundTab::default();
+    let mut picker = CapturingPicker(None);
+    let plan: Plan = serde_json::from_value(json!({
+        "tab": "1", "auto_accept": true, "allow_origins": [URL],
+        "steps": [{"verb": "click", "target": {"text": "Save", "within": "Billing"}}]
+    })).unwrap();
+    let _ = Engine::new(&mut tab, &mut picker, &NoHint, None, Policy::builtin()).run(&plan);
+    assert_eq!(picker.0.as_deref(), Some("Save | Billing"));
+}
