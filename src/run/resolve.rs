@@ -130,7 +130,8 @@ pub fn resolve(d: &mut dyn Driver, tab: &str, snap: &Snapshot, step: &Step, pick
         return Err(opaque_or_none(d, tab, snap, step, query));
     }
     let t0 = Instant::now();
-    let picked = picker.pick(query, &cands);
+    let pick_query = candidates::picker_query(query, target.within());
+    let picked = picker.pick(&pick_query, &cands);
     let wall_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let (resp, picker_name) = match picked {
         Ok(r) => (r, picker.name()),

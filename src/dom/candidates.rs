@@ -23,6 +23,15 @@ pub fn sanitize(s: &str) -> String {
     s.replace(['|', '\r', '\n', '\t'], " ")
 }
 
+pub fn picker_query(query: &str, within: Option<&str>) -> String {
+    let q = sanitize(query);
+    let q = q.trim();
+    match within.map(sanitize).as_deref().map(str::trim).filter(|w| !w.is_empty()) {
+        Some(w) => format!("{q} | {w}"),
+        None => q.to_string(),
+    }
+}
+
 impl Candidate {
     fn from_element(e: &Element, lexical: f64) -> Candidate {
         Candidate {
@@ -154,5 +163,13 @@ mod tests {
         let real = prune(&snap, Verb::Select, &q("Country", None));
         assert_eq!(real[0].serialized(), "combobox | Country | Billing | 2 options | Mexico");
         assert!(prune(&snap, Verb::Click, &q("e", None)).len() <= TOP_K);
+    }
+
+    #[test]
+    fn picker_query_includes_sanitized_within() {
+        assert_eq!(picker_query("Save", None), "Save");
+        assert_eq!(picker_query("Save", Some("Billing")), "Save | Billing");
+        assert_eq!(picker_query("Save", Some("  ")), "Save");
+        assert_eq!(picker_query("Save|x", Some("Billing\nRow")), "Save x | Billing Row");
     }
 }

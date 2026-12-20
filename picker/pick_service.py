@@ -21,6 +21,9 @@ from rocm_guard import patch_modernbert_triton, preserve_rope_fp32
 
 GTE_BATCH_SIZE = 64
 LOCK_TIMEOUT_S = 0.5
+_AUTO_GTE_PRESENCE_FLOOR = 0.80
+_AUTO_GTE_CLEAR_MARGIN = 0.35
+_AUTO_LAYA_MAX_CANDS = 16
 
 _LAYA_NEXT_ACTION = (
     "Advance the user's entire goal from the CURRENT page using one operation. "
@@ -311,13 +314,29 @@ class PickerEngine:
             abstention = float(max(1.0 - max_p, ent / math.log(k)))
         return [float(x) for x in probs.tolist()], [float(x) for x in logits.tolist()], abstention
 
+    def _pick_auto(self, query: str, candidates: list[Candidate]) -> tuple[str, list[float], list[float], float]:
+        gte_scores, gte_logits, gte_abst = self._score_gte(query, candidates)
+        gte_sorted = sorted(gte_scores, reverse=True)
+        gte_max = gte_sorted[0]
+        gte_margin = gte_max - (gte_sorted[1] if len(gte_sorted) > 1 else 0.0)
+        if (
+            self.laya_model is None
+            or len(candidates) < 2
+            or len(candidates) > _AUTO_LAYA_MAX_CANDS
+            or gte_max < _AUTO_GTE_PRESENCE_FLOOR
+            or gte_margin >= _AUTO_GTE_CLEAR_MARGIN
+        ):
+            return self.gte_name, gte_scores, gte_logits, gte_abst
+        laya_scores, laya_logits, _ = self._score_laya(query, candidates)
+        abstention = float(max(1.0 - max(laya_scores), 1.0 - gte_max))
+        return self.laya_name, laya_scores, laya_logits, abstention
+
     def pick(self, req: PickRequest) -> dict:
         t0 = time.perf_counter()
-        mode = self.default_mode if req.mode == "auto" else req.mode
-        if mode == "laya" and self.laya_model is None:
+        if req.mode == "laya" and self.laya_model is None:
             self.last_error = "laya_not_loaded"
             raise PickerUnavailableError("laya-browser model is not loaded")
-        model_name = self.gte_name if mode == "gte" else self.laya_name
+        model_name = self.laya_name if req.mode == "laya" else self.gte_name
         if not req.candidates:
             return {
                 "scores": [],
@@ -327,10 +346,12 @@ class PickerEngine:
                 "latency_ms": 0.0,
             }
         try:
-            if mode == "gte":
+            if req.mode == "gte":
                 scores, logits, abstention = self._score_gte(req.query, req.candidates)
-            else:
+            elif req.mode == "laya":
                 scores, logits, abstention = self._score_laya(req.query, req.candidates)
+            else:
+                model_name, scores, logits, abstention = self._pick_auto(req.query, req.candidates)
         except (PickerBusyError, PickerUnavailableError):
             raise
         except RuntimeError as exc:

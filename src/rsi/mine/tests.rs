@@ -177,3 +177,18 @@ fn confirm_cases_keep_empty_candidates_key_and_field_context() {
     let s = crate::rsi::eval::evaluate(&m.replay, &crate::pick::policy::Policy::builtin(), None);
     assert_eq!((s.confirm_cases, s.confirm_misses), (3, 0), "{s:?}");
 }
+
+#[test]
+fn mined_train_row_combines_query_and_within_while_replay_keeps_raw_query() {
+    let l = log(&[step(
+        1,
+        "within",
+        json!({"outcome": "confirmed", "accepted_ref": "e5", "auto_accepted": true, "query": "Save", "within": "Billing"}),
+    )]);
+    let m = mine(&l, &[]);
+    assert_eq!(m.rows.len(), 1);
+    assert_eq!(m.rows[0].query, "Save | Billing");
+    assert_eq!(m.replay.len(), 1);
+    assert_eq!(m.replay[0].query, "Save");
+    assert_eq!(m.replay[0].within.as_deref(), Some("Billing"));
+}
