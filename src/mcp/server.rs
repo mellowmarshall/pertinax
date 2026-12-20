@@ -10,6 +10,8 @@ use crate::ledger::writer::Ledger;
 use crate::pick::policy::Policy;
 use crate::pick::wire::connect_picker;
 use crate::run::engine::Engine;
+use crate::visual::VisualTier;
+use crate::visual::deskdive::DeskDiveVisual;
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 
@@ -21,6 +23,7 @@ pub struct Server {
     ledger: Ledger,
     browse: Option<BrowseClient>,
     policy: Option<Vec<String>>,
+    visual: Option<DeskDiveVisual>,
 }
 
 pub fn policy_from_env() -> Option<Vec<String>> {
@@ -42,7 +45,7 @@ fn error(id: Value, code: i64, message: &str) -> Value {
 
 impl Server {
     pub fn new(ledger: Ledger, policy: Option<Vec<String>>) -> Server {
-        Server { ledger, browse: None, policy }
+        Server { ledger, browse: None, policy, visual: crate::visual::tier_from_env() }
     }
 
     pub fn serve(&mut self, mut input: impl BufRead, mut output: impl Write) -> std::io::Result<()> {
@@ -130,7 +133,9 @@ impl Server {
         let policy = Policy::active();
         let mut picker = connect_picker(&policy.picker_mode);
         let client = self.browse.as_mut().ok_or("browse unavailable")?;
-        let report = Engine::new(client, picker.as_mut(), &NoHint, Some(&mut self.ledger), policy).run(&plan);
+        let mut engine = Engine::new(client, picker.as_mut(), &NoHint, Some(&mut self.ledger), policy);
+        engine.visual = self.visual.as_mut().map(|v| v as &mut dyn VisualTier);
+        let report = engine.run(&plan);
         if close && plan.tab.is_none() && let Some(t) = &report.tab {
             act::close_tab(client, t);
         }

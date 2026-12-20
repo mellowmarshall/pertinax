@@ -34,6 +34,8 @@ pub struct Readback {
     #[serde(skip_serializing_if = "Option::is_none", serialize_with = "untrusted_opt")]
     pub error: Option<String>,
     pub timed_out: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub activation: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -77,6 +79,24 @@ pub fn snapshot(d: &mut dyn Driver, tab: &str) -> Result<(Snapshot, String), Str
     Ok((Snapshot::parse(&out.text), out.text))
 }
 
+pub fn scoped_snapshot(d: &mut dyn Driver, tab: &str, scope: &Scope<'_>) -> Option<Snapshot> {
+    let args = match scope {
+        Scope::Ref(r) => json!({"tab": tab, "within": r, "maxItems": 200}),
+        Scope::Find(t) => json!({"tab": tab, "within": "body", "find": t, "context": 4, "maxItems": 200}),
+    };
+    let out = d.call("snapshot", args, 10_000).ok()?;
+    (!out.is_error).then(|| Snapshot::parse(&out.text))
+}
+
+pub enum Scope<'a> {
+    Ref(&'a str),
+    Find(&'a str),
+}
+
+pub fn truncated(raw: &str) -> bool {
+    raw.lines().any(|l| l.trim_start().starts_with("- ... truncated after"))
+}
+
 pub fn current_url(d: &mut dyn Driver, tab: &str) -> Option<String> {
     let out = d.call("eval", json!({"tab": tab, "expression": "location.href"}), 5_000).ok()?;
     out.structured?.get("value")?.as_str().map(String::from)
@@ -114,13 +134,27 @@ pub fn wait_for(d: &mut dyn Driver, tab: &str, text: Option<&str>, url: Option<&
     readback(d.call("wait_for", args, timeout_ms), None)
 }
 
-pub fn dispatch(d: &mut dyn Driver, tab: &str, verb: Verb, ref_id: Option<&str>, value: Option<&str>, timeout_ms: u64, before_url: Option<&str>) -> Readback {
+pub struct Act<'a> {
+    pub verb: Verb,
+    pub ref_id: Option<&'a str>,
+    pub value: Option<&'a str>,
+    pub timeout_ms: u64,
+    pub force: bool,
+}
+
+pub fn dispatch(d: &mut dyn Driver, tab: &str, a: Act<'_>, before_url: Option<&str>) -> Readback {
+    let Act { verb, ref_id, value, timeout_ms, force } = a;
     let mut args = json!({"tab": tab, "timeout": timeout_ms});
     if let Some(r) = ref_id {
         args["ref"] = json!(r);
     }
     let tool = match verb {
-        Verb::Click => "click",
+        Verb::Click => {
+            if force {
+                args["force"] = json!(true);
+            }
+            "click"
+        }
         Verb::Fill => {
             args["value"] = json!(value.unwrap_or_default());
             "fill"
@@ -184,6 +218,7 @@ pub fn readback(res: Result<ToolOutput, ClientError>, before_url: Option<&str>) 
             .unwrap_or_default(),
         error: None,
         timed_out: false,
+        activation: None,
     }
 }
 
