@@ -393,7 +393,7 @@ def write_immutable_bundle(
         else:
             full_state = {k: v.detach().cpu().contiguous() for k, v in model.state_dict().items()}
             w_path = weights_dir / "model.safetensors"
-            st.save_file(full_state, str(w_path))
+            st.save_file(full_state, str(w_path), metadata={"mode": "full", "base_model": base_dir.name})
             os.chmod(w_path, 0o600)
             for fname in ("config.json", "tokenizer.json", "tokenizer_config.json", "special_tokens_map.json"):
                 src = base_dir / fname

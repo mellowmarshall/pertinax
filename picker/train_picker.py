@@ -31,6 +31,7 @@ import torch.nn.functional as F
 from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
 from candidate_norm import default_model_dir, default_train_dir
+from bundle_full import verify_full_reload_parity
 from lora_bundle import (
     attach_lora,
     forward_logits,
@@ -39,6 +40,7 @@ from lora_bundle import (
     write_immutable_bundle,
 )
 from rocm_guard import enforce_kfd_safety, patch_modernbert_triton, preserve_rope_fp32
+from train_optim import build_optimizer_and_scheduler
 
 
 def load_jsonl(path: Path) -> list[dict[str, Any]]:
@@ -256,7 +258,9 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--max-negs", type=int, default=7)
     p.add_argument("--max-length", type=int, default=256)
     p.add_argument("--lr", type=float, default=None)
-    p.add_argument("--weight-decay", type=float, default=0.01)
+    p.add_argument("--llrd", type=float, default=None)
+    p.add_argument("--warmup-ratio", type=float, default=None)
+    p.add_argument("--weight-decay", type=float, default=None)
     p.add_argument("--temperature", type=float, default=1.0)
     p.add_argument("--bce-weight", type=float, default=0.5)
     p.add_argument("--max-samples", type=int, default=0)
@@ -273,7 +277,6 @@ def main() -> None:
     args = parse_args()
     if args.cpu_smoke:
         args.device = "cpu"
-        args.mode = "lora"
         args.max_samples = args.max_samples or 16
         args.max_val_samples = args.max_val_samples or 8
         args.batch_size = min(args.batch_size, 4)
@@ -281,11 +284,17 @@ def main() -> None:
         args.max_length = min(args.max_length, 96)
         args.epochs = max(args.epochs, 3)
         if args.lr is None:
-            args.lr = 1e-3
+            args.lr = 2e-5 if args.mode == "full" else 1e-3
         args.verify_reload = True
         args.overwrite = True
     elif args.lr is None:
         args.lr = 2e-5 if args.mode == "full" else 2e-4
+    if args.llrd is None:
+        args.llrd = 0.90 if args.mode == "full" else 1.0
+    if args.warmup_ratio is None:
+        args.warmup_ratio = 0.10 if args.mode == "full" else 0.05
+    if args.weight_decay is None:
+        args.weight_decay = 0.02 if args.mode == "full" else 0.01
 
     dev_str = "cpu" if args.device == "cpu" else ("cuda" if (args.device == "cuda" or torch.cuda.is_available()) else "cpu")
     enforce_kfd_safety(dev_str, args.force_gpu)
@@ -316,19 +325,12 @@ def main() -> None:
     if use_cuda:
         patch_modernbert_triton(model.model)
 
-    trainable = [p for p in model.parameters() if p.requires_grad]
-    opt = torch.optim.AdamW(trainable, lr=args.lr, weight_decay=args.weight_decay, fused=use_cuda)
     steps_per_epoch = math.ceil(len(records) / max(1, args.batch_size))
     total_steps = max(1, steps_per_epoch * args.epochs)
-    warmup_steps = max(1, int(total_steps * 0.05)) if total_steps >= 20 else 0
-
-    def _lr_lambda(step: int) -> float:
-        if warmup_steps > 0 and step < warmup_steps:
-            return float(step + 1) / float(warmup_steps)
-        prog = float(step - warmup_steps) / float(max(1, total_steps - warmup_steps))
-        return 0.1 + 0.9 * 0.5 * (1.0 + math.cos(math.pi * min(1.0, prog)))
-
-    sched = torch.optim.lr_scheduler.LambdaLR(opt, _lr_lambda)
+    half_epoch_step = max(1, steps_per_epoch // 2) if steps_per_epoch >= 4 else 0
+    opt, sched, trainable = build_optimizer_and_scheduler(
+        model, args.mode, args.lr, args.weight_decay, args.llrd, args.warmup_ratio, total_steps, use_cuda
+    )
     scaler = torch.amp.GradScaler("cuda", init_scale=4096.0) if use_cuda else None
     amp_ctx = (lambda: torch.amp.autocast("cuda", dtype=torch.float16)) if use_cuda else contextlib.nullcontext
 
@@ -340,15 +342,33 @@ def main() -> None:
     probe_enc: dict[str, torch.Tensor] | None = None
     total_tokens = 0
     overflows = 0
-    best_score: tuple[float, float] = (-1.0, -1.0)
+    best_score: tuple[float, float] = (-1.0, -1e9)
     best_state: dict[str, torch.Tensor] | None = None
+    best_step = 0
+
+    def _run_val_check(label: str, ep_loss_avg: float) -> None:
+        nonlocal best_score, best_state, best_step
+        ep_val = evaluate_val(
+            model, val_rows, tokenizer, device, use_cuda, args.batch_size, args.max_length, args.max_negs, args.temperature, args.bce_weight, args.seed + 7
+        )
+        info = {"eval_at": label, "step": len(loss_history), "train_loss": round(ep_loss_avg, 6), "overflows": overflows, **ep_val}
+        epoch_metrics.append(info)
+        print(f"[val] {json.dumps(info)}", flush=True)
+        if ep_val:
+            score = (ep_val["val_top1"], -ep_val["val_loss"])
+            if score > best_score:
+                best_score = score
+                best_step = len(loss_history)
+                best_state = {n: p.detach().cpu().clone() for n, p in model.named_parameters() if p.requires_grad}
 
     for epoch in range(args.epochs):
         model.train()
         epoch_rows = list(records)
         rng.shuffle(epoch_rows)
         ep_losses: list[float] = []
+        ep_step = 0
         for start in range(0, len(epoch_rows), args.batch_size):
+            ep_step += 1
             batch = epoch_rows[start : start + args.batch_size]
             enc, g_sizes = _collate_batch(batch, tokenizer, args.max_length, args.max_negs, rng)
             if probe_enc is None:
@@ -393,22 +413,10 @@ def main() -> None:
                     f"scale={scale_s:.0f} overflows={overflows} peak_vram_mb={vram:.0f}",
                     flush=True,
                 )
-        ep_val = evaluate_val(
-            model, val_rows, tokenizer, device, use_cuda, args.batch_size, args.max_length, args.max_negs, args.temperature, args.bce_weight, args.seed + 7
-        )
-        ep_info = {
-            "epoch": epoch + 1,
-            "train_loss": round(sum(ep_losses) / max(1, len(ep_losses)), 6),
-            "overflows": overflows,
-            **ep_val,
-        }
-        epoch_metrics.append(ep_info)
-        print(f"[epoch] {json.dumps(ep_info)}", flush=True)
-        if ep_val:
-            ep_score = (ep_val["val_top1"], ep_val["val_absent_auroc"])
-            if ep_score > best_score:
-                best_score = ep_score
-                best_state = {n: p.detach().cpu().clone() for n, p in model.named_parameters() if p.requires_grad}
+            if half_epoch_step and ep_step == half_epoch_step and val_rows:
+                _run_val_check(f"{epoch + 0.5:.1f}", sum(ep_losses) / max(1, len(ep_losses)))
+                model.train()
+        _run_val_check(f"{epoch + 1}.0", sum(ep_losses) / max(1, len(ep_losses)))
 
     if best_state is not None:
         params = dict(model.named_parameters())
@@ -428,7 +436,11 @@ def main() -> None:
         "data": data_counts,
         "epochs": args.epochs,
         "steps": len(loss_history),
+        "best_step": best_step,
         "lr": args.lr,
+        "llrd": args.llrd,
+        "weight_decay": args.weight_decay,
+        "warmup_ratio": args.warmup_ratio,
         "lora_r": args.lora_r,
         "lora_alpha": args.lora_alpha,
         "max_length": args.max_length,
@@ -447,13 +459,18 @@ def main() -> None:
     }
 
     def _verify_stage(stage_dir: Path, stage_metrics: dict[str, Any]) -> None:
-        if args.mode == "lora" and args.verify_reload and probe_enc is not None:
-            stage_metrics["reload_max_abs_diff"] = verify_lora_reload_parity(
-                model, args.base_model, stage_dir / "lora_adapter.safetensors", probe_enc, device, use_cuda, args.lora_r, args.lora_alpha
-            )
-            stage_metrics["merged_max_abs_diff"] = verify_merged_parity(
-                model, args.base_model, stage_dir, probe_enc, device, use_cuda
-            )
+        if args.verify_reload and probe_enc is not None:
+            if args.mode == "lora":
+                stage_metrics["reload_max_abs_diff"] = verify_lora_reload_parity(
+                    model, args.base_model, stage_dir / "lora_adapter.safetensors", probe_enc, device, use_cuda, args.lora_r, args.lora_alpha
+                )
+                stage_metrics["merged_max_abs_diff"] = verify_merged_parity(
+                    model, args.base_model, stage_dir, probe_enc, device, use_cuda
+                )
+            else:
+                stage_metrics["full_reload_max_abs_diff"] = verify_full_reload_parity(
+                    model, args.base_model, stage_dir, probe_enc, device, use_cuda
+                )
 
     bundle_dir = write_immutable_bundle(
         out_dir, args.mode, model, args.base_model, metrics, args.lora_r, args.lora_alpha, args.overwrite, stage_verify=_verify_stage

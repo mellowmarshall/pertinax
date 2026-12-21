@@ -16,7 +16,8 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from transformers import AutoModel, AutoModelForSequenceClassification, AutoTokenizer
 
-from lora_bundle import load_and_merge_lora_bundle, resolve_bundle_dir
+from bundle_full import load_bundle
+from lora_bundle import resolve_bundle_dir
 from rocm_guard import patch_modernbert_triton, preserve_rope_fp32
 
 GTE_BATCH_SIZE = 64
@@ -103,6 +104,7 @@ class PickerEngine:
         self.default_mode = "gte"
         self.last_error: str | None = None
         self.bundle_id: str | None = None
+        self.bundle_mode: str | None = None
 
         model_root = _default_model_dir()
         gte_path = gte_dir or Path(os.getenv("DOMSTEP_GTE_DIR") or (model_root / self.gte_name))
@@ -118,7 +120,7 @@ class PickerEngine:
                 str(gte_path), local_files_only=True
             ).float()
             if active_bundle is not None:
-                self.bundle_id = load_and_merge_lora_bundle(gte, active_bundle, self.gte_name)
+                self.bundle_id, self.bundle_mode = load_bundle(gte, active_bundle, self.gte_name)
         else:
             gte = AutoModelForSequenceClassification.from_pretrained(
                 str(gte_path), local_files_only=True, dtype=torch.float16
@@ -412,6 +414,7 @@ def create_picker_app(engine: PickerEngine) -> FastAPI:
             "model": engine.gte_name,
             "models": engine.loaded_models,
             "bundle_id": engine.bundle_id,
+            "bundle_mode": engine.bundle_mode,
             "dtype": "fp16" if engine.use_gpu else "fp32",
             "device": engine.device,
             "backend": "triton_flash_fused" if engine.use_gpu else "cpu_fp32",
