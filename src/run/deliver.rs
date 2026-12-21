@@ -68,25 +68,32 @@ pub fn send(d: &mut dyn Driver, tab: &str, job: &Delivery<'_>, before_url: Optio
     trusted(d, tab, job, before_url)
 }
 
-fn read_url(d: &mut dyn Driver, tab: &str) -> Option<String> {
+fn read_url(d: &mut dyn Driver, tab: &str, loaded: &mut bool) -> Option<String> {
     act::current_url(d, tab).or_else(|| {
         act::wait_load(d, tab, LOAD_WAIT_MS);
+        *loaded = true;
         act::current_url(d, tab)
     })
 }
 
+fn base(url: &str) -> &str {
+    url.split('#').next().unwrap_or(url)
+}
+
 fn settle(d: &mut dyn Driver, tab: &str, job: &Delivery<'_>, before_url: Option<&str>) -> Option<String> {
     let link = job.role == "link";
-    let mut url = read_url(d, tab);
+    let mut loaded = false;
+    let mut url = read_url(d, tab, &mut loaded);
     match (job.expect_url, before_url) {
         (Some(w), _) if !url.as_deref().is_some_and(|u| url_matches(u, w)) => {
             act::wait_url(d, tab, w, EXPECT_URL_WAIT_MS);
-            url = read_url(d, tab);
+            url = read_url(d, tab, &mut loaded);
         }
-        (None, Some(b)) if link && url.as_deref() == Some(b) && activate::await_change(d, tab, b) != Some(false) => url = read_url(d, tab),
+        (None, Some(b)) if link && url.as_deref() == Some(b) && activate::await_change(d, tab, b) != Some(false) => url = read_url(d, tab, &mut loaded),
         _ => {}
     }
-    if link && url.is_some() && url.as_deref() != before_url {
+    let document_changed = matches!((url.as_deref(), before_url), (Some(u), b) if b.is_none_or(|b| base(u) != base(b)));
+    if link && !loaded && document_changed {
         act::wait_load(d, tab, LOAD_WAIT_MS);
     }
     url

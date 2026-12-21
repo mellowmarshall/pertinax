@@ -12,16 +12,28 @@ macro_rules! actionable_js {
 const PROBE: &str = concat!(
     "(e)=>new Promise(res=>{const V=e.ownerDocument.defaultView||window,k='__domstepHits';if(!e[k+'Armed']){e[k+'Armed']=1;for(const t of ['mousedown','click'])e.addEventListener(t,()=>{V[k]=(V[k]||0)+1},true)}V[k]=0;let f=false;V.requestAnimationFrame(()=>{f=true});let r=e.getBoundingClientRect();if(r.bottom<0||r.right<0||r.top>V.innerHeight||r.left>V.innerWidth){e.scrollIntoView({block:'center',inline:'center'});r=e.getBoundingClientRect()}V.setTimeout(()=>{",
     actionable_js!(),
-    "res({connected:e.isConnected,visible,enabled,uncovered,stable:Math.abs(q.x-r.x)<1&&Math.abs(q.y-r.y)<1&&Math.abs(q.width-r.width)<1&&Math.abs(q.height-r.height)<1,frames:f})},40)})"
+    "res({connected:e.isConnected,visible,enabled,uncovered,stable:Math.abs(q.x-r.x)<1&&Math.abs(q.y-r.y)<1&&Math.abs(q.width-r.width)<1&&Math.abs(q.height-r.height)<1,frames:f})},60)})"
 );
+
+macro_rules! text_field_js {
+    () => {
+        "const field=(e instanceof W.HTMLInputElement&&!/^(file|checkbox|radio|submit|button|reset|image|hidden|range|color)$/i.test(e.type))||e instanceof W.HTMLTextAreaElement;"
+    };
+}
 
 const FILL_PROBE: &str = concat!(
-    "(e)=>new Promise(res=>{const V=e.ownerDocument.defaultView||window;let done=0;const fin=f=>{if(done)return;done=1;",
+    "(e)=>new Promise(res=>{const V=e.ownerDocument.defaultView||window;const r=e.getBoundingClientRect();if(r.bottom<0||r.right<0||r.top>V.innerHeight||r.left>V.innerWidth)e.scrollIntoView({block:'center',inline:'center'});let done=0;const fin=f=>{if(done)return;done=1;",
     actionable_js!(),
-    "const field=e instanceof W.HTMLInputElement||e instanceof W.HTMLTextAreaElement;res({connected:e.isConnected,visible,enabled:enabled&&field&&!e.readOnly,uncovered:true,stable:true,frames:f})};V.requestAnimationFrame(()=>fin(true));V.setTimeout(()=>fin(false),40)})"
+    text_field_js!(),
+    "res({connected:e.isConnected,visible,enabled:enabled&&field&&!e.readOnly,uncovered,stable:true,frames:f})};V.requestAnimationFrame(()=>fin(true));V.setTimeout(()=>fin(false),80)})"
 );
 
-const FILL_DIRECT: &str = "(e,v)=>{const W=e.ownerDocument.defaultView||window,inp=e instanceof W.HTMLInputElement,ta=e instanceof W.HTMLTextAreaElement;if((!inp&&!ta)||e.disabled||e.readOnly||!e.isConnected)return 'skip';const d=Object.getOwnPropertyDescriptor(inp?W.HTMLInputElement.prototype:W.HTMLTextAreaElement.prototype,'value');if(!d||!d.set)return 'skip';e.focus({preventScroll:true});d.set.call(e,v);e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));return e.value===v||e.value===v.replace(/[\\r\\n]/g,'').trim()?'set':'fail'}";
+const FILL_DIRECT: &str = concat!(
+    "(e,v)=>{if(!e.isConnected)return 'skip';",
+    actionable_js!(),
+    text_field_js!(),
+    "if(!field)return 'skip';const d=Object.getOwnPropertyDescriptor(e instanceof W.HTMLInputElement?W.HTMLInputElement.prototype:W.HTMLTextAreaElement.prototype,'value');if(!d||!d.set||!(visible&&enabled&&uncovered)||e.readOnly||!e.isConnected)return 'skip';const n=s=>String(s).toLowerCase().replace(/[^\\p{L}\\p{N}]/gu,'');e.focus({preventScroll:true});d.set.call(e,v);e.dispatchEvent(new Event('input',{bubbles:true,composed:true}));e.dispatchEvent(new Event('change',{bubbles:true}));return e.value===v||(n(v)!==''&&n(e.value)===n(v))?'set':'fail'}"
+);
 
 const SETTLE: &str = "(_,b)=>new Promise(res=>{const W=window;if(location.href!==b)return res(true);let t=0;const o=new MutationObserver(()=>fin(true)),fin=v=>{o.disconnect();W.clearTimeout(t);W.removeEventListener('hashchange',h);res(v)},h=()=>fin(true);o.observe(document,{subtree:true,childList:true,attributes:true,characterData:true});W.addEventListener('hashchange',h);t=W.setTimeout(()=>fin(location.href!==b),400)})";
 
@@ -29,7 +41,7 @@ const HITS: &str = "(e)=>(e.ownerDocument.defaultView||window).__domstepHits||0"
 
 const ACTIVATE: &str = concat!("(e)=>{if(!e.isConnected)return 'not_actionable';", actionable_js!(), "if(!(visible&&enabled&&uncovered))return 'not_actionable';e.click();return 'done'}");
 
-const FILL_CHECK: &str = "(e,v)=>{const W=e.ownerDocument.defaultView||window,inp=e instanceof W.HTMLInputElement,ta=e instanceof W.HTMLTextAreaElement;if(!inp&&!ta)return 'ok';const n=s=>String(s).toLowerCase().replace(/[^\\p{L}\\p{N}]/gu,'');if(e.value===v||n(e.value)===n(v))return 'ok';const d=Object.getOwnPropertyDescriptor(inp?W.HTMLInputElement.prototype:W.HTMLTextAreaElement.prototype,'value');if(!d||!d.set||e.disabled||e.readOnly||!e.isConnected)return 'fail';e.focus();d.set.call(e,v);e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));return e.value===v?'set':'fail'}";
+const FILL_CHECK: &str = "(e,v)=>{const W=e.ownerDocument.defaultView||window,inp=e instanceof W.HTMLInputElement,ta=e instanceof W.HTMLTextAreaElement;if(!inp&&!ta)return 'ok';const n=s=>String(s).toLowerCase().replace(/[^\\p{L}\\p{N}]/gu,'');if(e.value===v||n(e.value)===n(v))return 'ok';const d=Object.getOwnPropertyDescriptor(inp?W.HTMLInputElement.prototype:W.HTMLTextAreaElement.prototype,'value');if(!d||!d.set||e.disabled||e.readOnly||!e.isConnected)return 'fail';e.focus();d.set.call(e,v);e.dispatchEvent(new Event('input',{bubbles:true,composed:true}));e.dispatchEvent(new Event('change',{bubbles:true}));return e.value===v?'set':'fail'}";
 
 const FILLABLE: &[&str] = &["textbox", "searchbox", "spinbutton"];
 
