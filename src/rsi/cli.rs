@@ -1,4 +1,4 @@
-use super::calibrate::{MAX_WRONG_UPPER, calibrate};
+use super::calibrate::{MAX_WRONG_UPPER, calibrate_split};
 use super::eval::{evaluate, load_suite};
 use super::mine::{load_demos, mine};
 use super::promote::promote;
@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 pub const USAGE: &str = "  domstep rsi mine [--ledger DIR] [--import FILE]... [--out DIR]
-  domstep rsi calibrate <replay.jsonl> [--max-upper P]
+  domstep rsi calibrate <fit.jsonl> [--select FILE] [--max-upper P]
   domstep rsi eval <holdout.jsonl> [--bundle ID] [--platt A,B] [--tau-abs X] [--tau-margin Y] [--tau-none Z] [--suite-report FILE]
   domstep rsi promote <candidate.json | --from-dir DIR> [--holdout FILE] [--suite-report FILE]
   domstep rsi canary [--ledger DIR] [--window N] [--max-delta D] [--min-samples N]";
@@ -57,9 +57,13 @@ fn cmd_mine(a: &Args) -> Result<ExitCode, String> {
 }
 
 fn cmd_calibrate(a: &Args) -> Result<ExitCode, String> {
-    let (items, malformed) = replay::load(positional(a, 1, "replay.jsonl")?)?;
-    let cal = calibrate(&items, a.num("max-upper")?.unwrap_or(MAX_WRONG_UPPER))?;
-    print_json(&json!({"items": items.len(), "malformed": malformed, "calibration": cal}));
+    let (items, malformed) = replay::load(positional(a, 1, "fit.jsonl")?)?;
+    let (select_items, select_malformed) = match a.get("select") {
+        Some(p) => replay::load(Path::new(p))?,
+        None => (items.clone(), 0),
+    };
+    let cal = calibrate_split(&items, &select_items, a.num("max-upper")?.unwrap_or(MAX_WRONG_UPPER))?;
+    print_json(&json!({"items": items.len(), "malformed": malformed, "select_items": select_items.len(), "select_malformed": select_malformed, "calibration": cal}));
     Ok(if cal.search.feasible { ExitCode::SUCCESS } else { ExitCode::from(3) })
 }
 
@@ -116,7 +120,7 @@ fn cmd_promote(a: &Args) -> Result<ExitCode, String> {
         if malformed > 0 {
             return Err(format!("holdout has {malformed} malformed lines; refusing to promote"));
         }
-        let policy = Policy { platt: draft.platt, thresholds: draft.thresholds, ..Policy::builtin() };
+        let policy = Policy { platt: draft.platt, listwise: draft.listwise, thresholds: draft.thresholds, ..Policy::builtin() };
         draft.eval_summary = evaluate(&items, &policy, suite);
     } else {
         draft.eval_summary.suite = suite;

@@ -228,6 +228,10 @@ pub fn render(d: &mut dyn Driver, tab: &str, frame: &OverlayFrame) {
     let _ = d.call("eval", json!({"tab": tab, "arg": arg, "expression": RENDER_JS}), 2_000);
 }
 
+pub fn clear(d: &mut dyn Driver, tab: &str) {
+    let _ = d.call("eval", json!({"tab": tab, "expression": "(()=>{const h=document.getElementById('__domstep_overlay_root');if(h)h.remove();return true;})()"}), 2_000);
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn paint_step(
     d: &mut dyn Driver,

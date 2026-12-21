@@ -35,7 +35,20 @@ pub fn should_retry(reason: Reason, halt: &Halt, mode: Mode, attempt: u8, plan_r
     if is_transient(reason, halt) {
         return attempt < TRANSIENT_MAX_RETRIES;
     }
-    matches!(reason, Reason::NoEffect | Reason::Contradicted)
+    matches!(reason, Reason::NoEffect)
         && mode == Mode::AutoAccept
         && attempt < plan_retries
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn contradicted_never_retries_while_no_effect_does() {
+        let h = Halt::new(Reason::Contradicted, "changed".to_string());
+        assert!(!should_retry(Reason::Contradicted, &h, Mode::AutoAccept, 0, 3));
+        let h2 = Halt::new(Reason::NoEffect, "none".to_string());
+        assert!(should_retry(Reason::NoEffect, &h2, Mode::AutoAccept, 0, 1));
+    }
 }

@@ -57,6 +57,7 @@ pub const CONTEXT_ROLES: &[&str] = &[
     "table",
     "row",
     "list",
+    "listitem",
     "search",
     "article",
     "section",

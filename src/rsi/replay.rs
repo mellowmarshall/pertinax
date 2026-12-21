@@ -116,7 +116,11 @@ impl Prepared<'_> {
     }
 
     pub fn top1(&self, policy: &Policy) -> Option<String> {
-        let probs = gate::probabilities(&self.item.response, self.cands.len(), policy.platt).ok()?;
+        let probs = if gate::Family::of(&self.item.response.model) == gate::Family::Gte && let Some(cal) = policy.listwise {
+            gate::listwise_probs(&self.cands, gate::raw_values(&self.item.response), cal).0
+        } else {
+            gate::probabilities(&self.item.response, self.cands.len(), policy.platt).ok()?
+        };
         let mut idx: Vec<usize> = (0..probs.len()).collect();
         idx.sort_by(|a, b| probs[*b].total_cmp(&probs[*a]).then(a.cmp(b)));
         idx.first().map(|i| self.cands[*i].id.clone())

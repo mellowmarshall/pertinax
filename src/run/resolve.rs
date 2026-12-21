@@ -126,8 +126,11 @@ pub fn resolve(d: &mut dyn Driver, tab: &str, snap: &Snapshot, step: &Step, pick
     {
         return Err(Halt::confirm(h, &cands));
     }
-    if cands.is_empty() {
-        return Err(opaque_or_none(d, tab, snap, step, query));
+    if cands.is_empty() || cands.iter().all(|c| c.lexical == 0.0) {
+        let h = opaque_or_none(d, tab, snap, step, query);
+        if cands.is_empty() || h.reason != Reason::NoCandidate {
+            return Err(h);
+        }
     }
     let t0 = Instant::now();
     let pick_query = candidates::picker_query(query, target.within());

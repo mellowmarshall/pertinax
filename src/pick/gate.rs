@@ -48,6 +48,36 @@ impl Platt {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct ListwiseCal {
+    pub temperature: f64,
+    pub lexical_weight: f64,
+    pub logit_floor: f64,
+}
+
+impl ListwiseCal {
+    pub fn valid(&self) -> bool {
+        self.temperature.is_finite() && self.temperature > 0.0 && self.temperature <= 20.0
+            && self.lexical_weight.is_finite() && (0.0..=20.0).contains(&self.lexical_weight)
+            && self.logit_floor.is_finite()
+    }
+}
+
+pub fn listwise_probs(cands: &[Candidate], logits: &[f64], cal: ListwiseCal) -> (Vec<f64>, f64) {
+    let mut scores: Vec<f64> = logits.iter().zip(cands).map(|(l, c)| l / cal.temperature + cal.lexical_weight * c.lexical).collect();
+    let s_null = cal.logit_floor / cal.temperature;
+    let max_s = scores.iter().copied().fold(s_null, f64::max);
+    let mut sum = (s_null - max_s).exp();
+    for s in &mut scores {
+        *s = (*s - max_s).exp();
+        sum += *s;
+    }
+    for s in &mut scores {
+        *s /= sum;
+    }
+    (scores, (s_null - max_s).exp() / sum)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Family {
@@ -135,19 +165,33 @@ pub fn decide(cands: &[Candidate], resp: &PickResponse, has_within: bool, policy
         v.reason = Some(Reason::NoCandidate);
         return v;
     }
-    match probabilities(resp, cands.len(), policy.platt) {
-        Ok(p) => v.probs = p,
-        Err(e) => {
+    let lw_absent = if family == Family::Gte && let Some(cal) = policy.listwise {
+        let src = raw_values(resp);
+        if src.len() != cands.len() || !finite_all(src) {
             v.reason = Some(Reason::ToolError);
-            v.detail = Some(e);
+            v.detail = Some("picker returned invalid logits for listwise gate".into());
             return v;
         }
-    }
-    if resp.abstention.is_some_and(|a| !a.is_finite() || !(0.0..=1.0).contains(&a)) {
-        v.reason = Some(Reason::ToolError);
-        v.detail = Some("picker abstention outside [0,1]".into());
-        return v;
-    }
+        let (p, p_abs) = listwise_probs(cands, src, cal);
+        v.probs = p;
+        v.abstention = Some(p_abs);
+        Some(p_abs)
+    } else {
+        match probabilities(resp, cands.len(), policy.platt) {
+            Ok(p) => v.probs = p,
+            Err(e) => {
+                v.reason = Some(Reason::ToolError);
+                v.detail = Some(e);
+                return v;
+            }
+        }
+        if resp.abstention.is_some_and(|a| !a.is_finite() || !(0.0..=1.0).contains(&a)) {
+            v.reason = Some(Reason::ToolError);
+            v.detail = Some("picker abstention outside [0,1]".into());
+            return v;
+        }
+        None
+    };
     let Thresholds { tau_abs, tau_margin, tau_none } = policy.thresholds;
     let probs = &v.probs;
     let mut idx: Vec<usize> = (0..probs.len()).collect();
@@ -157,7 +201,7 @@ pub fn decide(cands: &[Candidate], resp: &PickResponse, has_within: bool, policy
     let p_second = idx.get(1).map(|i| probs[*i]).unwrap_or(0.0);
     let dups = duplicates(cands, &cands[top]);
     v.would_pick = Some(Pick { id: cands[top].id.clone(), p: p_top, margin: p_top - p_second, duplicates: dups });
-    let abst = resp.abstention;
+    let abst = lw_absent.or(resp.abstention);
     let (reason, detail) = if p_top < tau_none || abst.is_some_and(|a| a >= ABSTAIN_REFUSE) {
         (Some(Reason::NoCandidate), format!("p_top={p_top:.3} abstention={abst:?}"))
     } else if dups > 1 && !has_within {
@@ -281,5 +325,22 @@ mod tests {
         assert_eq!(mode_for(true, Some("https://BANK.test/"), &allow), Mode::AutoAccept);
         assert_eq!(mode_for(true, Some("https://xexample.com"), &allow), Mode::Shadow);
         assert_eq!(mode_for(true, None, &allow), Mode::Shadow);
+    }
+
+    #[test]
+    fn listwise_handles_singleton_absent_and_lexical_tiebreak() {
+        let cal = ListwiseCal { temperature: 1.0, lexical_weight: 2.0, logit_floor: 2.0 };
+        let pol = Policy { listwise: Some(cal), thresholds: Thresholds { tau_abs: 0.75, tau_margin: 0.30, tau_none: 0.20 }, ..Policy::builtin() };
+        let single_hi = [c("e1", "Save", "", 0)];
+        let ok = super::decide(&single_hi, &resp("gte", vec![], vec![5.0], Some(0.99)), false, &pol);
+        assert!(ok.accept && ok.probs[0] > 0.9, "{ok:?}");
+        let absent = super::decide(&single_hi, &resp("gte", vec![], vec![0.0], Some(0.0)), false, &pol);
+        assert!(!absent.accept && absent.reason == Some(Reason::NoCandidate), "{absent:?}");
+        let mut save_item = c("e2", "Save Item", "", 1);
+        save_item.lexical = 1.0;
+        let mut saved = c("e1", "Saved", "", 0);
+        saved.lexical = 0.2;
+        let v = super::decide(&[saved, save_item], &resp("gte", vec![], vec![4.5, 4.0], None), false, &pol);
+        assert_eq!(v.would_pick.as_ref().map(|p| p.id.as_str()), Some("e2"), "{v:?}");
     }
 }

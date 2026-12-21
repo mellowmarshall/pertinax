@@ -153,12 +153,12 @@ fn goal_body(result: &Value) -> (String, Value) {
 
 pub fn classify(result: &Value, t0: Instant) -> VisualOutcome {
     let (s, body) = goal_body(result);
-    let mut o = if s.contains("confirm") {
+    let mut o = if DONE.contains(&s.as_str()) {
+        outcome(VisualStatus::Confirmed, false, Some(s), t0)
+    } else if s.contains("confirm") {
         outcome(VisualStatus::Escalated, true, Some(s), t0)
     } else if s.contains("busy") {
         outcome(VisualStatus::Busy, false, Some(s), t0)
-    } else if DONE.contains(&s.as_str()) {
-        outcome(VisualStatus::Confirmed, false, Some(s), t0)
     } else {
         outcome(VisualStatus::Escalated, false, Some(s), t0)
     };

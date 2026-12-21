@@ -108,7 +108,12 @@ pub fn expect_holds(expect: &Expect, after: &Snapshot, url: Option<&str>) -> Opt
     Some(url_ok && text_ok && gone_ok)
 }
 
+#[cfg(test)]
 pub fn classify(verb: Verb, expect: &Expect, d: &SnapshotDiff, rb: &Readback, after: &Snapshot, url: Option<&str>) -> Outcome {
+    classify_with_before(verb, expect, false, d, rb, after, url)
+}
+
+pub fn classify_with_before(verb: Verb, expect: &Expect, before_held: bool, d: &SnapshotDiff, rb: &Readback, after: &Snapshot, url: Option<&str>) -> Outcome {
     let effect = !d.is_empty() || rb.url_changed || match verb {
         Verb::Fill => rb.filled,
         Verb::Select => !rb.selected.is_empty(),
@@ -116,7 +121,8 @@ pub fn classify(verb: Verb, expect: &Expect, d: &SnapshotDiff, rb: &Readback, af
         _ => false,
     };
     match expect_holds(expect, after, url) {
-        Some(true) => Outcome::Confirmed,
+        Some(true) if effect || !before_held => Outcome::Confirmed,
+        Some(true) => Outcome::NoEffect,
         Some(false) if effect => Outcome::Contradicted,
         Some(false) => Outcome::NoEffect,
         None if effect => Outcome::Changed,
@@ -141,6 +147,15 @@ mod tests {
         assert!(d.is_empty());
         let rb = Readback { ok: true, ..Readback::default() };
         assert_eq!(classify(Verb::Click, &Expect::default(), &d, &rb, &a, Some("u")), Outcome::NoEffect);
+    }
+
+    #[test]
+    fn pre_satisfied_expect_without_effect_is_no_effect() {
+        let a = Snapshot::parse(REAL);
+        let d = diff(&a, &a, Some("u"), Some("u"));
+        let rb = Readback { ok: true, ..Readback::default() };
+        let e = Expect { text: Some("Idle".into()), ..Expect::default() };
+        assert_eq!(classify_with_before(Verb::Click, &e, true, &d, &rb, &a, Some("u")), Outcome::NoEffect);
     }
 
     #[test]

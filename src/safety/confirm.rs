@@ -5,7 +5,7 @@ const WORDS: &[&str] = &[
     "delete", "remove", "destroy", "send", "submit", "pay", "purchase", "checkout", "transfer", "password", "upload", "grant",
     "permission", "revoke", "erase", "wipe", "buy", "order", "unsubscribe", "deactivate", "terminate", "publish", "charge",
     "authorize", "authorise", "withdraw", "signout", "logout", "paynow", "cancelsubscription", "merge", "merging", "forcepush", "deploy",
-    "redeploy", "deploying",
+    "redeploy", "deploying", "login", "signin", "signup", "oauth", "refund", "captcha",
 ];
 
 const STEMS: &[&str] = &[
@@ -17,10 +17,16 @@ const STEMS: &[&str] = &[
 const PHRASES: &[&[&str]] = &[
     &["sign", "out"],
     &["log", "out"],
+    &["log", "in"],
+    &["sign", "in"],
+    &["sign", "up"],
     &["check", "out"],
     &["place", "order"],
     &["close", "account"],
     &["force", "push"],
+    &["cancel", "plan"],
+    &["choose", "file"],
+    &["verify", "human"],
 ];
 
 const AFFIRMATIVE: &[&str] = &["confirm", "yes", "ok", "okay", "continue", "proceed", "accept", "agree", "apply", "done", "understand", "sure", "approve"];
@@ -96,12 +102,36 @@ fn find(toks: &[String], words: &[&str], stems: &[&str], phrases: &[&[&str]]) ->
         .map(|p| p.join(" "))
 }
 
+fn confirm_tokens(text: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut cur = String::new();
+    let mut prev_lower = false;
+    for ch in crate::pick::lexical::clean(text).chars() {
+        if !ch.is_alphanumeric() {
+            if !cur.is_empty() {
+                parts.push(std::mem::take(&mut cur).to_lowercase());
+            }
+            prev_lower = false;
+            continue;
+        }
+        if ch.is_uppercase() && prev_lower && !cur.is_empty() {
+            parts.push(std::mem::take(&mut cur).to_lowercase());
+        }
+        prev_lower = ch.is_lowercase();
+        cur.push(ch);
+    }
+    if !cur.is_empty() {
+        parts.push(cur.to_lowercase());
+    }
+    parts
+}
+
 pub fn detect_text(text: &str) -> Option<String> {
-    find(&tokens(text), WORDS, STEMS, PHRASES)
+    find(&confirm_tokens(text), WORDS, STEMS, PHRASES)
 }
 
 pub fn detect_sensitive(text: &str) -> Option<String> {
-    find(&tokens(text), SENSITIVE_WORDS, SENSITIVE_STEMS, SENSITIVE_PHRASES)
+    find(&confirm_tokens(text), SENSITIVE_WORDS, SENSITIVE_STEMS, SENSITIVE_PHRASES)
 }
 
 pub fn is_affirmative(text: &str) -> bool {
@@ -290,6 +320,13 @@ mod tests {
         assert!(check(Verb::Click, q("Approve"), t("Approve", "radio", "Review")).is_none());
         assert_eq!(check(Verb::Click, Ask::default(), t("Approve", "menuitemradio", "Delete branch?")).unwrap().source, "context");
         assert!(is_affirmative("Approve") && is_approval("approve all"));
+    }
+
+    #[test]
+    fn camelcase_and_human_action_terms_escalate() {
+        for r in ["confirmDelete", "btnRemove", "Log in", "Sign in", "Sign up", "OAuth", "Refund order", "Cancel plan", "Choose file", "Verify human", "captcha"] {
+            assert!(check(Verb::Click, q(r), None).is_some(), "{r}");
+        }
     }
 
     #[test]

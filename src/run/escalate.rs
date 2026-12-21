@@ -52,7 +52,7 @@ impl Reason {
     pub fn route(self) -> Route {
         match self {
             Reason::OpaqueSurface => Route::Visual,
-            Reason::Challenge => Route::Human,
+            Reason::Challenge | Reason::ConfirmRequired => Route::Human,
             _ => Route::Brain,
         }
     }
@@ -102,7 +102,7 @@ mod tests {
 
     #[test]
     fn confirm_never_routes_to_visual() {
-        assert_eq!(Reason::ConfirmRequired.route(), Route::Brain);
+        assert_eq!(Reason::ConfirmRequired.route(), Route::Human);
         assert_eq!(Reason::OpaqueSurface.route(), Route::Visual);
         let visual: Vec<_> = Reason::all().iter().filter(|r| r.route() == Route::Visual).collect();
         assert_eq!(visual, vec![&Reason::OpaqueSurface]);

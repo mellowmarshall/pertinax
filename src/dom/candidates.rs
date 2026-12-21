@@ -4,7 +4,7 @@ use crate::grammar::step::{TargetSpec, Verb};
 use crate::pick::lexical;
 use serde::Serialize;
 
-pub const TOP_K: usize = 16;
+pub const TOP_K: usize = 24;
 pub const MAX_TOKENS: usize = 40;
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -55,11 +55,13 @@ impl Candidate {
             self.value.as_deref().unwrap_or(""),
         ];
         let mut budget = MAX_TOKENS.saturating_sub(4);
+        let state_reserve = if fields[3].trim().is_empty() { 0 } else { 4.min(budget) };
         let mut out = Vec::with_capacity(5);
-        for f in fields {
+        for (idx, f) in fields.iter().enumerate() {
             let clean = sanitize(f);
             let words: Vec<&str> = clean.split_whitespace().collect();
-            let take = words.len().min(budget);
+            let avail = if idx < 3 { budget.saturating_sub(state_reserve) } else { budget };
+            let take = words.len().min(avail);
             budget -= take;
             out.push(words[..take].join(" "));
         }
@@ -92,15 +94,24 @@ pub fn prune(snap: &Snapshot, verb: Verb, target: &TargetSpec) -> Vec<Candidate>
         }
         TargetSpec::Query { text, role, within } => (text.as_str(), role.as_deref(), within.as_deref()),
     };
-    let mut out: Vec<Candidate> = snap
+    let mut all: Vec<Candidate> = snap
         .elements
         .iter()
         .filter(|e| role_allowed(verb, &e.role) && visible(e))
         .map(|e| Candidate::from_element(e, lexical::score(query, role_hint, within, &e.role, &e.name, &e.ancestor)))
-        .filter(|c| c.lexical > 0.0)
         .collect();
-    out.sort_by(|a, b| b.lexical.total_cmp(&a.lexical).then(a.order.cmp(&b.order)));
-    out.truncate(TOP_K);
+    all.sort_by(|a, b| b.lexical.total_cmp(&a.lexical).then(a.order.cmp(&b.order)));
+    let mut seen = std::collections::HashSet::with_capacity(all.len().min(TOP_K));
+    let mut out = Vec::with_capacity(all.len().min(TOP_K));
+    for c in all {
+        let dedup_key = (c.role.to_lowercase(), c.name.to_lowercase(), c.ancestor.to_lowercase(), c.state.to_lowercase());
+        if seen.insert(dedup_key) {
+            out.push(c);
+            if out.len() >= TOP_K {
+                break;
+            }
+        }
+    }
     out
 }
 
@@ -163,6 +174,23 @@ mod tests {
         let real = prune(&snap, Verb::Select, &q("Country", None));
         assert_eq!(real[0].serialized(), "combobox | Country | Billing | 2 options | Mexico");
         assert!(prune(&snap, Verb::Click, &q("e", None)).len() <= TOP_K);
+    }
+
+    #[test]
+    fn zero_lexical_semantic_targets_and_listitem_context_survive() {
+        let snap = Snapshot::parse("- list\n  - listitem \"Account card\"\n    - button \"Log off\" [ref=e1]\n  - listitem \"Other card\"\n    - button \"Help\" [ref=e2]\n");
+        let c = prune(&snap, Verb::Click, &q("Sign out", None));
+        assert!(c.iter().any(|x| x.id == "e1" && x.lexical == 0.0));
+        assert_eq!(c.iter().find(|x| x.id == "e1").unwrap().ancestor, "Account card");
+    }
+
+    #[test]
+    fn long_name_does_not_starve_state() {
+        let long = "word ".repeat(50);
+        let c = Candidate { id: "e1".into(), role: "button".into(), name: long, ancestor: String::new(), state: "checked expanded=true".into(), value: None, lexical: 0.0, order: 0 };
+        let s = c.serialized();
+        assert!(token_count(&s) <= MAX_TOKENS);
+        assert!(s.contains("checked expanded=true"), "{s}");
     }
 
     #[test]
