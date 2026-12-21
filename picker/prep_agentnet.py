@@ -98,6 +98,8 @@ def _match_a11y_target(rows: list[dict[str, Any]], target: dict[str, Any]) -> in
             point_match = rx <= px <= rx + rw and ry <= py <= ry + rh
         if not role_match or not (bounds_match or point_match):
             continue
+        if t_name and not (name_match or (len(t_name) >= 3 and (t_name in r_name or r_name in t_name))):
+            continue
         score = (10 if bounds_match else 3) + (6 if name_match else 0) + 4
         if score > best_score:
             best_score = score
