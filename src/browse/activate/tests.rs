@@ -85,3 +85,20 @@ fn fill_value_travels_as_arg_never_in_source() {
     }
     assert!(!FILL_CHECK.contains("getPrototypeOf") && !FILL_CHECK.contains("differs"), "stale values are repaired, not trusted");
 }
+
+#[test]
+fn probes_sample_frames_over_forty_ms_and_fill_probe_rejects_readonly_and_editables() {
+    assert!(PROBE.ends_with("},40)})") && !PROBE.contains(",100)"));
+    for needle in ["!e.readOnly", "W.HTMLInputElement", "W.HTMLTextAreaElement", "requestAnimationFrame(()=>fin(true))", "fin(false),40)"] {
+        assert!(FILL_PROBE.contains(needle), "{needle}");
+    }
+    for needle in ["W.HTMLInputElement.prototype", "W.HTMLTextAreaElement.prototype", "new Event('input'", "new Event('change'", "e.readOnly"] {
+        assert!(FILL_DIRECT.contains(needle), "{needle}");
+    }
+    let mut d = fake(vec![json!({"connected": true, "visible": true, "enabled": false, "uncovered": true, "stable": true, "frames": false}), json!("set"), json!("skip")]);
+    assert!(!probe_fill(&mut d, "1", "e5").unwrap().actionable());
+    assert!(dom_fill(&mut d, "1", "e5", "pw\"1"));
+    assert!(!dom_fill(&mut d, "1", "e5", "pw\"1"));
+    assert!(d.calls[1..].iter().all(|c| c["arg"] == "pw\"1" && !c["expression"].as_str().unwrap().contains("pw\"1")));
+    assert!(fillable("spinbutton") && !fillable("combobox"));
+}

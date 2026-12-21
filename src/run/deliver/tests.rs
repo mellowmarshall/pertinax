@@ -1,0 +1,120 @@
+use super::*;
+use crate::browse::client::{ClientError, ToolOutput};
+use serde_json::{Value, json};
+
+const BEFORE: &str = "https://doc.rust-lang.org/std/";
+
+#[derive(Default)]
+struct Page {
+    urls: Vec<Option<&'static str>>,
+    settle: Option<Value>,
+    fill_reply: &'static str,
+    calls: Vec<(String, Value)>,
+}
+
+impl Driver for Page {
+    fn call(&mut self, tool: &str, args: Value, _t: u64) -> Result<ToolOutput, ClientError> {
+        self.calls.push((tool.to_string(), args.clone()));
+        let ok = |v: Value| Ok(ToolOutput { text: String::new(), structured: Some(json!({"value": v})), is_error: false });
+        let gone = || Ok(ToolOutput { text: "Execution context was destroyed".into(), structured: None, is_error: true });
+        let expr = args["expression"].as_str().unwrap_or_default();
+        match tool {
+            "wait_for" => Ok(ToolOutput { text: String::new(), structured: Some(json!({})), is_error: false }),
+            "fill" => Ok(ToolOutput { text: String::new(), structured: Some(json!({"filled": [{"target": "x"}], "url": BEFORE})), is_error: false }),
+            "eval" if expr.contains("e.click()") => ok(json!("done")),
+            "eval" if expr.contains("MutationObserver") => self.settle.clone().map_or_else(gone, ok),
+            "eval" if expr.contains("'skip'") => ok(json!(self.fill_reply)),
+            "eval" if expr == "location.href" => match self.urls.remove(0) {
+                Some(u) => ok(json!(u)),
+                None => gone(),
+            },
+            other => Err(ClientError::Protocol(format!("unexpected {other} {expr}"))),
+        }
+    }
+}
+
+fn starved(frames: bool) -> Option<ClickProbe> {
+    Some(ClickProbe { connected: true, visible: true, enabled: true, uncovered: true, stable: true, frames })
+}
+
+fn click<'a>(role: &'a str, expect_url: Option<&'a str>) -> Delivery<'a> {
+    Delivery { verb: Verb::Click, ref_id: Some("e4"), value: None, role, probe: starved(false), timeout_ms: 5_000, expect_url }
+}
+
+fn tools(p: &Page) -> Vec<&str> {
+    p.calls.iter().map(|(t, a)| if t == "wait_for" { a.get("urlRegex").map_or("wait_load", |_| "wait_url") } else { t.as_str() }).collect()
+}
+
+#[test]
+fn button_click_reads_url_once_and_never_waits() {
+    let mut p = Page { urls: vec![Some(BEFORE)], ..Page::default() };
+    let rb = send(&mut p, "1", &click("button", None), Some(BEFORE));
+    assert_eq!((rb.activation, rb.url_changed), (Some("dom_direct"), false));
+    assert_eq!(tools(&p), vec!["eval", "eval"]);
+}
+
+#[test]
+fn link_mid_navigation_waits_for_load_then_reads_new_url() {
+    let to = "https://doc.rust-lang.org/std/collections/index.html";
+    let mut p = Page { urls: vec![None, Some(to)], ..Page::default() };
+    let rb = send(&mut p, "1", &click("link", Some("collections")), Some(BEFORE));
+    assert_eq!((rb.url.as_deref(), rb.url_changed), (Some(to), true));
+    assert_eq!(tools(&p), vec!["eval", "eval", "wait_load", "eval", "wait_load"]);
+}
+
+#[test]
+fn slow_cross_origin_link_waits_for_expected_url() {
+    let mut p = Page { urls: vec![Some("https://example.com/"), Some("https://www.iana.org/help/example-domains")], ..Page::default() };
+    let rb = send(&mut p, "1", &click("link", Some("iana.org")), Some("https://example.com/"));
+    assert!(rb.url_changed, "{rb:?}");
+    let wait = p.calls.iter().find(|(t, a)| t == "wait_for" && a.get("urlRegex").is_some()).unwrap();
+    assert_eq!((wait.1["urlRegex"].as_str(), wait.1["timeout"].as_u64()), (Some("iana\\.org"), Some(EXPECT_URL_WAIT_MS)));
+}
+
+#[test]
+fn same_page_hash_link_matches_without_waiting() {
+    let wiki = "https://en.wikipedia.org/wiki/Rust_(programming_language)";
+    let mut p = Page { urls: vec![Some("https://en.wikipedia.org/wiki/Rust_(programming_language)#History")], ..Page::default() };
+    let rb = send(&mut p, "1", &click("link", Some("#History")), Some(wiki));
+    assert!(rb.url_changed);
+    assert!(!tools(&p).contains(&"wait_url"));
+}
+
+#[test]
+fn link_without_expectation_settles_briefly_only_while_url_is_unchanged() {
+    let mut p = Page { urls: vec![Some(BEFORE)], settle: Some(json!(false)), ..Page::default() };
+    let rb = send(&mut p, "1", &click("link", None), Some(BEFORE));
+    assert!(!rb.url_changed);
+    assert_eq!(tools(&p), vec!["eval", "eval", "eval"]);
+    assert_eq!(p.calls[2].1["arg"], BEFORE, "before url travels as arg");
+    let mut p = Page { urls: vec![Some(BEFORE), None, Some("https://h/next")], settle: None, ..Page::default() };
+    let rb = send(&mut p, "1", &click("link", None), Some(BEFORE));
+    assert_eq!((rb.url.as_deref(), rb.url_changed), (Some("https://h/next"), true));
+}
+
+fn fill<'a>(role: &'a str, frames: bool) -> Delivery<'a> {
+    Delivery { verb: Verb::Fill, ref_id: Some("e5"), value: Some("ada@x.test\"s3cr3t"), role, probe: starved(frames), timeout_ms: 5_000, expect_url: None }
+}
+
+#[test]
+fn starved_text_field_is_filled_directly_with_value_as_arg() {
+    let mut p = Page { fill_reply: "set", ..Page::default() };
+    let rb = send(&mut p, "1", &fill("textbox", false), Some(BEFORE));
+    assert_eq!((rb.ok, rb.filled, rb.activation), (true, true, Some("dom_fill_direct")));
+    assert_eq!(tools(&p), vec!["eval"]);
+    assert_eq!(p.calls[0].1["arg"], "ada@x.test\"s3cr3t");
+    assert!(!p.calls[0].1["expression"].as_str().unwrap().contains("s3cr3t"));
+    assert!(!serde_json::to_string(&rb).unwrap().contains("s3cr3t"));
+    let mut rb2 = rb.clone();
+    check_fill(&mut p, "1", &fill("textbox", false), &mut rb2);
+    assert_eq!((rb2, p.calls.len()), (rb, 1), "direct fill is not re-verified");
+}
+
+#[test]
+fn painting_tabs_and_refused_direct_fills_use_trusted_fill() {
+    for (role, frames, reply, want) in [("textbox", true, "set", vec!["fill"]), ("textbox", false, "skip", vec!["eval", "fill"]), ("textbox", false, "fail", vec!["eval", "fill"]), ("combobox", false, "set", vec!["fill"])] {
+        let mut p = Page { fill_reply: reply, ..Page::default() };
+        let rb = send(&mut p, "1", &fill(role, frames), Some(BEFORE));
+        assert_eq!((rb.activation, tools(&p)), (None, want), "{role} {frames} {reply}");
+    }
+}

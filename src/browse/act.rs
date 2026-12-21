@@ -134,6 +134,15 @@ pub fn wait_for(d: &mut dyn Driver, tab: &str, text: Option<&str>, url: Option<&
     readback(d.call("wait_for", args, timeout_ms), None)
 }
 
+pub fn wait_load(d: &mut dyn Driver, tab: &str, timeout_ms: u64) {
+    let _ = d.call("wait_for", json!({"tab": tab, "load": "domcontentloaded", "timeout": timeout_ms}), timeout_ms);
+}
+
+pub fn wait_url(d: &mut dyn Driver, tab: &str, want: &str, timeout_ms: u64) {
+    let pattern: String = want.trim().chars().flat_map(|c| if "\\^$.*+?()[]{}|/".contains(c) { vec!['\\', c] } else { vec![c] }).collect();
+    let _ = d.call("wait_for", json!({"tab": tab, "urlRegex": pattern, "timeout": timeout_ms}), timeout_ms);
+}
+
 pub struct Act<'a> {
     pub verb: Verb,
     pub ref_id: Option<&'a str>,

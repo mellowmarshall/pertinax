@@ -272,25 +272,40 @@ impl<'a> Engine<'a> {
         }
         let before_url = self.url.clone();
         let role = resolved.ref_id.as_deref().and_then(|r| ctx.candidates.iter().find(|c| c.id == r)).map(|c| c.role.clone()).unwrap_or_default();
-        let probe = deliver::probe_for(self.driver, &self.tab, step.verb, resolved.ref_id.as_deref());
-        let job = Delivery { verb: step.verb, ref_id: resolved.ref_id.as_deref(), value: value.as_deref(), role: &role, probe, timeout_ms: step.timeout() };
+        let probe = deliver::probe_for(self.driver, &self.tab, step.verb, resolved.ref_id.as_deref(), &role);
+        let job = Delivery { verb: step.verb, ref_id: resolved.ref_id.as_deref(), value: value.as_deref(), role: &role, probe, timeout_ms: step.timeout(), expect_url: expect.url.as_deref() };
         let mut rb = deliver::send(self.driver, &self.tab, &job, before_url.as_deref());
         if let Some(r) = escalate::from_readback(&rb) {
             let page = rb.error.clone().or(rb.dialog.clone()).or(rb.challenge.clone());
             let h = Halt { page_text: page, ..Halt::new(r, format!("browse readback: {}", r.as_str())) };
             return Err(Box::new((Box::new(h), Some(rb), None)));
         }
+        if rb.url.is_none() && rb.dialog.is_none() {
+            rb.url = act::current_url(self.driver, &self.tab);
+            rb.url_changed |= matches!((before_url.as_deref(), rb.url.as_deref()), (Some(b), Some(a)) if a != b);
+        }
         if let Some(u) = &rb.url {
             self.url = Some(u.clone());
         }
         deliver::check_fill(self.driver, &self.tab, &job, &mut rb);
-        let after_url = self.url.clone();
+        let mut after_url = self.url.clone();
         let cross_origin = before_url.as_deref().and_then(origin) != after_url.as_deref().and_then(origin);
         if rb.url_changed && expect.url.is_none() && (step.verb != Verb::Click || cross_origin) {
             let to = after_url.as_deref().map(strip_url).unwrap_or_default();
             return Err(Box::new((Box::new(Halt::new(Reason::UnexpectedNav, format!("navigated to {to}"))), Some(rb), None)));
         }
         let (mut after, mut d) = self.observe(&before, scoped.as_ref(), truncated, (before_url.as_deref(), after_url.as_deref())).map_err(|h| Box::new((h, Some(rb.clone()), None)))?;
+        if let Some(w) = expect.url.as_deref()
+            && !after_url.as_deref().is_some_and(|u| diff::url_matches(u, w))
+            && let Some(now) = act::current_url(self.driver, &self.tab)
+            && after_url.as_deref() != Some(now.as_str())
+        {
+            d.url_changed = before_url.as_deref() != Some(now.as_str());
+            rb.url_changed |= d.url_changed;
+            rb.url = Some(now.clone());
+            self.url = Some(now.clone());
+            after_url = Some(now);
+        }
         let mut outcome = diff::classify(step.verb, &expect, &d, &rb, &after, after_url.as_deref());
         if outcome == Outcome::NoEffect
             && d.is_empty()

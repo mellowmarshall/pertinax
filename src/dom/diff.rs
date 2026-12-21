@@ -1,7 +1,7 @@
 use crate::browse::act::Readback;
 use crate::browse::snapshot::Snapshot;
 use crate::grammar::step::{Expect, Verb};
-use crate::ledger::redact::{origin, path_of, strip_url};
+use crate::ledger::redact::{origin, parse_origin, path_of, strip_url};
 use serde::Serialize;
 use std::collections::HashMap;
 
@@ -69,13 +69,22 @@ pub fn url_matches(url: &str, want: &str) -> bool {
     if want.is_empty() {
         return false;
     }
+    if let Some((rest, frag)) = want.split_once('#') {
+        let live = url.split_once('#').map(|(_, f)| f);
+        return live == Some(frag) && (rest.is_empty() || url_matches(url, rest));
+    }
     if want.contains("://") {
         let (u, w) = (strip_url(url), strip_url(want));
         let w = w.trim_end_matches('/');
         return origin(url) == origin(want) && (u == w || u.trim_end_matches('/') == w || u.starts_with(&format!("{w}/")));
     }
     let path = path_of(url);
-    if want.starts_with('/') { path.starts_with(want) } else { path.contains(want) }
+    if want.starts_with('/') {
+        return path.starts_with(want);
+    }
+    let (host, rest) = want.split_once('/').map_or((want, ""), |(h, r)| (h, r));
+    let on_host = host.contains('.') && parse_origin(url).is_some_and(|o| o.host == host.to_ascii_lowercase() || o.host.ends_with(&format!(".{}", host.to_ascii_lowercase())));
+    (on_host && (rest.is_empty() || path.starts_with(&format!("/{rest}")))) || path.contains(want)
 }
 
 pub fn expect_holds(expect: &Expect, after: &Snapshot, url: Option<&str>) -> Option<bool> {
@@ -156,6 +165,23 @@ mod tests {
         assert!(!url_matches("https://a.com.evil.test/app", "https://a.com"));
         assert!(!url_matches("https://a.com/application", "https://a.com/app"));
         assert!(!url_matches("http://h/x", ""));
+    }
+
+    #[test]
+    fn url_matching_reads_live_fragment_and_host() {
+        let wiki = "https://en.wikipedia.org/wiki/Rust_(programming_language)#History";
+        assert!(url_matches(wiki, "#History"));
+        assert!(url_matches(wiki, "/wiki/Rust_(programming_language)#History"));
+        assert!(!url_matches(wiki, "#Syntax"));
+        assert!(!url_matches("https://en.wikipedia.org/wiki/Rust_(programming_language)", "#History"));
+        assert!(!url_matches("https://h/x?next=%23History", "#History"));
+        assert!(url_matches("https://www.iana.org/help/example-domains", "iana.org"));
+        assert!(url_matches("https://www.iana.org/help/example-domains", "iana.org/help"));
+        assert!(!url_matches("https://www.iana.org/domains", "iana.org/help"));
+        assert!(!url_matches("https://iana.org.evil.test/", "iana.org"));
+        assert!(!url_matches("https://example.com/?r=iana.org", "iana.org"));
+        assert!(url_matches("https://doc.rust-lang.org/std/collections/index.html", "collections"));
+        assert!(!url_matches("https://doc.rust-lang.org/std/", "collections"));
     }
 
     #[test]
