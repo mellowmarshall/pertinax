@@ -119,6 +119,7 @@ impl Server {
         if plan.steps.len() > MAX_STEPS {
             return Err(format!("at most {MAX_STEPS} steps per call"));
         }
+        plan.overlay |= std::env::var("DOMSTEP_OVERLAY").ok().as_deref() == Some("1");
         match &self.policy {
             Some(server) => plan.allow_origins.retain(|o| server.iter().any(|s| same_entry(o, s))),
             None => plan.auto_accept = false,

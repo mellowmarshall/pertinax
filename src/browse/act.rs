@@ -47,7 +47,14 @@ pub struct OpaqueSurface {
 const OPAQUE_PROBE: &str = "Array.from(document.querySelectorAll('canvas,embed,object,iframe,video,svg[role=img]')).filter(e=>{const r=e.getBoundingClientRect();return r.width>8&&r.height>8}).slice(0,16).map(e=>({tag:e.tagName.toLowerCase(),label:(e.getAttribute('aria-label')||e.getAttribute('title')||e.getAttribute('name')||'').slice(0,80)}))";
 
 pub fn open_tab(d: &mut dyn Driver, url: &str, allow: &[String]) -> Result<(String, String), String> {
+    open_tab_opts(d, url, allow, false)
+}
+
+pub fn open_tab_opts(d: &mut dyn Driver, url: &str, allow: &[String], keep_visible: bool) -> Result<(String, String), String> {
     let mut args = json!({"url": url, "group": "domstep", "waitUntil": "settle"});
+    if keep_visible {
+        args["keepVisible"] = json!(true);
+    }
     if !allow.is_empty() {
         args["allowedOrigins"] = json!(allow);
     }
