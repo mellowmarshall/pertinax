@@ -48,6 +48,11 @@ fn halt(reason: Reason, detail: &str) -> Box<Halt> {
     Box::new(Halt::new(reason, detail.to_string()))
 }
 
+fn is_transient_snapshot_err(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    !lower.contains("no tab") && !lower.contains("tab not found") && !lower.contains("closed")
+}
+
 pub fn new_run_id() -> String {
     format!("r{:x}{:04x}", record::now_ms(), std::process::id() & 0xffff)
 }
@@ -240,7 +245,17 @@ impl<'a> Engine<'a> {
     }
 
     fn snapshot(&mut self) -> Result<Snapshot, Box<Halt>> {
-        let (s, raw) = act::snapshot(self.driver, &self.tab).map_err(|e| Box::new(Halt { page_text: Some(e), ..Halt::new(Reason::ToolError, "snapshot failed".to_string()) }))?;
+        let res = match act::snapshot(self.driver, &self.tab) {
+            Ok(ok) => Ok(ok),
+            Err(e) if is_transient_snapshot_err(&e) => {
+                if self.retry_settle_ms > 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(self.retry_settle_ms));
+                }
+                act::snapshot(self.driver, &self.tab)
+            }
+            Err(e) => Err(e),
+        };
+        let (s, raw) = res.map_err(|e| Box::new(Halt { page_text: Some(e), ..Halt::new(Reason::ToolError, "snapshot failed".to_string()) }))?;
         self.truncated = act::truncated(&raw);
         Ok(s)
     }

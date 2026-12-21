@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 from transformers import AutoModel, AutoModelForSequenceClassification, AutoTokenizer
 
 from bundle_full import load_bundle
+from listwise_serve import ListwiseRunner, is_listwise_bundle
 from lora_bundle import resolve_bundle_dir
 from rocm_guard import patch_modernbert_triton, preserve_rope_fp32
 
@@ -52,7 +53,8 @@ class Candidate(BaseModel):
 class PickRequest(BaseModel):
     query: str = Field(max_length=1024)
     candidates: list[Candidate] = Field(default_factory=list, max_length=256)
-    mode: Literal["gte", "laya", "auto"] = "auto"
+    mode: Literal["gte", "laya", "auto", "listwise"] = "auto"
+    verb: str | None = Field(default=None, max_length=32)
 
 
 def _default_model_dir() -> Path:
@@ -105,11 +107,30 @@ class PickerEngine:
         self.last_error: str | None = None
         self.bundle_id: str | None = None
         self.bundle_mode: str | None = None
+        self.listwise: ListwiseRunner | None = None
+        self.primary_name = self.gte_name
 
         model_root = _default_model_dir()
         gte_path = gte_dir or Path(os.getenv("DOMSTEP_GTE_DIR") or (model_root / self.gte_name))
         laya_path = laya_dir or Path(os.getenv("DOMSTEP_LAYA_DIR") or (model_root / self.laya_name))
         active_bundle = bundle_dir if bundle_dir is not None else resolve_bundle_dir()
+
+        if is_listwise_bundle(active_bundle):
+            assert active_bundle is not None
+            self.listwise = ListwiseRunner(active_bundle, model_root, device, self.use_gpu)
+            self.bundle_id = self.listwise.bundle_id
+            self.bundle_mode = self.listwise.bundle_mode
+            self.primary_name = self.listwise.model_name
+            self.default_mode = "listwise"
+            self.gte_tok = None
+            self.gte_model = None
+            self._gte_specials = ()
+            self.laya_tok = None
+            self.laya_model = None
+            self._laya_specials = ()
+            if self.use_gpu:
+                torch.cuda.empty_cache()
+            return
 
         self.gte_tok = AutoTokenizer.from_pretrained(str(gte_path), local_files_only=True)
         self._gte_specials = tuple(
@@ -165,6 +186,8 @@ class PickerEngine:
 
     @property
     def loaded_models(self) -> list[str]:
+        if self.listwise is not None:
+            return [self.listwise.model_name]
         out = [self.gte_name]
         if self.laya_model is not None:
             out.append(self.laya_name)
@@ -335,6 +358,36 @@ class PickerEngine:
 
     def pick(self, req: PickRequest) -> dict:
         t0 = time.perf_counter()
+        if self.listwise is not None:
+            if req.mode == "laya":
+                self.last_error = "laya_not_loaded"
+                raise PickerUnavailableError("laya-browser model is not loaded")
+            if not req.candidates:
+                return {
+                    "scores": [],
+                    "logits": [],
+                    "abstention": 1.0,
+                    "model": self.primary_name,
+                    "latency_ms": 0.0,
+                }
+            try:
+                scores, logits, abstention = self.listwise.score(
+                    req.query, [c.text for c in req.candidates], req.verb, self._gpu_guard
+                )
+            except (PickerBusyError, PickerUnavailableError):
+                raise
+            except RuntimeError as exc:
+                self.last_error = f"{type(exc).__name__}: {exc}"
+                print(f"[picker] inference error: {self.last_error}", file=sys.stderr, flush=True)
+                raise PickerUnavailableError("inference failed") from exc
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            return {
+                "scores": scores,
+                "logits": logits,
+                "abstention": abstention,
+                "model": self.primary_name,
+                "latency_ms": round(elapsed_ms, 3),
+            }
         if req.mode == "laya" and self.laya_model is None:
             self.last_error = "laya_not_loaded"
             raise PickerUnavailableError("laya-browser model is not loaded")
@@ -411,7 +464,7 @@ def create_picker_app(engine: PickerEngine) -> FastAPI:
     def healthz() -> dict:
         return {
             "ok": True,
-            "model": engine.gte_name,
+            "model": engine.primary_name,
             "models": engine.loaded_models,
             "bundle_id": engine.bundle_id,
             "bundle_mode": engine.bundle_mode,

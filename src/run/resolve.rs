@@ -134,7 +134,7 @@ pub fn resolve(d: &mut dyn Driver, tab: &str, snap: &Snapshot, step: &Step, pick
     }
     let t0 = Instant::now();
     let pick_query = candidates::picker_query(query, target.within());
-    let picked = picker.pick(&pick_query, &cands);
+    let picked = picker.pick_with_verb(&pick_query, Some(step.verb.as_str()), &cands);
     let wall_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let (resp, picker_name) = match picked {
         Ok(r) => (r, picker.name()),

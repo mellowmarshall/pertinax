@@ -1,0 +1,240 @@
+from __future__ import annotations
+
+import contextlib
+import json
+import math
+import re
+from pathlib import Path
+from typing import Any, Callable
+
+import safetensors
+import torch
+from transformers import AutoModelForSequenceClassification, AutoTokenizer
+
+from listwise_model import (
+    HYBRID_MODEL_NAME,
+    LISTWISE_MODEL_NAME,
+    cast_listwise_fp16,
+    file_sha256,
+    format_query,
+    load_listwise_bundle,
+    pack_batch,
+    strip_specials,
+)
+from rocm_guard import patch_modernbert_triton, preserve_rope_fp32
+
+_HEX64_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+_GTE_BATCH_SIZE = 64
+
+
+def is_listwise_bundle(bundle_dir: Path | None) -> bool:
+    if bundle_dir is None:
+        return False
+    manifest_path = bundle_dir / "manifest.json"
+    if not manifest_path.is_file():
+        return False
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except Exception:
+        return False
+    return manifest.get("picker_model") in (LISTWISE_MODEL_NAME, HYBRID_MODEL_NAME)
+
+
+def _cast_gte_fp16(model: torch.nn.Module) -> None:
+    for p in model.parameters():
+        if p.is_floating_point() and p.dtype != torch.float16:
+            p.data = p.data.to(torch.float16)
+    for name, b in model.named_buffers():
+        if name.endswith("inv_freq"):
+            if b.is_floating_point() and b.dtype != torch.float32:
+                b.data = b.data.to(torch.float32)
+            continue
+        if b.is_floating_point() and b.dtype != torch.float16:
+            b.data = b.data.to(torch.float16)
+
+
+def load_hybrid_gte(
+    bundle_dir: Path,
+    model_root: Path,
+    device: torch.device,
+    use_gpu: bool,
+) -> tuple[Any, Any, tuple[str, ...], float, float]:
+    cfg_path = bundle_dir / "hybrid_config.json"
+    hcfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    w_lw = float(hcfg.get("listwise_weight", 0.0))
+    w_gte = float(hcfg.get("gte_weight", 0.0))
+    if not (math.isfinite(w_lw) and math.isfinite(w_gte) and w_lw > 0.0 and w_gte > 0.0):
+        raise ValueError(f"Invalid hybrid weights: listwise={w_lw}, gte={w_gte}")
+    rel = str(hcfg.get("gte_file") or "")
+    gte_path = (bundle_dir / rel).resolve()
+    if not rel or bundle_dir.resolve() not in gte_path.parents or not gte_path.is_file():
+        raise ValueError(f"Unsafe or missing gte_file: {rel!r}")
+    expected_sha = str(hcfg.get("gte_sha256") or "")
+    if not _HEX64_RE.match(expected_sha):
+        raise ValueError("Invalid gte_sha256 in hybrid_config.json")
+    actual_sha = file_sha256(gte_path)
+    if actual_sha.lower() != expected_sha.lower():
+        raise ValueError(f"SHA-256 mismatch for {gte_path.name}: {actual_sha} != {expected_sha}")
+
+    base_name = str(hcfg.get("gte_base_model") or "gte-reranker-modernbert-base")
+    base_dir = (model_root / base_name).resolve()
+    if model_root.resolve() not in base_dir.parents or not base_dir.is_dir():
+        raise ValueError(f"Unsafe or missing gte_base_model: {base_name!r}")
+
+    gte_tok = AutoTokenizer.from_pretrained(str(base_dir), local_files_only=True)
+    gte_specials = tuple(sorted((t for t in gte_tok.all_special_tokens if t), key=len, reverse=True))
+    gte = AutoModelForSequenceClassification.from_pretrained(str(base_dir), local_files_only=True).float()
+    with safetensors.safe_open(str(gte_path), framework="pt", device="cpu") as sf:
+        expected_sd = gte.state_dict()
+        if set(sf.keys()) != set(expected_sd.keys()):
+            raise ValueError("Hybrid GTE state_dict key mismatch")
+        tensors = {k: sf.get_tensor(k) for k in sf.keys()}
+    for k, ref in expected_sd.items():
+        t = tensors[k]
+        if tuple(t.shape) != tuple(ref.shape):
+            raise ValueError(f"Hybrid GTE shape mismatch on {k}")
+        if t.is_floating_point() and not torch.isfinite(t).all():
+            raise ValueError(f"Non-finite hybrid GTE tensor: {k}")
+    gte.load_state_dict({k: v.to(dtype=expected_sd[k].dtype) for k, v in tensors.items()}, strict=True)
+    preserve_rope_fp32(gte)
+    if use_gpu:
+        _cast_gte_fp16(gte)
+        gte.eval().to(device)
+        patch_modernbert_triton(gte.model)
+    else:
+        gte.eval().to(device)
+    return gte, gte_tok, gte_specials, w_lw, w_gte
+
+
+class ListwiseRunner:
+    def __init__(self, bundle_dir: Path, model_root: Path, device: str, use_gpu: bool) -> None:
+        self.model, self.tok, self.specials, self.bundle_id = load_listwise_bundle(bundle_dir, model_root)
+        self.model.cfg.max_seq_len = max(self.model.cfg.max_seq_len, 2048)
+        self.device = torch.device(device)
+        self.use_gpu = use_gpu
+        self.gte_model: Any = None
+        self.gte_tok: Any = None
+        self.gte_specials: tuple[str, ...] = ()
+        self.w_lw = 1.0
+        self.w_gte = 0.0
+
+        manifest = json.loads((bundle_dir / "manifest.json").read_text(encoding="utf-8"))
+        if manifest.get("picker_model") == HYBRID_MODEL_NAME and (bundle_dir / "hybrid_config.json").is_file():
+            self.gte_model, self.gte_tok, self.gte_specials, self.w_lw, self.w_gte = load_hybrid_gte(
+                bundle_dir, model_root, self.device, use_gpu
+            )
+            self.model_name = HYBRID_MODEL_NAME
+            self.bundle_mode = "hybrid"
+        else:
+            self.model_name = LISTWISE_MODEL_NAME
+            self.bundle_mode = "listwise"
+
+        if use_gpu:
+            cast_listwise_fp16(self.model)
+            self.model.eval().to(self.device)
+            patch_modernbert_triton(self.model.encoder)
+        else:
+            self.model.float().eval().to(self.device)
+
+    @torch.inference_mode()
+    def _score_chunk_guarded(
+        self,
+        query: str,
+        cands: list[str],
+        guard: Callable[[], contextlib.AbstractContextManager[Any]],
+    ) -> tuple[list[float], float]:
+        enc = pack_batch([query], [cands], self.tok, self.specials, self.model.cfg)
+        with guard():
+            raw = self.model(
+                enc["input_ids"].to(self.device),
+                enc["seq_lens"].to(self.device),
+                enc["marker_pos"].to(self.device),
+                enc["span_ids"].to(self.device),
+                enc["slot_mask"].to(self.device),
+                use_triton=self.use_gpu,
+            )[0, : 1 + len(cands)].float().cpu()
+        if not torch.isfinite(raw).all():
+            raise RuntimeError("non-finite logits from listwise model")
+        none_logit = float(raw[0].item())
+        rel = [float(x - none_logit) for x in raw[1:].tolist()]
+        p_none = float(torch.softmax(raw, dim=-1)[0].item())
+        return rel, p_none
+
+    @torch.inference_mode()
+    def _score_gte_guarded(
+        self,
+        query: str,
+        cand_texts: list[str],
+        guard: Callable[[], contextlib.AbstractContextManager[Any]],
+    ) -> list[float]:
+        clean_q = strip_specials(query, self.gte_specials)
+        pairs = [[clean_q, strip_specials(c, self.gte_specials)] for c in cand_texts]
+        out: list[float] = []
+        for start in range(0, len(pairs), _GTE_BATCH_SIZE):
+            enc = self.gte_tok(
+                pairs[start : start + _GTE_BATCH_SIZE],
+                padding=True,
+                truncation=True,
+                max_length=256,
+                split_special_tokens=True,
+                return_tensors="pt",
+            )
+            with guard():
+                ids = enc["input_ids"].to(self.device)
+                mask = enc["attention_mask"].to(self.device)
+                if self.use_gpu:
+                    lens = mask.sum(dim=1).to(torch.int32)
+                    mask_arg: Any = {"full_attention": lens, "sliding_attention": lens}
+                else:
+                    mask_arg = mask
+                h = self.gte_model.model(input_ids=ids, attention_mask=mask_arg)[0]
+                if self.gte_model.config.classifier_pooling == "cls":
+                    pooled = h[:, 0]
+                else:
+                    mf = mask.to(h.dtype).unsqueeze(-1)
+                    pooled = (h * mf).sum(dim=1) / mf.sum(dim=1).clamp_min(1.0)
+                chunk = self.gte_model.classifier(self.gte_model.head(pooled)).view(-1).float().cpu()
+            if not torch.isfinite(chunk).all():
+                raise RuntimeError("non-finite logits from hybrid gte model")
+            out.extend(float(x) for x in chunk.tolist())
+        return out
+
+    @torch.inference_mode()
+    def score(
+        self,
+        query: str,
+        cand_texts: list[str],
+        verb: str | None,
+        guard: Callable[[], contextlib.AbstractContextManager[Any]],
+    ) -> tuple[list[float], list[float], float]:
+        if not cand_texts:
+            return [], [], 1.0
+        q_fmt = format_query(query, None, verb)
+        cap = self.model.cfg.max_cands_per_pass
+        if len(cand_texts) <= cap:
+            lw_rel, _ = self._score_chunk_guarded(q_fmt, cand_texts, guard)
+        else:
+            n_chunks = -(-len(cand_texts) // cap)
+            groups = [list(range(i, len(cand_texts), n_chunks)) for i in range(n_chunks)]
+            lw_rel = [-20.0] * len(cand_texts)
+            winners: list[tuple[int, str]] = []
+            chunk_rels: list[list[float]] = []
+            for g in groups:
+                g_rel, _ = self._score_chunk_guarded(q_fmt, [cand_texts[i] for i in g], guard)
+                chunk_rels.append(g_rel)
+                best_pos = max(range(len(g_rel)), key=lambda j: g_rel[j])
+                winners.append((g[best_pos], cand_texts[g[best_pos]]))
+            win_rel, _ = self._score_chunk_guarded(q_fmt, [t for _, t in winners], guard)
+            for ci, (g, g_rel) in enumerate(zip(groups, chunk_rels)):
+                shift = win_rel[ci] - max(g_rel)
+                for idx, r_val in zip(g, g_rel):
+                    lw_rel[idx] = float(r_val + shift)
+
+        if self.gte_model is not None:
+            gte_rel = self._score_gte_guarded(query, cand_texts, guard)
+            rel = [self.w_lw * a + self.w_gte * b for a, b in zip(lw_rel, gte_rel)]
+        else:
+            rel = lw_rel
+        full = torch.tensor([0.0, *rel], dtype=torch.float32)
+        sm = torch.softmax(full, dim=-1)
+        return [float(p) for p in sm[1:].tolist()], rel, float(sm[0].item())
