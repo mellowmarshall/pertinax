@@ -11,27 +11,16 @@ pub struct ListwiseFit {
 }
 
 fn nll_for(items: &[(Vec<crate::dom::candidates::Candidate>, Vec<f64>, Option<usize>)], cal: ListwiseCal) -> f64 {
-    let (mut p_sum, mut p_n) = (0.0, 0usize);
-    let (mut a_sum, mut a_n) = (0.0, 0usize);
+    let mut total = 0.0;
     for (cands, logits, gold) in items {
         let (probs, p_abs) = listwise_probs(cands, logits, cal);
-        match gold {
-            Some(idx) => {
-                p_sum -= probs[*idx].max(1e-12).ln();
-                p_n += 1;
-            }
-            None => {
-                a_sum -= p_abs.max(1e-12).ln();
-                a_n += 1;
-            }
-        }
+        let p = match gold {
+            Some(idx) => probs[*idx],
+            None => p_abs,
+        };
+        total -= p.max(1e-12).ln();
     }
-    match (p_n, a_n) {
-        (0, 0) => 0.0,
-        (pn, 0) => p_sum / pn as f64,
-        (0, an) => a_sum / an as f64,
-        (pn, an) => 0.5 * (p_sum / pn as f64) + 0.5 * (a_sum / an as f64),
-    }
+    total / items.len().max(1) as f64
 }
 
 pub fn fit_listwise(items: &[ReplayItem]) -> Result<ListwiseFit, String> {
@@ -129,7 +118,7 @@ mod tests {
     }
 
     #[test]
-    fn balanced_nll_resists_ten_to_one_imbalance() {
+    fn natural_prior_calibrates_without_overpenalizing_present() {
         let mut items = Vec::new();
         for _ in 0..100 {
             items.push(item("Save", &["Save", "Cancel"], &[5.0, -2.0], Some(0)));
@@ -140,7 +129,14 @@ mod tests {
         let fit = fit_listwise(&items).unwrap();
         assert!(fit.listwise.valid());
         assert_eq!((fit.n_present, fit.n_absent), (100, 10));
-        assert!(fit.listwise.logit_floor > 1.0, "{fit:?}");
         assert!(fit.listwise.lexical_weight <= 0.75, "{fit:?}");
+        let pres_item = item("Save", &["Save", "Cancel"], &[4.0, -2.0], Some(0));
+        let pres = prepare(&pres_item);
+        let (p_pres, _) = listwise_probs(&pres.cands, &[4.0, -2.0], fit.listwise);
+        assert!(p_pres[0] > 0.90, "p_pres={p_pres:?} fit={fit:?}");
+        let abs_item = item("Missing", &["Cancel", "Back"], &[0.0, -2.0], None);
+        let abs = prepare(&abs_item);
+        let (_, p_abs) = listwise_probs(&abs.cands, &[0.0, -2.0], fit.listwise);
+        assert!(p_abs > 0.40, "p_abs={p_abs} fit={fit:?}");
     }
 }
