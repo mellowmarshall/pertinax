@@ -1,7 +1,7 @@
 use super::calibrate::{MAX_WRONG_UPPER, calibrate_split};
 use super::eval::{evaluate, load_suite};
 use super::mine::{load_demos, mine};
-use super::promote::promote;
+use super::promote::promote_with_limit;
 use super::replay;
 use crate::args::{Args, print_json};
 use crate::bundle::canary::{self, Limits};
@@ -18,7 +18,7 @@ use std::process::ExitCode;
 pub const USAGE: &str = "  domstep rsi mine [--ledger DIR] [--import FILE]... [--out DIR]
   domstep rsi calibrate <fit.jsonl> [--select FILE] [--max-upper P]
   domstep rsi eval <holdout.jsonl> [--bundle ID] [--platt A,B] [--tau-abs X] [--tau-margin Y] [--tau-none Z] [--suite-report FILE]
-  domstep rsi promote <candidate.json | --from-dir DIR> [--holdout FILE] [--suite-report FILE]
+  domstep rsi promote <candidate.json | --from-dir DIR> [--holdout FILE] [--suite-report FILE] [--max-upper P]
   domstep rsi canary [--ledger DIR] [--window N] [--max-delta D] [--min-samples N]";
 
 fn need(p: Option<PathBuf>, what: &str) -> Result<PathBuf, String> {
@@ -125,9 +125,10 @@ fn cmd_promote(a: &Args) -> Result<ExitCode, String> {
     } else {
         draft.eval_summary.suite = suite;
     }
+    let max_upper = a.num("max-upper")?.unwrap_or(MAX_WRONG_UPPER);
     let source = source.filter(|_| draft.adapter_file.is_some());
     let st = Store::open(&bundle_root(a)?)?;
-    let d = promote(&st, draft, source.as_deref())?;
+    let d = promote_with_limit(&st, draft, source.as_deref(), max_upper)?;
     print_json(&d);
     Ok(if d.promoted { ExitCode::SUCCESS } else { ExitCode::from(3) })
 }
