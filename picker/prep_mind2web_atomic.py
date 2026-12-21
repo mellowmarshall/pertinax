@@ -196,24 +196,32 @@ def main() -> None:
     train_pool = [t for t in raw_train if site_of(t) not in tw_sites and site_of(t) not in td_sites]
     pool_sites = sorted({site_of(t) for t in train_pool if t.get("website")})
     rng.shuffle(pool_sites)
-    n_fit = max(1, int(round(len(pool_sites) * args.val_frac)))
-    fit_sites = set(pool_sites[:n_fit])
-    train_sites = set(pool_sites[n_fit:])
+    n_fit_old = max(1, int(round(len(pool_sites) * args.val_frac)))
+    old_fit_sites = set(pool_sites[:n_fit_old])
+    train_sites = set(pool_sites[n_fit_old:])
 
-    # Keep test_domain strictly disjoint from train, fit, and select
-    raw_td = [t for t in raw_td if site_of(t) in td_sites]
+    held_out_sites = sorted(old_fit_sites | tw_sites | td_sites)
+    rng_bal = random.Random(args.seed)
+    rng_bal.shuffle(held_out_sites)
+    n_fit = 15 if len(held_out_sites) >= 43 else max(1, int(round(len(held_out_sites) * 0.21)))
+    n_sel = 28 if len(held_out_sites) >= 43 else max(1, int(round((len(held_out_sites) - n_fit) * 0.5)))
+    fit_sites = set(held_out_sites[:n_fit])
+    sel_sites = set(held_out_sites[n_fit : n_fit + n_sel])
+    cert_sites = set(held_out_sites[n_fit + n_sel :])
+
+    all_tasks_held = [t for t in train_pool if site_of(t) in old_fit_sites] + raw_tw + [t for t in raw_td if site_of(t) in td_sites]
     assert not (train_sites & fit_sites)
-    assert not (train_sites & tw_sites)
-    assert not (train_sites & td_sites)
-    assert not (fit_sites & tw_sites)
-    assert not (fit_sites & td_sites)
-    assert not (tw_sites & td_sites)
+    assert not (train_sites & sel_sites)
+    assert not (train_sites & cert_sites)
+    assert not (fit_sites & sel_sites)
+    assert not (fit_sites & cert_sites)
+    assert not (sel_sites & cert_sites)
 
     splits = {
         "train": [t for t in train_pool if site_of(t) in train_sites],
-        "fit": [t for t in train_pool if site_of(t) in fit_sites],
-        "select": raw_tw,
-        "certify": raw_td,
+        "fit": [t for t in all_tasks_held if site_of(t) in fit_sites],
+        "select": [t for t in all_tasks_held if site_of(t) in sel_sites],
+        "certify": [t for t in all_tasks_held if site_of(t) in cert_sites],
     }
     out_rows: dict[str, list[dict[str, Any]]] = {}
     skipped: Counter[str] = Counter()
@@ -230,7 +238,7 @@ def main() -> None:
         atomic_write_jsonl(args.out_dir / f"mind2web_atomic_{name}.jsonl", rows)
 
     summary = {
-        "sites": {k: len(s) for k, s in [("train", train_sites), ("fit", fit_sites), ("select", tw_sites), ("certify", td_sites)]},
+        "sites": {k: len(s) for k, s in [("train", train_sites), ("fit", fit_sites), ("select", sel_sites), ("certify", cert_sites)]},
         "rows": {k: len(v) for k, v in out_rows.items()},
         "absent_rows": {k: sum(1 for r in v if r.get("absent")) for k, v in out_rows.items()},
         "skipped": dict(skipped),

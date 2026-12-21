@@ -160,11 +160,45 @@ struct Scored {
     margin: f64,
     abst: Option<f64>,
     correct: bool,
+    site: usize,
+}
+
+fn site_boot_upper_95(per_site: &[(u64, u64)]) -> f64 {
+    let k = per_site.len();
+    if k == 0 {
+        return 1.0;
+    }
+    let mut state = 0x9E37_79B9_7F4A_7C15u64;
+    let mut rates = [0.0f64; 400];
+    for r in &mut rates {
+        let (mut ba, mut bw) = (0u64, 0u64);
+        for _ in 0..k {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            let idx = ((state >> 33) as usize) % k;
+            ba += per_site[idx].0;
+            bw += per_site[idx].1;
+        }
+        *r = if ba == 0 { 1.0 } else { bw as f64 / ba as f64 };
+    }
+    rates.sort_by(f64::total_cmp);
+    rates[380]
+}
+
+fn eff_upper(t: &Tally, per_site: &[(u64, u64)]) -> f64 {
+    let row = t.upper();
+    if per_site.len() < 10 { row } else { row.max(site_boot_upper_95(per_site)) }
 }
 
 pub fn search_thresholds_with_policy(items: &[ReplayItem], platt: Platt, listwise: Option<ListwiseCal>, base: Thresholds, max_upper: f64) -> Search {
     let prepared: Vec<Prepared<'_>> = items.iter().map(prepare).collect();
     let n = prepared.len() as u64;
+    let mut site_ids: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for p in &prepared {
+        let key = p.item.origin.as_deref().unwrap_or("");
+        let next = site_ids.len();
+        site_ids.entry(key).or_insert(next);
+    }
+    let n_sites = site_ids.len();
     let zero_policy = Policy { platt, listwise, thresholds: Thresholds { tau_abs: 0.0, tau_margin: 0.0, tau_none: 0.0 }, ..Policy::builtin() };
     let scored: Vec<Scored> = prepared
         .iter()
@@ -181,7 +215,8 @@ pub fn search_thresholds_with_policy(items: &[ReplayItem], platt: Platt, listwis
             if p.confirm_on[top_idx] {
                 return None;
             }
-            Some(Scored { p_top: pick.p, margin: pick.margin, abst: v.abstention, correct: p.item.correct.as_deref() == Some(pick.id.as_str()) })
+            let site = site_ids[p.item.origin.as_deref().unwrap_or("")];
+            Some(Scored { p_top: pick.p, margin: pick.margin, abst: v.abstention, correct: p.item.correct.as_deref() == Some(pick.id.as_str()), site })
         })
         .collect();
 
@@ -195,9 +230,10 @@ pub fn search_thresholds_with_policy(items: &[ReplayItem], platt: Platt, listwis
     }
 
     let min_acc = (n / 2).clamp(1, 50);
-    let mut best: Option<(Thresholds, Tally)> = None;
-    let mut best_emp: Option<(Thresholds, Tally)> = None;
-    let mut best_safe: Option<(Thresholds, Tally)> = None;
+    let mut per_site = vec![(0u64, 0u64); n_sites];
+    let mut best: Option<(Thresholds, Tally, f64)> = None;
+    let mut best_emp: Option<(Thresholds, Tally, f64)> = None;
+    let mut best_safe: Option<(Thresholds, Tally, f64)> = None;
     let mut grid_points = 0;
 
     for &tau_abs in &tau_abs_grid {
@@ -207,48 +243,54 @@ pub fn search_thresholds_with_policy(items: &[ReplayItem], platt: Platt, listwis
                 continue;
             }
             grid_points += 1;
+            per_site.fill((0, 0));
             let mut t = Tally { n, ..Tally::default() };
             for s in &scored {
                 if s.p_top >= tau_none && s.p_top >= tau_abs && s.abst.is_none_or(|a| 1.0 - a >= tau_abs) && s.margin >= tau_margin {
                     t.accepted += 1;
+                    per_site[s.site].0 += 1;
                     if !s.correct {
                         t.wrong += 1;
+                        per_site[s.site].1 += 1;
                     }
                 }
             }
             let th = Thresholds { tau_abs, tau_margin, tau_none };
-            let up = t.upper();
-            if up <= max_upper {
-                let better = match &best {
-                    None => true,
-                    Some((_, b)) => t.accepted > b.accepted || (t.accepted == b.accepted && t.wrong < b.wrong),
-                };
-                if better {
-                    best = Some((th, t));
-                }
-            } else if best.is_none() && t.accepted >= min_acc {
-                let lower_cp = |cur: &Option<(Thresholds, Tally)>| match cur {
-                    None => true,
-                    Some((_, b)) => {
-                        let bu = b.upper();
-                        up + 1e-12 < bu || ((up - bu).abs() <= 1e-12 && t.accepted > b.accepted)
+            let row_up = t.upper();
+            if row_up <= max_upper {
+                let up = eff_upper(&t, &per_site);
+                if up <= max_upper {
+                    let better = match &best {
+                        None => true,
+                        Some((_, b, _)) => t.accepted > b.accepted || (t.accepted == b.accepted && t.wrong < b.wrong),
+                    };
+                    if better {
+                        best = Some((th, t, up));
                     }
+                    continue;
+                }
+            }
+            if best.is_none() && t.accepted >= min_acc {
+                let up = eff_upper(&t, &per_site);
+                let lower_cp = |cur: &Option<(Thresholds, Tally, f64)>| match cur {
+                    None => true,
+                    Some((_, b, bu)) => up + 1e-12 < *bu || ((up - *bu).abs() <= 1e-12 && t.accepted > b.accepted),
                 };
                 if (t.wrong as f64 / t.accepted as f64) <= max_upper && lower_cp(&best_emp) {
-                    best_emp = Some((th, t.clone()));
+                    best_emp = Some((th, t.clone(), up));
                 }
                 if lower_cp(&best_safe) {
-                    best_safe = Some((th, t));
+                    best_safe = Some((th, t, up));
                 }
             }
         }
     }
     let feasible = best.is_some();
-    let (thresholds, tally) = best
-        .or(best_emp)
-        .or(best_safe)
-        .unwrap_or_else(|| (base, tally(&prepared, &Policy { platt, listwise, thresholds: base, ..Policy::builtin() })));
-    Search { thresholds, feasible, wrong_upper_95: tally.upper(), escalation_rate: tally.escalation_rate(), tally, grid_points }
+    let (thresholds, tally, wrong_upper_95) = best.or(best_emp).or(best_safe).unwrap_or_else(|| {
+        let bt = tally(&prepared, &Policy { platt, listwise, thresholds: base, ..Policy::builtin() });
+        (base, bt.clone(), bt.upper())
+    });
+    Search { thresholds, feasible, wrong_upper_95, escalation_rate: tally.escalation_rate(), tally, grid_points }
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -377,5 +419,22 @@ mod tests {
         assert_eq!(s.tally, exact);
         assert_eq!(s.tally.wrong, 0, "{s:?}");
         assert!(s.thresholds.tau_abs > Thresholds::DEFAULT.tau_abs || s.thresholds.tau_margin > Thresholds::DEFAULT.tau_margin, "{s:?}");
+    }
+
+    #[test]
+    fn site_cluster_bound_widens_on_single_bad_site() {
+        let mut per_site = vec![(30u64, 0u64); 19];
+        per_site.push((30, 3));
+        assert!(site_boot_upper_95(&per_site) > 0.005);
+        let mut items = Vec::new();
+        for s in 0..20 {
+            for i in 0..30 {
+                let mut it = item("Save", &["Save", "Cancel"], &[5.0, -3.0], Some(if s == 19 && i < 3 { 1 } else { 0 }));
+                it.origin = Some(format!("site-{s}"));
+                items.push(it);
+            }
+        }
+        let s = search_thresholds(&items, Platt::IDENTITY_SIGMOID, Thresholds::DEFAULT, MAX_WRONG_UPPER);
+        assert!(!s.feasible && s.wrong_upper_95 > MAX_WRONG_UPPER, "{s:?}");
     }
 }
