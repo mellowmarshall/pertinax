@@ -27,11 +27,10 @@ if "--cpu-smoke" in sys.argv or (
     os.environ["ROCR_VISIBLE_DEVICES"] = ""
 
 import torch
-import torch.nn.functional as F
 from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
+from bundle_full import load_bundle, verify_full_reload_parity
 from candidate_norm import default_model_dir, default_train_dir
-from bundle_full import verify_full_reload_parity
 from lora_bundle import (
     attach_lora,
     forward_logits,
@@ -40,6 +39,7 @@ from lora_bundle import (
     write_immutable_bundle,
 )
 from rocm_guard import enforce_kfd_safety, patch_modernbert_triton, preserve_rope_fp32
+from train_losses import collate_multitask, compute_multitask_loss, evaluate_val_full
 from train_optim import build_optimizer_and_scheduler
 
 
@@ -51,7 +51,7 @@ def load_jsonl(path: Path) -> list[dict[str, Any]]:
             if not line:
                 continue
             rec = json.loads(line)
-            if rec.get("query") and rec.get("pos") and rec.get("negs"):
+            if rec.get("query") and rec.get("negs") and (rec.get("pos") or rec.get("absent")):
                 rows.append(rec)
     return rows
 
@@ -116,134 +116,16 @@ def build_training_records(args: argparse.Namespace, rng: random.Random) -> tupl
     rng.shuffle(all_rows)
     if args.max_samples and len(all_rows) > args.max_samples:
         all_rows = all_rows[: args.max_samples]
-    return all_rows, {"failures": 0, "replay": 0, "total": len(all_rows)}
-
-
-def compute_group_loss(
-    logits_fp32: torch.Tensor,
-    group_sizes: list[int],
-    temperature: float,
-    bce_weight: float,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    infonce_terms: list[torch.Tensor] = []
-    bce_terms: list[torch.Tensor] = []
-    offset = 0
-    for g in group_sizes:
-        seg = logits_fp32[offset : offset + g]
-        offset += g
-        pos_bce = F.binary_cross_entropy_with_logits(seg[0], torch.ones_like(seg[0]))
-        if g > 1:
-            target = torch.zeros((1,), device=seg.device, dtype=torch.long)
-            infonce_terms.append(F.cross_entropy((seg / temperature).unsqueeze(0), target))
-            neg_bce = F.binary_cross_entropy_with_logits(seg[1:], torch.zeros_like(seg[1:]))
-            bce_terms.append(0.5 * (pos_bce + neg_bce))
-        else:
-            bce_terms.append(pos_bce)
-    loss_ce = torch.stack(infonce_terms).mean() if infonce_terms else torch.zeros((), device=logits_fp32.device)
-    loss_bce = torch.stack(bce_terms).mean() if bce_terms else torch.zeros((), device=logits_fp32.device)
-    return loss_ce + bce_weight * loss_bce, loss_ce, loss_bce
-
-
-def _collate_batch(
-    records: list[dict[str, Any]],
-    tokenizer: Any,
-    max_length: int,
-    max_negs: int,
-    rng: random.Random,
-) -> tuple[dict[str, torch.Tensor], list[int]]:
-    pairs: list[list[str]] = []
-    group_sizes: list[int] = []
-    for rec in records:
-        raw_negs = list(rec["negs"])
-        if max_negs <= 0:
-            negs: list[str] = []
-        elif len(raw_negs) > max_negs:
-            negs = [raw_negs[0]] + rng.sample(raw_negs[1:], max_negs - 1)
-        else:
-            negs = raw_negs
-        pairs.append([rec["query"], rec["pos"]])
-        for n in negs:
-            pairs.append([rec["query"], n])
-        group_sizes.append(1 + len(negs))
-    enc = tokenizer(
-        pairs,
-        padding=True,
-        truncation=True,
-        max_length=max_length,
-        split_special_tokens=True,
-        return_tensors="pt",
-    )
-    return enc, group_sizes
-
-
-def _auroc(pos_vals: list[float], neg_vals: list[float]) -> float:
-    if not pos_vals or not neg_vals:
-        return 0.0
-    wins = 0.0
-    for p in pos_vals:
-        for n in neg_vals:
-            if p > n:
-                wins += 1.0
-            elif p == n:
-                wins += 0.5
-    return wins / float(len(pos_vals) * len(neg_vals))
-
-
-def evaluate_val(
-    model: torch.nn.Module,
-    val_rows: list[dict[str, Any]],
-    tokenizer: Any,
-    device: torch.device,
-    use_triton: bool,
-    batch_size: int,
-    max_length: int,
-    max_negs: int,
-    temperature: float,
-    bce_weight: float,
-    seed: int,
-) -> dict[str, Any]:
-    if not val_rows:
-        return {}
-    rng = random.Random(seed)
-    model.eval()
-    losses: list[float] = []
-    hits = 0
-    present_scores: list[float] = []
-    absent_scores: list[float] = []
-    amp_ctx = (lambda: torch.amp.autocast("cuda", dtype=torch.float16)) if use_triton else contextlib.nullcontext
-    with torch.inference_mode():
-        for start in range(0, len(val_rows), batch_size):
-            batch = val_rows[start : start + batch_size]
-            enc, g_sizes = _collate_batch(batch, tokenizer, max_length, max_negs, rng)
-            ids = enc["input_ids"].to(device)
-            mask = enc["attention_mask"].to(device)
-            with amp_ctx():
-                logits = forward_logits(model, ids, mask, use_triton)
-                loss, _, _ = compute_group_loss(logits, g_sizes, temperature, bce_weight)
-            losses.append(float(loss.item()))
-            offset = 0
-            for g in g_sizes:
-                seg = logits[offset : offset + g].cpu()
-                offset += g
-                present_scores.append(float(seg.max().item()))
-                if g > 1:
-                    neg_max = float(seg[1:].max().item())
-                    absent_scores.append(neg_max)
-                    hits += int(float(seg[0].item()) > neg_max)
-                else:
-                    hits += int(float(seg[0].item()) > 0.0)
-    return {
-        "val_n": len(val_rows),
-        "val_loss": round(sum(losses) / max(1, len(losses)), 6),
-        "val_top1": round(hits / max(1, len(val_rows)), 4),
-        "val_absent_auroc": round(_auroc(present_scores, absent_scores), 4),
-    }
+    absent_n = sum(1 for r in all_rows if r.get("absent"))
+    distill_n = sum(1 for r in all_rows if r.get("teacher_probs"))
+    return all_rows, {"failures": 0, "replay": 0, "absent": absent_n, "distill": distill_n, "total": len(all_rows)}
 
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Train ModernBERT DOM picker (LoRA RSI or full fine-tune).")
     p.add_argument("--mode", choices=("lora", "full"), default="lora")
     p.add_argument("--base-model", type=Path, default=default_model_dir() / "gte-reranker-modernbert-base")
+    p.add_argument("--init-bundle", type=Path, default=None)
     p.add_argument("--out-dir", type=Path, default=None)
     p.add_argument("--failures", type=Path, action="append", default=[])
     p.add_argument("--replay", type=Path, action="append", default=[])
@@ -263,6 +145,9 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--weight-decay", type=float, default=None)
     p.add_argument("--temperature", type=float, default=1.0)
     p.add_argument("--bce-weight", type=float, default=0.5)
+    p.add_argument("--margin-weight", type=float, default=0.2)
+    p.add_argument("--kl-weight", type=float, default=0.3)
+    p.add_argument("--eval-quarter", action="store_true")
     p.add_argument("--max-samples", type=int, default=0)
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--device", choices=("auto", "cuda", "cpu"), default="auto")
@@ -313,6 +198,11 @@ def main() -> None:
 
     tokenizer = AutoTokenizer.from_pretrained(str(args.base_model), local_files_only=True)
     model = AutoModelForSequenceClassification.from_pretrained(str(args.base_model), local_files_only=True).float()
+    init_from = None
+    if args.init_bundle is not None:
+        init_bid, init_mode = load_bundle(model, args.init_bundle, args.base_model.name)
+        init_from = f"{init_bid}:{init_mode}"
+        print(f"[init] warm-started from {init_from}", flush=True)
     preserve_rope_fp32(model)
 
     if args.mode == "lora":
@@ -327,7 +217,9 @@ def main() -> None:
 
     steps_per_epoch = math.ceil(len(records) / max(1, args.batch_size))
     total_steps = max(1, steps_per_epoch * args.epochs)
-    half_epoch_step = max(1, steps_per_epoch // 2) if steps_per_epoch >= 4 else 0
+    eval_every = 0
+    if val_rows and steps_per_epoch >= 4:
+        eval_every = max(1, steps_per_epoch // (4 if args.eval_quarter else 2))
     opt, sched, trainable = build_optimizer_and_scheduler(
         model, args.mode, args.lr, args.weight_decay, args.llrd, args.warmup_ratio, total_steps, use_cuda
     )
@@ -348,8 +240,8 @@ def main() -> None:
 
     def _run_val_check(label: str, ep_loss_avg: float) -> None:
         nonlocal best_score, best_state, best_step
-        ep_val = evaluate_val(
-            model, val_rows, tokenizer, device, use_cuda, args.batch_size, args.max_length, args.max_negs, args.temperature, args.bce_weight, args.seed + 7
+        ep_val = evaluate_val_full(
+            model, val_rows, tokenizer, device, use_cuda, args.max_length, args.temperature, args.bce_weight
         )
         info = {"eval_at": label, "step": len(loss_history), "train_loss": round(ep_loss_avg, 6), "overflows": overflows, **ep_val}
         epoch_metrics.append(info)
@@ -370,7 +262,9 @@ def main() -> None:
         for start in range(0, len(epoch_rows), args.batch_size):
             ep_step += 1
             batch = epoch_rows[start : start + args.batch_size]
-            enc, g_sizes = _collate_batch(batch, tokenizer, args.max_length, args.max_negs, rng)
+            enc, g_sizes, meta = collate_multitask(batch, tokenizer, args.max_length, args.max_negs, rng)
+            if not g_sizes:
+                continue
             if probe_enc is None:
                 probe_enc = enc
             ids = enc["input_ids"].to(device)
@@ -379,7 +273,10 @@ def main() -> None:
             opt.zero_grad(set_to_none=True)
             with amp_ctx():
                 logits = forward_logits(model, ids, mask, use_cuda)
-                loss, _, _ = compute_group_loss(logits, g_sizes, args.temperature, args.bce_weight)
+                loss, _, _ = compute_multitask_loss(
+                    logits, g_sizes, meta, args.temperature, args.bce_weight,
+                    margin_weight=args.margin_weight, kl_weight=args.kl_weight,
+                )
             if not torch.isfinite(loss):
                 raise RuntimeError(f"Non-finite loss at epoch={epoch} step={len(loss_history)}")
             if scaler is not None:
@@ -413,24 +310,26 @@ def main() -> None:
                     f"scale={scale_s:.0f} overflows={overflows} peak_vram_mb={vram:.0f}",
                     flush=True,
                 )
-            if half_epoch_step and ep_step == half_epoch_step and val_rows:
-                _run_val_check(f"{epoch + 0.5:.1f}", sum(ep_losses) / max(1, len(ep_losses)))
+            if eval_every and ep_step % eval_every == 0 and ep_step < steps_per_epoch:
+                frac = epoch + ep_step / steps_per_epoch
+                _run_val_check(f"{frac:.2f}", sum(ep_losses) / max(1, len(ep_losses)))
                 model.train()
-        _run_val_check(f"{epoch + 1}.0", sum(ep_losses) / max(1, len(ep_losses)))
+        _run_val_check(f"{epoch + 1}.00", sum(ep_losses) / max(1, len(ep_losses)))
 
     if best_state is not None:
         params = dict(model.named_parameters())
         for n, t in best_state.items():
             params[n].data.copy_(t.to(device=params[n].device, dtype=params[n].dtype))
 
-    val_metrics = evaluate_val(
-        model, val_rows, tokenizer, device, use_cuda, args.batch_size, args.max_length, args.max_negs, args.temperature, args.bce_weight, args.seed + 7
+    val_metrics = evaluate_val_full(
+        model, val_rows, tokenizer, device, use_cuda, args.max_length, args.temperature, args.bce_weight
     )
     elapsed_s = time.perf_counter() - t0
     peak_vram_mb = round(torch.cuda.max_memory_allocated() / (1024 * 1024), 1) if use_cuda else 0.0
     out_dir = args.out_dir or (default_train_dir() / "bundles" / f"picker-{args.mode}-{'smoke' if args.cpu_smoke else int(time.time())}")
     metrics: dict[str, Any] = {
         "mode": args.mode,
+        "init_from": init_from,
         "device": str(device),
         "base_model": args.base_model.name,
         "data": data_counts,
@@ -441,8 +340,8 @@ def main() -> None:
         "llrd": args.llrd,
         "weight_decay": args.weight_decay,
         "warmup_ratio": args.warmup_ratio,
-        "lora_r": args.lora_r,
-        "lora_alpha": args.lora_alpha,
+        "margin_weight": args.margin_weight,
+        "kl_weight": args.kl_weight,
         "max_length": args.max_length,
         "trainable_params": sum(p.numel() for p in trainable),
         "loss_start": loss_history[0],

@@ -1,7 +1,7 @@
 use super::listwise::{ListwiseFit, fit_listwise};
 use super::replay::{Outcome, Prepared, ReplayItem, prepare};
 use super::stats::clopper_pearson_upper_95;
-use crate::pick::gate::{Family, ListwiseCal, Platt, Thresholds, raw_values};
+use crate::pick::gate::{self, Family, ListwiseCal, Platt, Thresholds, raw_values};
 use crate::pick::policy::Policy;
 use serde::Serialize;
 
@@ -155,30 +155,99 @@ pub fn search_thresholds(items: &[ReplayItem], platt: Platt, base: Thresholds, m
     search_thresholds_with_policy(items, platt, None, base, max_upper)
 }
 
+struct Scored {
+    p_top: f64,
+    margin: f64,
+    abst: Option<f64>,
+    correct: bool,
+}
+
 pub fn search_thresholds_with_policy(items: &[ReplayItem], platt: Platt, listwise: Option<ListwiseCal>, base: Thresholds, max_upper: f64) -> Search {
     let prepared: Vec<Prepared<'_>> = items.iter().map(prepare).collect();
-    let mut best: Option<(Thresholds, Tally)> = None;
-    let mut grid_points = 0;
+    let n = prepared.len() as u64;
+    let zero_policy = Policy { platt, listwise, thresholds: Thresholds { tau_abs: 0.0, tau_margin: 0.0, tau_none: 0.0 }, ..Policy::builtin() };
+    let scored: Vec<Scored> = prepared
+        .iter()
+        .filter_map(|p| {
+            if p.confirm_pre || p.cands.is_empty() {
+                return None;
+            }
+            let v = gate::decide(&p.cands, &p.item.response, p.item.within.is_some(), &zero_policy);
+            if !v.accept {
+                return None;
+            }
+            let pick = v.would_pick?;
+            let top_idx = p.cands.iter().position(|c| c.id == pick.id)?;
+            if p.confirm_on[top_idx] {
+                return None;
+            }
+            Some(Scored { p_top: pick.p, margin: pick.margin, abst: v.abstention, correct: p.item.correct.as_deref() == Some(pick.id.as_str()) })
+        })
+        .collect();
+
+    let mut tau_abs_grid = vec![0.998, 0.995, 0.993];
     for ai in (50..=99).rev() {
-        for mi in 0..=12 {
-            let th = Thresholds { tau_abs: ai as f64 / 100.0, tau_margin: mi as f64 * 0.05, tau_none: base.tau_none.min(ai as f64 / 100.0 - 0.01) };
-            grid_points += 1;
-            let policy = Policy { platt, listwise, thresholds: th, ..Policy::builtin() };
-            let t = tally(&prepared, &policy);
-            if t.upper() > max_upper {
+        tau_abs_grid.push(ai as f64 / 100.0);
+    }
+    let mut tau_margin_grid = vec![0.98, 0.97];
+    for mi in (0..=19).rev() {
+        tau_margin_grid.push(mi as f64 * 0.05);
+    }
+
+    let min_acc = (n / 2).clamp(1, 50);
+    let mut best: Option<(Thresholds, Tally)> = None;
+    let mut best_emp: Option<(Thresholds, Tally)> = None;
+    let mut best_safe: Option<(Thresholds, Tally)> = None;
+    let mut grid_points = 0;
+
+    for &tau_abs in &tau_abs_grid {
+        let tau_none = base.tau_none.min(tau_abs - 0.01);
+        for &tau_margin in &tau_margin_grid {
+            if tau_margin > tau_abs {
                 continue;
             }
-            let better = match &best {
-                None => true,
-                Some((_, b)) => t.accepted > b.accepted || (t.accepted == b.accepted && t.wrong < b.wrong),
-            };
-            if better {
-                best = Some((th, t));
+            grid_points += 1;
+            let mut t = Tally { n, ..Tally::default() };
+            for s in &scored {
+                if s.p_top >= tau_none && s.p_top >= tau_abs && s.abst.is_none_or(|a| 1.0 - a >= tau_abs) && s.margin >= tau_margin {
+                    t.accepted += 1;
+                    if !s.correct {
+                        t.wrong += 1;
+                    }
+                }
+            }
+            let th = Thresholds { tau_abs, tau_margin, tau_none };
+            let up = t.upper();
+            if up <= max_upper {
+                let better = match &best {
+                    None => true,
+                    Some((_, b)) => t.accepted > b.accepted || (t.accepted == b.accepted && t.wrong < b.wrong),
+                };
+                if better {
+                    best = Some((th, t));
+                }
+            } else if best.is_none() && t.accepted >= min_acc {
+                let lower_cp = |cur: &Option<(Thresholds, Tally)>| match cur {
+                    None => true,
+                    Some((_, b)) => {
+                        let bu = b.upper();
+                        up + 1e-12 < bu || ((up - bu).abs() <= 1e-12 && t.accepted > b.accepted)
+                    }
+                };
+                if (t.wrong as f64 / t.accepted as f64) <= max_upper && lower_cp(&best_emp) {
+                    best_emp = Some((th, t.clone()));
+                }
+                if lower_cp(&best_safe) {
+                    best_safe = Some((th, t));
+                }
             }
         }
     }
     let feasible = best.is_some();
-    let (thresholds, tally) = best.unwrap_or_else(|| (base, tally(&prepared, &Policy { platt, listwise, thresholds: base, ..Policy::builtin() })));
+    let (thresholds, tally) = best
+        .or(best_emp)
+        .or(best_safe)
+        .unwrap_or_else(|| (base, tally(&prepared, &Policy { platt, listwise, thresholds: base, ..Policy::builtin() })));
     Search { thresholds, feasible, wrong_upper_95: tally.upper(), escalation_rate: tally.escalation_rate(), tally, grid_points }
 }
 
@@ -289,5 +358,24 @@ mod tests {
         let cal = calibrate(&items, MAX_WRONG_UPPER).unwrap();
         assert!(cal.fit.is_none() && cal.search.feasible && cal.search.tally.accepted == 400, "{cal:?}");
         assert!(calibrate(&[], MAX_WRONG_UPPER).is_err());
+    }
+
+    #[test]
+    fn small_select_tightens_instead_of_falling_back_to_default() {
+        let mut items = Vec::new();
+        for _ in 0..90 {
+            items.push(item("Save", &["Save", "Cancel"], &[5.0, -3.0], Some(0)));
+        }
+        for _ in 0..30 {
+            items.push(item("Save", &["Save", "Cancel"], &[1.8, -0.2], Some(1)));
+        }
+        let platt = Platt::IDENTITY_SIGMOID;
+        let s = search_thresholds(&items, platt, Thresholds::DEFAULT, MAX_WRONG_UPPER);
+        assert!(!s.feasible, "{s:?}");
+        let prepared: Vec<_> = items.iter().map(prepare).collect();
+        let exact = tally(&prepared, &Policy { platt, listwise: None, thresholds: s.thresholds, ..Policy::builtin() });
+        assert_eq!(s.tally, exact);
+        assert_eq!(s.tally.wrong, 0, "{s:?}");
+        assert!(s.thresholds.tau_abs > Thresholds::DEFAULT.tau_abs || s.thresholds.tau_margin > Thresholds::DEFAULT.tau_margin, "{s:?}");
     }
 }
