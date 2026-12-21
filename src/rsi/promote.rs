@@ -1,3 +1,4 @@
+#[cfg(test)]
 use super::calibrate::MAX_WRONG_UPPER;
 use super::stats::clopper_pearson_upper_95;
 use crate::bundle::manifest::{EvalSummary, Manifest};
@@ -6,7 +7,16 @@ use serde::Serialize;
 use std::path::Path;
 
 pub const SUITE_MIN_AUTO_STEPS: u64 = 300;
+const MAX_LIMIT: f64 = 0.15;
 const EPS: f64 = 1e-12;
+
+fn valid_limit(limit: f64) -> Result<f64, String> {
+    if limit.is_finite() && limit > 0.0 && limit <= MAX_LIMIT {
+        Ok(limit)
+    } else {
+        Err(format!("--max-upper must be in (0, {MAX_LIMIT}]"))
+    }
+}
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Check {
@@ -27,7 +37,12 @@ fn check(name: &'static str, pass: bool, detail: String) -> Check {
     Check { name, pass, detail }
 }
 
+#[cfg(test)]
 pub fn gate(cand: &EvalSummary, base: &EvalSummary, frozen: Option<&Frozen>) -> Vec<Check> {
+    gate_with_limit(cand, base, frozen, MAX_WRONG_UPPER)
+}
+
+pub fn gate_with_limit(cand: &EvalSummary, base: &EvalSummary, frozen: Option<&Frozen>, max_wrong_upper: f64) -> Vec<Check> {
     let valid = cand.promotable();
     let cp = clopper_pearson_upper_95(cand.wrong_accepts, cand.auto_accepted);
     let suite_zero = cand.wrong_accepts == 0 && cand.suite.as_ref().is_some_and(|s| s.wrong == 0 && s.auto_steps >= SUITE_MIN_AUTO_STEPS);
@@ -45,8 +60,8 @@ pub fn gate(cand: &EvalSummary, base: &EvalSummary, frozen: Option<&Frozen>) -> 
         ),
         check(
             "wrong_accept_bound",
-            cp <= MAX_WRONG_UPPER || suite_zero,
-            format!("cp_upper_95={cp:.5} recomputed from {} wrong / {} auto; suite_zero_wrong={suite_zero}", cand.wrong_accepts, cand.auto_accepted),
+            cp <= max_wrong_upper || suite_zero,
+            format!("cp_upper_95={cp:.5} recomputed from {} wrong / {} auto (limit {max_wrong_upper:.4}); suite_zero_wrong={suite_zero}", cand.wrong_accepts, cand.auto_accepted),
         ),
         check(
             "accuracy",
@@ -66,12 +81,18 @@ pub fn gate(cand: &EvalSummary, base: &EvalSummary, frozen: Option<&Frozen>) -> 
     ]
 }
 
+#[cfg(test)]
 pub fn promote(store: &Store, draft: Manifest, source: Option<&Path>) -> Result<Decision, String> {
+    promote_with_limit(store, draft, source, MAX_WRONG_UPPER)
+}
+
+pub fn promote_with_limit(store: &Store, draft: Manifest, source: Option<&Path>, max_wrong_upper: f64) -> Result<Decision, String> {
+    let limit = valid_limit(max_wrong_upper)?;
     let tx = store.txn()?;
     let current = tx.store().current()?;
     let base = current.as_ref().map(|m| m.eval_summary.clone()).unwrap_or_else(EvalSummary::floor);
     let frozen = tx.store().frozen();
-    let checks = gate(&draft.eval_summary, &base, frozen.as_ref());
+    let checks = gate_with_limit(&draft.eval_summary, &base, frozen.as_ref(), limit);
     let pass = checks.iter().all(|c| c.pass);
     let created = tx.create(draft, source)?;
     let mut d = Decision { candidate: created.id.clone(), baseline: current.map(|m| m.id), promoted: false, checks };
@@ -182,5 +203,29 @@ mod tests {
         c.escalation_rate += 0.01;
         assert_eq!(failing(&c, &base), vec!["escalation"]);
         assert!(failing(&base, &EvalSummary::floor()).is_empty());
+    }
+
+    #[test]
+    fn promote_with_limit_bounds_arg_and_keeps_confirm_hard_gate() {
+        let root = scratch("promote-limit");
+        let st = Store::open(&root).unwrap();
+        for bad in [0.0, -0.01, 0.20, f64::NAN] {
+            assert!(promote_with_limit(&st, strong("bad"), None, bad).is_err(), "bad={bad}");
+        }
+        let mut c = strong("rev-ok");
+        c.eval_summary.auto_accepted = 1000;
+        c.eval_summary.wrong_accepts = 45;
+        c.eval_summary.wrong_accept_rate = 0.045;
+        c.eval_summary.clopper_pearson_upper_95 = clopper_pearson_upper_95(45, 1000);
+        assert!(!promote_with_limit(&st, c.clone(), None, MAX_WRONG_UPPER).unwrap().promoted);
+        c.id = "rev-ok-2".into();
+        assert!(promote_with_limit(&st, c.clone(), None, 0.08).unwrap().promoted);
+        let mut miss = c;
+        miss.id = "rev-miss".into();
+        miss.eval_summary.confirm_misses = 1;
+        miss.eval_summary.confirm_recall = 39.0 / 40.0;
+        let d = promote_with_limit(&st, miss, None, 0.08).unwrap();
+        assert!(!d.promoted && d.checks.iter().any(|k| k.name == "confirm_recall" && !k.pass));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
