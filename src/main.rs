@@ -91,6 +91,9 @@ fn cmd_run(a: &Args) -> Result<ExitCode, String> {
     let mut plan = Plan::parse(&src, path.ends_with(".toml"))?;
     plan.auto_accept |= a.has("auto-accept");
     plan.allow_origins.extend(a.all("allow"));
+    if let Some(n) = a.get("retries") {
+        plan.max_retries = n.parse::<u8>().map_err(|_| "invalid --retries".to_string())?.min(3);
+    }
     let mut ledger = match open_ledger() {
         Ok(l) => l,
         Err(code) => return Ok(code),

@@ -218,11 +218,94 @@ fn delivered_iframe_click_is_never_redelivered() {
 #[test]
 fn activation_failures_never_fall_back_to_forced_trusted_clicks() {
     let (r, tab) = run_tab(json!([{"verb": "click", "target": "e5"}]), BackgroundTab { activate_reply: json!("not_actionable"), ..BackgroundTab::default() });
-    assert_eq!((reason(&r), tab.forced.len(), tab.activations), (Some(Reason::ToolError), 0, 1));
+    assert_eq!((reason(&r), tab.forced.len(), tab.activations, r.steps[0].attempts), (Some(Reason::ToolError), 0, 2, Some(2)));
     let (r, tab) = run_tab(json!([{"verb": "click", "target": "e5"}]), BackgroundTab { activate_reply: json!({"err": "Execution context was destroyed"}), ..BackgroundTab::default() });
     assert_eq!((reason(&r), tab.forced.len(), tab.activations), (Some(Reason::ToolError), 0, 1));
     let (r, tab) = run_tab(json!([{"verb": "click", "target": "e5"}]), BackgroundTab { frames: true, activate_reply: json!({"err": "Execution context was destroyed"}), ..BackgroundTab::default() });
     assert_eq!((reason(&r), tab.forced.len(), tab.activations), (Some(Reason::ToolError), 1, 1), "fallback error is not retried");
+}
+
+#[test]
+fn moving_not_actionable_target_recalcs_and_confirms_on_attempt_two() {
+    struct MovingTab {
+        activations: usize,
+        saved: bool,
+    }
+    impl Driver for MovingTab {
+        fn call(&mut self, tool: &str, args: Value, _timeout_ms: u64) -> Result<ToolOutput, ClientError> {
+            let ok = |v: Value| Ok(ToolOutput { text: String::new(), structured: Some(json!({"value": v})), is_error: false });
+            let expr = args["expression"].as_str().unwrap_or_default();
+            match tool {
+                "snapshot" => {
+                    let s = if self.saved { BEFORE.replace("status \"Idle\"", "status \"Billing saved\"") } else { BEFORE.to_string() };
+                    Ok(ToolOutput { text: s, structured: None, is_error: false })
+                }
+                "eval" if expr.contains("requestAnimationFrame") => ok(json!({"connected": true, "visible": true, "enabled": true, "uncovered": true, "stable": true, "frames": false})),
+                "eval" if expr.contains("e.click()") => {
+                    self.activations += 1;
+                    if self.activations == 1 {
+                        return ok(json!("not_actionable"));
+                    }
+                    self.saved = true;
+                    ok(json!("done"))
+                }
+                "eval" => ok(json!(URL)),
+                other => Err(ClientError::Protocol(format!("unexpected {other}"))),
+            }
+        }
+    }
+    let mut tab = MovingTab { activations: 0, saved: false };
+    let mut picker = FakePicker;
+    let plan: Plan = serde_json::from_value(json!({"tab": "1", "steps": [{"verb": "click", "target": "e5", "expect": {"text": "Billing saved"}}]})).unwrap();
+    let mut e = Engine::new(&mut tab, &mut picker, &NoHint, None, Policy::builtin());
+    e.retry_settle_ms = 0;
+    let r = e.run(&plan);
+    assert_eq!((r.completed, r.halted_at, r.steps[0].outcome, r.steps[0].attempts, tab.activations), (1, None, Some(Outcome::Confirmed), Some(2), 2));
+}
+
+#[test]
+fn plan_max_retries_recovers_no_effect_and_confirm_never_retries() {
+    struct RerenderTab {
+        clicks: usize,
+        saved: bool,
+    }
+    impl Driver for RerenderTab {
+        fn call(&mut self, tool: &str, args: Value, _timeout_ms: u64) -> Result<ToolOutput, ClientError> {
+            let ok = |v: Value| Ok(ToolOutput { text: String::new(), structured: Some(json!({"value": v})), is_error: false });
+            let expr = args["expression"].as_str().unwrap_or_default();
+            match tool {
+                "snapshot" => {
+                    let s = if self.saved { BEFORE.replace("status \"Idle\"", "status \"Billing saved\"") } else { BEFORE.to_string() };
+                    Ok(ToolOutput { text: s, structured: None, is_error: false })
+                }
+                "eval" if expr.contains("requestAnimationFrame") => ok(json!({"connected": true, "visible": true, "enabled": true, "uncovered": true, "stable": true, "frames": false})),
+                "eval" if expr.contains("e.click()") => {
+                    self.clicks += 1;
+                    if self.clicks == 2 {
+                        self.saved = true;
+                    }
+                    ok(json!("done"))
+                }
+                "eval" => ok(json!(URL)),
+                other => Err(ClientError::Protocol(format!("unexpected {other}"))),
+            }
+        }
+    }
+    let mut tab = RerenderTab { clicks: 0, saved: false };
+    let mut picker = FakePicker;
+    let plan: Plan = serde_json::from_value(json!({"tab": "1", "auto_accept": true, "allow_origins": [URL], "max_retries": 1, "steps": [{"verb": "click", "target": "e5", "expect": {"text": "Billing saved"}}]})).unwrap();
+    let mut e = Engine::new(&mut tab, &mut picker, &NoHint, None, Policy::builtin());
+    e.retry_settle_ms = 0;
+    let r = e.run(&plan);
+    assert_eq!((r.completed, r.steps[0].outcome, r.steps[0].attempts, tab.clicks), (1, Some(Outcome::Confirmed), Some(2), 2));
+
+    let mut tab = BackgroundTab::default();
+    let mut picker = FakePicker;
+    let confirm: Plan = serde_json::from_value(json!({"tab": "1", "auto_accept": true, "allow_origins": [URL], "max_retries": 3, "steps": [{"verb": "click", "target": "e6"}]})).unwrap();
+    let mut e = Engine::new(&mut tab, &mut picker, &NoHint, None, Policy::builtin());
+    e.retry_settle_ms = 0;
+    let r = e.run(&confirm);
+    assert_eq!((reason(&r), r.steps[0].attempts, tab.activations), (Some(Reason::ConfirmRequired), None, 0));
 }
 
 #[test]

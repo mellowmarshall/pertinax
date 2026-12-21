@@ -155,11 +155,17 @@ pub struct Plan {
     pub auto_accept: bool,
     #[serde(default)]
     pub allow_origins: Vec<String>,
+    #[serde(default)]
+    pub max_retries: u8,
     #[serde(default, alias = "step")]
     pub steps: Vec<Step>,
 }
 
 impl Plan {
+    pub fn retries(&self) -> u8 {
+        self.max_retries.min(3)
+    }
+
     pub fn parse(src: &str, is_toml: bool) -> Result<Plan, String> {
         if is_toml {
             toml::from_str(src).map_err(|e| e.to_string())
