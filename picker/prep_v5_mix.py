@@ -44,6 +44,16 @@ _DESKTOP_ORIGINS = frozenset(
 )
 
 
+def _web_hosts(rows: list[dict[str, Any]]) -> set[str]:
+    out: set[str] = set()
+    for r in rows:
+        orig = str(r.get("origin") or "").lower()
+        if not orig or orig in _DESKTOP_ORIGINS or orig.startswith("weblinx:") or r.get("bench") == "ubuntu":
+            continue
+        out.update(host_keys(orig))
+    return out
+
+
 def _sha256_file(path: Path) -> str:
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -187,7 +197,7 @@ def _build_certify_v2_clean(src: Path, dst: Path) -> dict[str, int]:
     }
 
 
-def _audit_leakage(train_rows: list[dict[str, Any]], norm: Path) -> dict[str, int]:
+def _audit_leakage(train_rows: list[dict[str, Any]], dev_rows: list[dict[str, Any]], norm: Path) -> dict[str, int]:
     eval_hosts: set[str] = set()
     for name in (
         "mind2web_atomic_bal_fit.jsonl",
@@ -198,21 +208,24 @@ def _audit_leakage(train_rows: list[dict[str, Any]], norm: Path) -> dict[str, in
     ):
         for r in _load(norm / name):
             eval_hosts.update(host_keys(str(r.get("origin") or "")))
-    train_web_hosts: set[str] = set()
-    for r in train_rows:
-        orig = str(r.get("origin") or "").lower()
-        if orig in _DESKTOP_ORIGINS or orig.startswith("weblinx:") or r.get("bench") in ("ubuntu", "helium"):
-            continue
-        train_web_hosts.update(host_keys(orig))
+    train_web_hosts = _web_hosts(train_rows)
+    dev_web_hosts = _web_hosts(dev_rows)
     web_overlap = sorted(train_web_hosts & eval_hosts)
+    dev_overlap = sorted(train_web_hosts & dev_web_hosts)
     test_trajs = {str(r.get("trajectory_id") or "") for r in _load(norm / "ubuntu_atspi_test.jsonl") if r.get("trajectory_id")}
     train_trajs = {str(r.get("trajectory_id") or "") for r in train_rows if r.get("bench") == "ubuntu" and r.get("trajectory_id")}
     traj_overlap = sorted(train_trajs & test_trajs)
     if web_overlap:
         raise RuntimeError(f"Leakage audit failed: {len(web_overlap)} web overlaps: {web_overlap[:10]}")
+    if dev_overlap:
+        raise RuntimeError(f"Dev leakage audit failed: {len(dev_overlap)} dev overlaps: {dev_overlap[:10]}")
     if traj_overlap:
         raise RuntimeError(f"Leakage audit failed: {len(traj_overlap)} ubuntu trajectory overlaps")
-    return {"web_origin_overlap": len(web_overlap), "ubuntu_traj_overlap": len(traj_overlap)}
+    return {
+        "web_origin_overlap": len(web_overlap),
+        "dev_val_web_overlap": len(dev_overlap),
+        "ubuntu_traj_overlap": len(traj_overlap),
+    }
 
 
 def main() -> None:
@@ -256,14 +269,32 @@ def main() -> None:
     atomic_sites = sorted({str(r.get("origin") or "") for r in atomic_all if r.get("origin")})
     rng.shuffle(atomic_sites)
     dev_sites = set(atomic_sites[:6])
-    atomic_tr = [r for r in atomic_all if r.get("origin") not in dev_sites]
     atomic_dev = [{**r, "bench": "atomic_dev"} for r in atomic_all if r.get("origin") in dev_sites]
 
-    m2w_goal_tr, drop_m2w = _drop_sealed(_clean_list(_load(norm / "mind2web_train.jsonl"), "m2w_goal"))
-    wc_tr, drop_wc = _drop_sealed(_clean_list(_load(norm / "webchain_train_split.jsonl"), "webchain"))
-    wl_tr, drop_wl = _drop_sealed(_clean_list(_filter_weblinx_v5(_load(norm / "weblinx_train.jsonl")), "weblinx"))
+    wl_val, _ = _drop_sealed(_clean_list(_filter_weblinx_v5(_load(norm / "weblinx_val.jsonl")), "weblinx_val"))
+    wc_val, drop_wc_val = _drop_sealed(_clean_list(_load(norm / "webchain_val.jsonl"), "webchain_val"))
+    ub_val = _clean_list(_load(norm / "ubuntu_atspi_clean_val.jsonl"), "ubuntu_val")
+    dev_hosts = _web_hosts(atomic_dev) | _web_hosts(wc_val) | _web_hosts(wl_val)
+
+    def _drop_hosts(rows: list[dict[str, Any]], blocked: set[str]) -> tuple[list[dict[str, Any]], int]:
+        kept, dropped = [], 0
+        for r in rows:
+            if host_keys(str(r.get("origin") or "")) & blocked:
+                dropped += 1
+                continue
+            kept.append(r)
+        return kept, dropped
+
+    atomic_tr, drop_at_dev = _drop_hosts([r for r in atomic_all if r.get("origin") not in dev_sites], dev_hosts)
+    m2w_goal_s, drop_m2w = _drop_sealed(_clean_list(_load(norm / "mind2web_train.jsonl"), "m2w_goal"))
+    m2w_goal_tr, drop_m2w_dev = _drop_hosts(m2w_goal_s, dev_hosts)
+    wc_s, drop_wc = _drop_sealed(_clean_list(_load(norm / "webchain_train_split.jsonl"), "webchain"))
+    wc_tr, drop_wc_dev = _drop_hosts(wc_s, dev_hosts)
+    wl_s, drop_wl = _drop_sealed(_clean_list(_filter_weblinx_v5(_load(norm / "weblinx_train.jsonl")), "weblinx"))
+    wl_tr, drop_wl_dev = _drop_hosts(wl_s, dev_hosts)
     ub_tr = _clean_list(_load(norm / "ubuntu_atspi_clean_train.jsonl"), "ubuntu")
-    he_tr = _clean_list(_load(norm / "helium_distill_clean.jsonl"), "helium")
+    he_s, drop_he = _drop_sealed(_clean_list(_load(norm / "helium_distill_clean.jsonl"), "helium"))
+    he_tr, drop_he_dev = _drop_hosts(he_s, dev_hosts)
 
     absent_tr = (
         _make_absent_v5(atomic_tr, 1000, "atomic", rng)
@@ -282,11 +313,7 @@ def main() -> None:
         + absent_tr
     )
     rng.shuffle(train_rows)
-    audit = _audit_leakage(train_rows, norm)
 
-    wl_val, _ = _drop_sealed(_clean_list(_filter_weblinx_v5(_load(norm / "weblinx_val.jsonl")), "weblinx_val"))
-    wc_val, drop_wc_val = _drop_sealed(_clean_list(_load(norm / "webchain_val.jsonl"), "webchain_val"))
-    ub_val = _clean_list(_load(norm / "ubuntu_atspi_clean_val.jsonl"), "ubuntu_val")
     dev_val = (
         atomic_dev
         + _make_absent_v5(atomic_dev, 45, "atomic_dev", rng)
@@ -297,6 +324,7 @@ def main() -> None:
         + ub_val
         + _make_absent_v5(ub_val, 20, "ubuntu_val", rng)
     )
+    audit = _audit_leakage(train_rows, dev_val, norm)
 
     tr_path = norm / "v5_train.jsonl"
     dv_path = norm / "v5_dev_val.jsonl"
@@ -316,7 +344,15 @@ def main() -> None:
             "m2w_goal": drop_m2w,
             "webchain_train": drop_wc,
             "weblinx_train": drop_wl,
+            "helium_train": drop_he,
             "webchain_val": drop_wc_val,
+        },
+        "dropped_dev_overlap": {
+            "atomic": drop_at_dev,
+            "m2w_goal": drop_m2w_dev,
+            "webchain_train": drop_wc_dev,
+            "weblinx_train": drop_wl_dev,
+            "helium_train": drop_he_dev,
         },
         "train_total": len(train_rows),
         "train_absent": sum(1 for r in train_rows if r.get("absent")),

@@ -210,7 +210,7 @@ class ListwiseRunner:
     ) -> tuple[list[float], list[float], float]:
         if not cand_texts:
             return [], [], 1.0
-        if self.model.cfg.title_hoist or self.model.cfg.format_version == "v5":
+        if self.model.cfg.title_hoist or self.model.cfg.use_v5_format:
             q_fmt, lw_cands, _ = format_v5_row(query, cand_texts, within=None, verb=verb, hoist_title=self.model.cfg.title_hoist)
         else:
             q_fmt, lw_cands = format_query(query, None, verb), cand_texts

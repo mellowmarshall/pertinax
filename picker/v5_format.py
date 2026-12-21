@@ -157,17 +157,27 @@ def is_absent_leak(query: str, cand: str, gold_name: str = "") -> bool:
     g_norm = norm_tokens(gold_name)
     if not n_norm:
         return False
-    if g_norm and (n_norm == g_norm or (len(g_norm) >= 4 and (g_norm in n_norm or n_norm in g_norm))):
+    if g_norm and n_norm == g_norm:
         return True
-    if q_norm and (n_norm == q_norm or (len(q_norm) >= 4 and (q_norm in n_norm or (len(n_norm) >= 4 and n_norm in q_norm)))):
+    if q_norm and n_norm == q_norm:
         return True
-    q_toks = content_tokens(query)
     n_toks = content_tokens(cand_name(cand))
+    if g_norm and len(g_norm) >= 4:
+        if g_norm in n_norm:
+            return True
+        if len(n_norm) >= 4 and len(n_toks) >= 2 and n_norm in g_norm:
+            return True
+    if q_norm and len(q_norm) >= 4:
+        if q_norm in n_norm:
+            return True
+        if len(n_norm) >= 4 and len(n_toks) >= 2 and n_norm in q_norm:
+            return True
+    q_toks = content_tokens(query)
     if q_toks and n_toks:
         overlap = len(q_toks & n_toks)
-        if overlap >= max(1, min(2, len(q_toks))):
+        if overlap / float(len(q_toks)) >= 0.75:
             return True
-        if overlap / float(len(q_toks)) >= 0.8:
+        if overlap >= 2 and len(n_toks) >= 2:
             return True
     return False
 

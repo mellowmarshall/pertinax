@@ -41,6 +41,7 @@ class ListwiseConfig:
     sep_between_candidates: bool = False
     global_attn_every_n_layers: int | None = None
     title_hoist: bool = False
+    use_v5_format: bool = False
     format_version: str = "v4"
 
 
@@ -49,18 +50,17 @@ def apply_global_attn_override(encoder: nn.Module, every_n: int | None) -> None:
         return
     n_step = int(every_n)
     cfg = encoder.config
-    n_layers = int(cfg.num_hidden_layers)
     cfg.global_attn_every_n_layers = n_step
-    layer_types = ["full_attention" if (i % n_step == 0) else "sliding_attention" for i in range(n_layers)]
-    if hasattr(cfg, "layer_types"):
-        cfg.layer_types = layer_types
+    if n_step == 1:
+        cfg.sliding_window = 1 << 20
     half_win = int(getattr(cfg, "local_attention", 128)) // 2
     for idx, layer in enumerate(encoder.layers):
         is_full = idx % n_step == 0
         if hasattr(layer, "attn"):
-            layer.attn.sliding_window = None if is_full else half_win
-            if hasattr(layer.attn, "type"):
-                layer.attn.type = "full_attention" if is_full else "sliding_attention"
+            if hasattr(layer.attn, "sliding_window"):
+                layer.attn.sliding_window = None if is_full else half_win
+            if hasattr(layer.attn, "local_attention"):
+                layer.attn.local_attention = (-1, -1) if is_full else (half_win, half_win)
 
 
 def valid_bundle_id(bundle_id: str) -> bool:

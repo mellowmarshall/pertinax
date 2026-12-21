@@ -103,7 +103,8 @@ def eval_dataset(
     lats: list[float] = []
     t_all = time.perf_counter()
     for idx, r in enumerate(rows):
-        raw_cands = [str(r["pos"])] + list(r["negs"])
+        negs = list(r["negs"])
+        raw_cands = [str(r["pos"])] + negs
         if model.cfg.title_hoist:
             q, cands, _ = format_v5_row(str(r["query"]), raw_cands, r.get("within"), r.get("verb"), hoist_title=True)
         else:
@@ -112,13 +113,20 @@ def eval_dataset(
         lats.append(ms)
         pos_l = rel[0]
         neg_ls = rel[1:]
-        p_max_r, p_1mp = symmetric_absent_scores(rel)
-        pres_c.append(p_max_r)
-        pres_p.append(p_1mp)
-        if neg_ls:
-            n_max_r, n_1mp = symmetric_absent_scores(neg_ls)
-            abs_c.append(n_max_r)
-            abs_p.append(n_1mp)
+        if idx < 256 and len(negs) >= 2:
+            eq_pres = [str(r["pos"])] + negs[:-1]
+            if model.cfg.title_hoist:
+                qp, cp, _ = format_v5_row(str(r["query"]), eq_pres, r.get("within"), r.get("verb"), hoist_title=True)
+                qa, ca, _ = format_v5_row(str(r["query"]), negs, r.get("within"), r.get("verb"), hoist_title=True)
+            else:
+                qp = qa = format_query(str(r["query"]), r.get("within"), r.get("verb"))
+                cp, ca = eq_pres, negs
+            _, rp, _, _ = _score_shuffled(model, tok, specials, device, qp, cp, 5000 + idx)
+            _, ra, _, _ = _score_shuffled(model, tok, specials, device, qa, ca, 6000 + idx)
+            pm, pp = symmetric_absent_scores(rp)
+            am, ap = symmetric_absent_scores(ra)
+            pres_c.append(pm); pres_p.append(pp)
+            abs_c.append(am); abs_p.append(ap)
         rank = 1 + sum(1 for nl in neg_ls if nl >= pos_l)
         hits += int(pos_l > max(neg_ls))
         rrs.append(1.0 / rank)
@@ -128,8 +136,8 @@ def eval_dataset(
         "hits": hits,
         "top1": round(hits / max(1, len(rows)), 4),
         "mrr": round(sum(rrs) / max(1, len(rrs)), 4),
-        "absent_auroc": round(_auroc(pres_c, abs_c), 4),
-        "absent_auroc_p_none": round(_auroc(pres_p, abs_p), 4),
+        "pseudo_absent_auroc_eqk": round(_auroc(pres_c, abs_c), 4),
+        "pseudo_absent_auroc_p_none_eqk": round(_auroc(pres_p, abs_p), 4),
         "p50_ms": round(_pct(lats, 0.50), 2),
         "p95_ms": round(_pct(lats, 0.95), 2),
         "elapsed_s": round(time.perf_counter() - t_all, 2),
