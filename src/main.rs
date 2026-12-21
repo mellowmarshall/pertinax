@@ -30,7 +30,7 @@ use std::process::ExitCode;
 const USAGE: &str = "usage:
   domstep mcp
   domstep snapshot <url> [--query TEXT] [--verb VERB] [--within TEXT]
-  domstep run <plan.toml|plan.json> [--auto-accept] [--allow ORIGIN]... [--keep-tab] [--retries N]
+  domstep run <plan.toml|plan.json> [--auto-accept] [--allow ORIGIN]... [--keep-tab] [--retries N] [--overlay] [--foreground] [--brain-summary TEXT] [--overlay-hold MS]
   domstep bench <url> [--iterations N] [--query TEXT]
   domstep bench-suite --dir DIR [--shadow] [--auto-accept] [--lexical]
   domstep visual-check
@@ -93,6 +93,14 @@ fn cmd_run(a: &Args) -> Result<ExitCode, String> {
     plan.allow_origins.extend(a.all("allow"));
     if let Some(n) = a.get("retries") {
         plan.max_retries = n.parse::<u8>().map_err(|_| "invalid --retries".to_string())?.min(3);
+    }
+    plan.overlay |= a.has("overlay") || std::env::var("DOMSTEP_OVERLAY").ok().as_deref() == Some("1");
+    plan.foreground |= a.has("foreground");
+    if let Some(bs) = a.get("brain-summary") {
+        plan.brain_summary = Some(bs.to_string());
+    }
+    if let Some(ms) = a.get("overlay-hold") {
+        plan.overlay_hold_ms = Some(ms.parse::<u64>().map_err(|_| "invalid --overlay-hold".to_string())?.min(10_000));
     }
     let mut ledger = match open_ledger() {
         Ok(l) => l,

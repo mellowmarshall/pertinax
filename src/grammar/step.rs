@@ -157,6 +157,14 @@ pub struct Plan {
     pub allow_origins: Vec<String>,
     #[serde(default)]
     pub max_retries: u8,
+    #[serde(default)]
+    pub overlay: bool,
+    #[serde(default)]
+    pub foreground: bool,
+    #[serde(default)]
+    pub brain_summary: Option<String>,
+    #[serde(default)]
+    pub overlay_hold_ms: Option<u64>,
     #[serde(default, alias = "step")]
     pub steps: Vec<Step>,
 }
@@ -164,6 +172,10 @@ pub struct Plan {
 impl Plan {
     pub fn retries(&self) -> u8 {
         self.max_retries.min(3)
+    }
+
+    pub fn overlay_hold(&self) -> u64 {
+        self.overlay_hold_ms.unwrap_or(250).min(10_000)
     }
 
     pub fn parse(src: &str, is_toml: bool) -> Result<Plan, String> {

@@ -1,6 +1,7 @@
 const VALUED: &[&str] = &[
     "query", "verb", "within", "allow", "iterations", "ledger", "import", "out", "window", "max-delta", "bundle", "bundles", "platt", "tau-abs",
-    "tau-margin", "tau-none", "suite-report", "holdout", "reason", "max-upper", "from-dir", "min-samples", "dir", "retries",
+    "tau-margin", "tau-none", "suite-report", "holdout", "reason", "max-upper", "from-dir", "min-samples", "dir", "retries", "brain-summary",
+    "overlay-hold",
 ];
 
 pub struct Args {

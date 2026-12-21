@@ -5,6 +5,7 @@ use super::deliver::{self, Delivery};
 use super::retry;
 use crate::browse::act::{self, Driver, Readback, Scope};
 use crate::browse::activate::Activation;
+use crate::browse::overlay;
 use crate::browse::snapshot::Snapshot;
 use crate::dom::diff::{self, Outcome, SnapshotDiff};
 use crate::grammar::step::{Plan, Step, TargetSpec, Verb};
@@ -30,6 +31,10 @@ pub struct Engine<'a> {
     pub visual: Option<&'a mut dyn VisualTier>,
     pub max_retries: u8,
     pub retry_settle_ms: u64,
+    pub overlay: bool,
+    pub foreground: bool,
+    pub brain_summary: Option<String>,
+    pub overlay_hold_ms: u64,
     tab: String,
     url: Option<String>,
     opened: bool,
@@ -49,7 +54,7 @@ pub fn new_run_id() -> String {
 
 impl<'a> Engine<'a> {
     pub fn new(driver: &'a mut dyn Driver, picker: &'a mut dyn Picker, hints: &'a dyn HintEncoder, ledger: Option<&'a mut Ledger>, policy: Policy) -> Engine<'a> {
-        Engine { driver, picker, hints, ledger, run_id: new_run_id(), allow_origins: Vec::new(), auto_accept: false, policy, visual: None, max_retries: 0, retry_settle_ms: retry::SETTLE_MS, tab: String::new(), url: None, opened: false, truncated: false }
+        Engine { driver, picker, hints, ledger, run_id: new_run_id(), allow_origins: Vec::new(), auto_accept: false, policy, visual: None, max_retries: 0, retry_settle_ms: retry::SETTLE_MS, overlay: false, foreground: false, brain_summary: None, overlay_hold_ms: 250, tab: String::new(), url: None, opened: false, truncated: false }
     }
 
     pub fn opened_tab(&self) -> Option<&str> {
@@ -60,6 +65,10 @@ impl<'a> Engine<'a> {
         self.allow_origins = plan.allow_origins.clone();
         self.auto_accept = plan.auto_accept;
         self.max_retries = plan.retries();
+        self.overlay = plan.overlay;
+        self.foreground = plan.foreground;
+        self.brain_summary = plan.brain_summary.clone();
+        self.overlay_hold_ms = plan.overlay_hold();
         match (&plan.tab, &plan.url) {
             (Some(t), _) => {
                 self.tab = t.clone();
@@ -67,7 +76,7 @@ impl<'a> Engine<'a> {
                 Ok(())
             }
             (None, Some(u)) => {
-                let (tab, url) = act::open_tab(self.driver, u, &self.allow_origins)?;
+                let (tab, url) = act::open_tab_opts(self.driver, u, &self.allow_origins, self.foreground)?;
                 self.tab = tab;
                 self.opened = true;
                 self.url = Some(url);
@@ -144,12 +153,16 @@ impl<'a> Engine<'a> {
             visual: None,
             attempts: (attempt > 0).then_some(attempt as usize + 1),
         };
+        let secret = report::sensitive_value(step);
         let reason = match result {
             Ok((outcome, r, rb, d)) => {
                 rep.outcome = Some(outcome);
                 rep.accepted_ref = r;
                 rep.readback = rb;
                 rep.diff = d;
+                if self.overlay && ctx.visual.is_some() {
+                    overlay::paint_step(self.driver, &self.tab, step, &ctx, "visual", None, None, self.brain_summary.as_deref(), secret.as_deref(), self.overlay_hold_ms);
+                }
                 None
             }
             Err(e) => {
@@ -173,6 +186,14 @@ impl<'a> Engine<'a> {
                 ctx.top_p = h.would_pick.as_ref().map(|p| p.p);
                 ctx.margin = h.would_pick.as_ref().map(|p| p.margin);
                 ctx.would_pick = h.would_pick.as_ref().map(|p| p.id.clone());
+                if self.overlay {
+                    let st = match h.reason {
+                        Reason::ConfirmRequired => "confirm",
+                        Reason::ShadowHold => "held",
+                        _ => "escalated",
+                    };
+                    overlay::paint_step(self.driver, &self.tab, step, &ctx, st, h.would_pick.as_ref().map(|p| p.id.as_str()), h.detail.as_deref(), self.brain_summary.as_deref(), secret.as_deref(), self.overlay_hold_ms);
+                }
                 rep.escalation = Some(self.packet(index, step, &h, &ctx));
                 Some(h.reason)
             }
@@ -182,7 +203,7 @@ impl<'a> Engine<'a> {
         rep.margin = ctx.margin;
         rep.pick_timing = ctx.timing.clone();
         rep.visual = ctx.visual.clone();
-        if let Some(v) = report::sensitive_value(step) {
+        if let Some(v) = secret {
             report::scrub(&mut rep, &v);
         }
         let text_ok = ctx.pre_url.as_deref().is_some_and(|u| gate::origin_allowed(u, &self.allow_origins));
@@ -288,6 +309,10 @@ impl<'a> Engine<'a> {
             ctx.top_p = v.would_pick.as_ref().map(|p| p.p);
             ctx.margin = v.would_pick.as_ref().map(|p| p.margin);
             ctx.would_pick = v.would_pick.as_ref().map(|p| p.id.clone());
+        }
+        if self.overlay {
+            let secret = report::sensitive_value(step);
+            overlay::paint_step(self.driver, &self.tab, step, ctx, "picked", resolved.ref_id.as_deref(), None, self.brain_summary.as_deref(), secret.as_deref(), self.overlay_hold_ms);
         }
         let before_url = self.url.clone();
         let role = resolved.ref_id.as_deref().and_then(|r| ctx.candidates.iter().find(|c| c.id == r)).map(|c| c.role.clone()).unwrap_or_default();

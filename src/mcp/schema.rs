@@ -41,6 +41,10 @@ pub fn tools() -> Value {
     run_props["auto_accept"] = json!({"type": "boolean", "description": "Act on picked query targets without escalation, only on allow_origins (default false: shadow mode)"});
     run_props["max_retries"] = json!({"type": "integer", "minimum": 0, "maximum": 3, "default": 0, "description": "Optional retries for no_effect/contradicted in auto_accept mode; transient moving/stale DOM targets always recalc once"});
     run_props["close_tab"] = json!({"type": "boolean"});
+    run_props["overlay"] = json!({"type": "boolean", "description": "Paint closed-Shadow-DOM top-5 HUD, target glow, and brain summary panel"});
+    run_props["foreground"] = json!({"type": "boolean", "description": "Open new tab with keepVisible=true"});
+    run_props["brain_summary"] = json!({"type": "string", "description": "Summary text shown in the overlay brain section"});
+    run_props["overlay_hold_ms"] = json!({"type": "integer", "minimum": 0, "maximum": 10000, "default": 250});
     let mut resolve_props = page;
     resolve_props["verb"] = json!({"type": "string", "enum": ["click", "fill", "select", "press"]});
     resolve_props["target"] = target_schema();
