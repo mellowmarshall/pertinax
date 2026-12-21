@@ -67,8 +67,8 @@ pub fn fit_listwise(items: &[ReplayItem]) -> Result<ListwiseFit, String> {
     let mut best_nll = f64::INFINITY;
     for ti in 0..=10 {
         let t = 0.5 + ti as f64 * 0.25;
-        for li in 0..=6 {
-            let lw = li as f64 * 0.5;
+        for li in 0..=3 {
+            let lw = li as f64 * 0.25;
             for fi in 0..=8 {
                 let fl = -1.0 + fi as f64 * 0.75;
                 let cal = ListwiseCal { temperature: t, lexical_weight: lw, logit_floor: fl };
@@ -80,7 +80,7 @@ pub fn fit_listwise(items: &[ReplayItem]) -> Result<ListwiseFit, String> {
             }
         }
     }
-    for (step_t, step_lw, step_fl) in [(0.1, 0.2, 0.3), (0.04, 0.08, 0.1)] {
+    for (step_t, step_lw, step_fl) in [(0.1, 0.1, 0.3), (0.04, 0.05, 0.1)] {
         for _ in 0..4 {
             let mut improved = false;
             for (dt, dl, df) in [
@@ -90,7 +90,7 @@ pub fn fit_listwise(items: &[ReplayItem]) -> Result<ListwiseFit, String> {
             ] {
                 let cal = ListwiseCal {
                     temperature: (best.temperature + dt).clamp(0.4, 3.0),
-                    lexical_weight: (best.lexical_weight + dl).clamp(0.0, 4.0),
+                    lexical_weight: (best.lexical_weight + dl).clamp(0.0, 0.75),
                     logit_floor: (best.logit_floor + df).clamp(-2.0, 5.0),
                 };
                 let l = nll_for(&rows, cal);
@@ -141,5 +141,6 @@ mod tests {
         assert!(fit.listwise.valid());
         assert_eq!((fit.n_present, fit.n_absent), (100, 10));
         assert!(fit.listwise.logit_floor > 1.0, "{fit:?}");
+        assert!(fit.listwise.lexical_weight <= 0.75, "{fit:?}");
     }
 }
