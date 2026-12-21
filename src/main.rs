@@ -30,7 +30,7 @@ use std::process::ExitCode;
 const USAGE: &str = "usage:
   domstep mcp
   domstep snapshot <url> [--query TEXT] [--verb VERB] [--within TEXT]
-  domstep run <plan.toml|plan.json> [--auto-accept] [--allow ORIGIN]... [--keep-tab]
+  domstep run <plan.toml|plan.json> [--auto-accept] [--allow ORIGIN]... [--keep-tab] [--retries N]
   domstep bench <url> [--iterations N] [--query TEXT]
   domstep bench-suite --dir DIR [--shadow] [--auto-accept] [--lexical]
   domstep visual-check

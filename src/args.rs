@@ -1,6 +1,6 @@
 const VALUED: &[&str] = &[
     "query", "verb", "within", "allow", "iterations", "ledger", "import", "out", "window", "max-delta", "bundle", "bundles", "platt", "tau-abs",
-    "tau-margin", "tau-none", "suite-report", "holdout", "reason", "max-upper", "from-dir", "min-samples", "dir",
+    "tau-margin", "tau-none", "suite-report", "holdout", "reason", "max-upper", "from-dir", "min-samples", "dir", "retries",
 ];
 
 pub struct Args {
@@ -53,10 +53,10 @@ mod tests {
 
     #[test]
     fn valued_and_boolean_flags() {
-        let raw: Vec<String> = ["mine", "--ledger", "/l", "--import", "a", "--import", "b", "--auto-accept", "--window", "x"].iter().map(|s| s.to_string()).collect();
+        let raw: Vec<String> = ["mine", "--ledger", "/l", "--import", "a", "--import", "b", "--auto-accept", "--window", "x", "--retries", "2"].iter().map(|s| s.to_string()).collect();
         let a = Args::parse(&raw);
         assert_eq!(a.positional, vec!["mine"]);
-        assert_eq!((a.get("ledger"), a.all("import").len(), a.has("auto-accept")), (Some("/l"), 2, true));
+        assert_eq!((a.get("ledger"), a.all("import").len(), a.has("auto-accept"), a.get("retries")), (Some("/l"), 2, true, Some("2")));
         assert!(a.num("window").is_err());
         assert_eq!(a.num("tau-abs").unwrap(), None);
     }
