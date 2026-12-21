@@ -10,6 +10,11 @@ import torch.nn.functional as F
 from lora_bundle import forward_logits
 
 
+def _query_text(rec: dict[str, Any]) -> str:
+    w = str(rec.get("within") or "").strip()
+    return f"{rec['query']} | {w}" if w else str(rec["query"])
+
+
 def compute_multitask_loss(
     logits_fp32: torch.Tensor,
     group_sizes: list[int],
@@ -30,7 +35,10 @@ def compute_multitask_loss(
         seg = logits_fp32[offset : offset + g]
         offset += g
         if m.get("absent"):
-            bce_terms.append(F.binary_cross_entropy_with_logits(seg, torch.zeros_like(seg)))
+            bce_terms.append(
+                0.5 * F.binary_cross_entropy_with_logits(seg, torch.zeros_like(seg))
+                + 0.5 * F.binary_cross_entropy_with_logits(seg.max(), torch.zeros((), device=seg.device, dtype=seg.dtype))
+            )
             continue
         tprobs = m.get("teacher_probs")
         if tprobs and len(tprobs) == g:
@@ -103,7 +111,7 @@ def evaluate_val_full(
             cands = list(r["negs"]) if is_abs else ([r["pos"]] + list(r["negs"]))
             if not cands:
                 continue
-            pairs = [[r["query"], c] for c in cands]
+            pairs = [[_query_text(r), c] for c in cands]
             chunks: list[torch.Tensor] = []
             for start in range(0, len(pairs), chunk_size):
                 enc = tokenizer(
@@ -154,14 +162,17 @@ def collate_multitask(
     group_sizes: list[int] = []
     meta: list[dict[str, Any]] = []
     for rec in records:
+        q_text = _query_text(rec)
         if rec.get("absent"):
             negs = list(rec["negs"])
-            if len(negs) > max(1, max_negs):
-                negs = rng.sample(negs, max(1, max_negs))
+            cap = max(1, max_negs)
+            if len(negs) > cap:
+                hard_k = min(3, cap)
+                negs = negs[:hard_k] + rng.sample(negs[hard_k:], cap - hard_k)
             if not negs:
                 continue
             for n in negs:
-                pairs.append([rec["query"], n])
+                pairs.append([q_text, n])
             group_sizes.append(len(negs))
             meta.append({"absent": True, "teacher_probs": None})
             continue
@@ -175,12 +186,13 @@ def collate_multitask(
             if max_negs <= 0:
                 negs = []
             elif len(raw_negs) > max_negs:
-                negs = [raw_negs[0]] + rng.sample(raw_negs[1:], max_negs - 1)
+                hard_k = min(3, max_negs)
+                negs = raw_negs[:hard_k] + rng.sample(raw_negs[hard_k:], max_negs - hard_k)
             else:
                 negs = raw_negs
-        pairs.append([rec["query"], rec["pos"]])
+        pairs.append([q_text, rec["pos"]])
         for n in negs:
-            pairs.append([rec["query"], n])
+            pairs.append([q_text, n])
         group_sizes.append(1 + len(negs))
         meta.append({"absent": False, "teacher_probs": tprobs})
     enc = tokenizer(

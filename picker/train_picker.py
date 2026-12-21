@@ -146,6 +146,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--temperature", type=float, default=1.0)
     p.add_argument("--bce-weight", type=float, default=0.5)
     p.add_argument("--margin-weight", type=float, default=0.2)
+    p.add_argument("--margin-val", type=float, default=1.0)
     p.add_argument("--kl-weight", type=float, default=0.3)
     p.add_argument("--eval-quarter", action="store_true")
     p.add_argument("--max-samples", type=int, default=0)
@@ -275,7 +276,7 @@ def main() -> None:
                 logits = forward_logits(model, ids, mask, use_cuda)
                 loss, _, _ = compute_multitask_loss(
                     logits, g_sizes, meta, args.temperature, args.bce_weight,
-                    margin_weight=args.margin_weight, kl_weight=args.kl_weight,
+                    margin_weight=args.margin_weight, margin_val=args.margin_val, kl_weight=args.kl_weight,
                 )
             if not torch.isfinite(loss):
                 raise RuntimeError(f"Non-finite loss at epoch={epoch} step={len(loss_history)}")
@@ -341,6 +342,7 @@ def main() -> None:
         "weight_decay": args.weight_decay,
         "warmup_ratio": args.warmup_ratio,
         "margin_weight": args.margin_weight,
+        "margin_val": args.margin_val,
         "kl_weight": args.kl_weight,
         "max_length": args.max_length,
         "trainable_params": sum(p.numel() for p in trainable),
