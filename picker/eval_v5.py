@@ -94,7 +94,8 @@ def _eval_split(
         for m in models
     }
     for idx, r in enumerate(rows):
-        cands = [str(r["pos"])] + list(r["negs"])
+        negs = list(r["negs"])
+        cands = [str(r["pos"])] + negs
         for mname, (kind, model, tok, specials) in models.items():
             ls, ms, gold_slot = _score_one(kind, model, tok, specials, device, r, cands, 1000 + idx, amp_dtype)
             logits_by_model[mname].append(ls)
@@ -104,10 +105,13 @@ def _eval_split(
             hit = int(ls[0] > max(ls[1:]))
             st["hits"] += hit
             st["rr"].append(1.0 / rank)
-            pm, pp = symmetric_absent_scores(ls)
-            st["pr"].append(pm); st["pp"].append(pp)
-            if len(ls) > 1:
-                am, ap = symmetric_absent_scores(ls[1:])
+            if idx < 256 and len(negs) >= 2:
+                eq_pres = [str(r["pos"])] + negs[:-1]
+                lp, _, _ = _score_one(kind, model, tok, specials, device, r, eq_pres, 5000 + idx, amp_dtype)
+                la, _, _ = _score_one(kind, model, tok, specials, device, r, negs, 6000 + idx, amp_dtype)
+                pm, pp = symmetric_absent_scores(lp)
+                am, ap = symmetric_absent_scores(la)
+                st["pr"].append(pm); st["pp"].append(pp)
                 st["ar"].append(am); st["ap"].append(ap)
             if slot_audit and len(cands) == 16:
                 if gold_slot == 0:
@@ -120,8 +124,8 @@ def _eval_split(
             "name": name, "n": len(rows), "hits": st["hits"],
             "top1": round(st["hits"] / max(1, len(rows)), 4),
             "mrr": round(sum(st["rr"]) / max(1, len(st["rr"])), 4),
-            "absent_auroc": round(compute_auroc(st["pr"], st["ar"]), 4),
-            "absent_auroc_p_none": round(compute_auroc(st["pp"], st["ap"]), 4),
+            "pseudo_absent_auroc_eqk": round(compute_auroc(st["pr"], st["ar"]), 4),
+            "pseudo_absent_auroc_p_none_eqk": round(compute_auroc(st["pp"], st["ap"]), 4),
             "p50_ms": round(_pct(st["lat"], 0.50), 2),
             "p95_ms": round(_pct(st["lat"], 0.95), 2),
         }

@@ -214,11 +214,6 @@ def evaluate_listwise_dev(
             st_b["pres_p"].append(one_minus_pn)
             best_shuf = max(range(len(rel)), key=lambda j: rel[j])
             st_b["hits"] += int(perm[best_shuf] == 0)
-            neg_rels = [rel[j] for j in range(len(rel)) if perm[j] != 0]
-            if neg_rels:
-                nr_max, nr_p = symmetric_absent_scores(neg_rels)
-                st_b["abs_r"].append(nr_max)
-                st_b["abs_p"].append(nr_p)
 
     buckets: dict[str, dict[str, Any]] = {}
     top1s: list[float] = []

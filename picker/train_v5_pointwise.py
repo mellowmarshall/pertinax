@@ -31,8 +31,10 @@ from pointwise_model import (
 from v5_ckpt import (
     append_metric,
     load_checkpoint,
+    save_best_checkpoint,
     save_checkpoint,
     write_done_marker,
+    write_pid_file,
     write_run_manifest,
 )
 from v5_format import compute_auroc, format_v5_row
@@ -199,7 +201,6 @@ def _eval_dev_full(
                 d["pres_c"].append(max(ls))
                 if len(ls) > 1:
                     d["hits"] += int(ls[0] > max(ls[1:]))
-                    d["abs_c"].append(max(ls[1:]))
                 else:
                     d["hits"] += int(ls[0] > 0.0)
     buckets: dict[str, dict[str, Any]] = {}
@@ -290,13 +291,17 @@ def main() -> None:
     if args.resume_from is not None:
         rinfo = load_checkpoint(args.resume_from, model, opt, sched, map_location="cpu")
         start_ep = int(rinfo["epoch"])
-        start_bi = int((rinfo.get("extra") or {}).get("batch_idx", 0))
+        extra = rinfo.get("extra") or {}
+        start_bi = int(extra.get("batch_idx", 0))
+        if extra.get("local_rng") is not None:
+            rng.setstate(extra["local_rng"])
         opt_step = int(rinfo["step"])
         best_macro = float(rinfo["best_metric"])
-        best_metrics = dict((rinfo.get("extra") or {}).get("best_metrics") or {})
+        best_metrics = dict(extra.get("best_metrics") or {})
         print(f"[resume] step={opt_step} epoch={start_ep} batch_idx={start_bi} best_macro={best_macro:.4f}", flush=True)
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
+    write_pid_file(args.out_dir)
     write_run_manifest(args.out_dir, {
         "model": base_name, "mode": "pointwise_full_bf16", "dtype": "bf16" if use_bf16 else "fp32",
         "trainable_params": sum(p.numel() for p in trainable), "train_n": len(train_rows), "val_n": len(val_rows),
@@ -328,7 +333,9 @@ def main() -> None:
             best_macro = vm["val_macro_top1"]
             best_metrics = vm
             best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
-            save_checkpoint(args.out_dir, opt_step, ckpt_ep, model, opt, sched, None, best_macro, extra_state={"best_metrics": best_metrics, "batch_idx": ckpt_bi}, extra_meta={"tag": f"best_{tag}"})
+            extra_s = {"best_metrics": best_metrics, "batch_idx": ckpt_bi, "local_rng": rng.getstate()}
+            save_best_checkpoint(args.out_dir, opt_step, ckpt_ep, model, opt, sched, None, best_macro, extra_state=extra_s, extra_meta={"tag": f"best_{tag}"})
+            save_checkpoint(args.out_dir, opt_step, ckpt_ep, model, opt, sched, None, best_macro, extra_state=extra_s, extra_meta={"tag": f"best_{tag}"})
         model.train()
 
     for ep in range(start_ep, args.epochs):
@@ -375,7 +382,7 @@ def main() -> None:
                     append_metric(args.out_dir, row)
                     print(f"[train] {json.dumps(row)}", flush=True)
                 if args.checkpoint_every > 0 and opt_step % args.checkpoint_every == 0:
-                    save_checkpoint(args.out_dir, opt_step, ep, model, opt, sched, None, best_macro, extra_state={"best_metrics": best_metrics, "batch_idx": bi})
+                    save_checkpoint(args.out_dir, opt_step, ep, model, opt, sched, None, best_macro, extra_state={"best_metrics": best_metrics, "batch_idx": bi, "local_rng": rng.getstate()})
                 if args.max_steps > 0 and opt_step >= args.max_steps:
                     done_early = True
                     break
@@ -386,7 +393,10 @@ def main() -> None:
 
     if best_state is not None:
         model.load_state_dict(best_state, strict=True)
-    save_checkpoint(args.out_dir, opt_step, args.epochs, model, opt, sched, None, best_macro, extra_state={"best_metrics": best_metrics, "batch_idx": 0}, extra_meta={"tag": "final"})
+    elif (args.out_dir / "checkpoint-best" / "state.pt").is_file():
+        load_checkpoint(args.out_dir / "checkpoint-best", model, map_location="cpu", verify_sha=True)
+        print("[final] restored weights from checkpoint-best", flush=True)
+    save_checkpoint(args.out_dir, opt_step, args.epochs, model, opt, sched, None, best_macro, extra_state={"best_metrics": best_metrics, "batch_idx": 0, "local_rng": rng.getstate()}, extra_meta={"tag": "final"})
     bundle_target = args.bundle_dir or (args.out_dir / "bundle")
     elapsed_s = round(time.perf_counter() - t_start, 1)
     summary = {

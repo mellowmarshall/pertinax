@@ -44,6 +44,11 @@ def write_done_marker(out_dir: Path, summary: dict[str, Any]) -> None:
     atomic_write_text(out_dir / "DONE", json.dumps(summary, indent=2) + "\n")
 
 
+def write_pid_file(out_dir: Path) -> None:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(out_dir / "train.pid", f"{os.getpid()}\n")
+
+
 def capture_rng_state() -> dict[str, Any]:
     state: dict[str, Any] = {
         "python": random.getstate(),
@@ -159,6 +164,66 @@ def save_checkpoint(
 
     atomic_write_text(out_dir / "latest_checkpoint.txt", f"{name}\n")
     rotate_checkpoints(out_dir, save_last_n)
+    return final_dir
+
+
+def save_best_checkpoint(
+    out_dir: Path,
+    step: int,
+    epoch: int,
+    model: torch.nn.Module,
+    opt: torch.optim.Optimizer,
+    sched: Any,
+    scaler: Any | None,
+    best_metric: float,
+    extra_state: dict[str, Any] | None = None,
+    extra_meta: dict[str, Any] | None = None,
+) -> Path:
+    """Save immutable checkpoint-best/ that rotate_checkpoints never deletes."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    final_dir = out_dir / "checkpoint-best"
+    tmp_dir = out_dir / f".checkpoint-best.tmp.{os.getpid()}"
+    if tmp_dir.exists():
+        shutil.rmtree(tmp_dir)
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    payload: dict[str, Any] = {
+        "step": int(step),
+        "epoch": int(epoch),
+        "best_metric": float(best_metric),
+        "model": {k: v.detach().cpu() for k, v in model.state_dict().items()},
+        "optimizer": opt.state_dict(),
+        "scheduler": sched.state_dict() if sched is not None else None,
+        "scaler": scaler.state_dict() if scaler is not None else None,
+        "rng": capture_rng_state(),
+        "extra": extra_state or {},
+    }
+    state_path = tmp_dir / "state.pt"
+    torch.save(payload, str(state_path))
+    meta: dict[str, Any] = {
+        "checkpoint": "checkpoint-best",
+        "step": int(step),
+        "epoch": int(epoch),
+        "best_metric": float(best_metric),
+        "state_bytes": int(state_path.stat().st_size),
+        "state_sha256": file_sha256(state_path),
+        "ts_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        **(extra_meta or {}),
+    }
+    (tmp_dir / "meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+    backup = None
+    if final_dir.exists():
+        backup = out_dir / f".checkpoint-best.old.{os.getpid()}"
+        if backup.exists():
+            shutil.rmtree(backup)
+        final_dir.rename(backup)
+    try:
+        tmp_dir.rename(final_dir)
+    except Exception:
+        if backup is not None and backup.exists():
+            backup.rename(final_dir)
+        raise
+    if backup is not None and backup.exists():
+        shutil.rmtree(backup, ignore_errors=True)
     return final_dir
 
 

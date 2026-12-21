@@ -50,8 +50,10 @@ from rocm_guard import enforce_kfd_safety, patch_modernbert_triton, preserve_rop
 from v5_ckpt import (
     append_metric,
     load_checkpoint,
+    save_best_checkpoint,
     save_checkpoint,
     write_done_marker,
+    write_pid_file,
     write_run_manifest,
 )
 from v5_format import format_v5_row
@@ -153,6 +155,7 @@ def main() -> None:
             sep_between_candidates=args.sep_between_candidates,
             global_attn_every_n_layers=glob_every,
             title_hoist=args.title_hoist,
+            use_v5_format=args.title_hoist,
             format_version="v5" if (args.title_hoist or args.sep_between_candidates or glob_every) else "v4",
         )
         tok = AutoTokenizer.from_pretrained(src, local_files_only=local_only)
@@ -188,13 +191,17 @@ def main() -> None:
     if args.resume_from is not None:
         rinfo = load_checkpoint(args.resume_from, model, opt, sched, scaler, map_location="cpu")
         start_ep = int(rinfo["epoch"])
-        start_bi = int((rinfo.get("extra") or {}).get("batch_idx", 0))
+        extra = rinfo.get("extra") or {}
+        start_bi = int(extra.get("batch_idx", 0))
+        if extra.get("local_rng") is not None:
+            rng.setstate(extra["local_rng"])
         opt_step = int(rinfo["step"])
         best_macro = float(rinfo["best_metric"])
-        best_metrics = dict((rinfo.get("extra") or {}).get("best_metrics") or {})
+        best_metrics = dict(extra.get("best_metrics") or {})
         print(f"[resume] step={opt_step} epoch={start_ep} batch_idx={start_bi} best_macro={best_macro:.4f}", flush=True)
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
+    write_pid_file(args.out_dir)
     write_run_manifest(args.out_dir, {
         "model": base_name, "mode": "listwise_full_bf16" if use_bf16 else ("listwise_lora" if use_lora else "listwise_full"),
         "trainable_params": trainable_n, "train_n": len(train_rows), "val_n": len(val_rows),
@@ -231,7 +238,9 @@ def main() -> None:
             best_macro = vm["val_macro_top1"]
             best_metrics = vm
             best_state = save_trainable_state(model)
-            save_checkpoint(args.out_dir, opt_step, cur_ep, model, opt, sched, scaler, best_macro, extra_state={"best_metrics": best_metrics, "batch_idx": ckpt_bi}, extra_meta={"tag": f"best_{tag}"})
+            extra_s = {"best_metrics": best_metrics, "batch_idx": ckpt_bi, "local_rng": rng.getstate()}
+            save_best_checkpoint(args.out_dir, opt_step, cur_ep, model, opt, sched, scaler, best_macro, extra_state=extra_s, extra_meta={"tag": f"best_{tag}"})
+            save_checkpoint(args.out_dir, opt_step, cur_ep, model, opt, sched, scaler, best_macro, extra_state=extra_s, extra_meta={"tag": f"best_{tag}"})
         model.train()
 
     for ep in range(start_ep, args.epochs):
@@ -302,7 +311,7 @@ def main() -> None:
                     append_metric(args.out_dir, row)
                     print(f"[train] {json.dumps(row)}", flush=True)
                 if args.checkpoint_every > 0 and opt_step % args.checkpoint_every == 0:
-                    save_checkpoint(args.out_dir, opt_step, ep, model, opt, sched, scaler, best_macro, extra_state={"best_metrics": best_metrics, "batch_idx": bi})
+                    save_checkpoint(args.out_dir, opt_step, ep, model, opt, sched, scaler, best_macro, extra_state={"best_metrics": best_metrics, "batch_idx": bi, "local_rng": rng.getstate()})
                 if args.max_steps > 0 and opt_step >= args.max_steps:
                     done_early = True
                     break
@@ -313,9 +322,12 @@ def main() -> None:
 
     if best_state is not None:
         load_trainable_state(model, best_state)
+    elif (args.out_dir / "checkpoint-best" / "state.pt").is_file():
+        load_checkpoint(args.out_dir / "checkpoint-best", model, map_location="cpu", verify_sha=True)
+        print("[final] restored weights from checkpoint-best", flush=True)
     elapsed_s = time.perf_counter() - t0
     peak_vram_mb = round((torch.cuda.max_memory_allocated() / (1024 * 1024)) if device.type == "cuda" else 0.0, 1)
-    save_checkpoint(args.out_dir, opt_step, args.epochs, model, opt, sched, scaler, best_macro, extra_state={"best_metrics": best_metrics, "batch_idx": 0}, extra_meta={"tag": "final"})
+    save_checkpoint(args.out_dir, opt_step, args.epochs, model, opt, sched, scaler, best_macro, extra_state={"best_metrics": best_metrics, "batch_idx": 0, "local_rng": rng.getstate()}, extra_meta={"tag": "final"})
     del opt, sched, scaler
     if device.type == "cuda":
         torch.cuda.empty_cache()
