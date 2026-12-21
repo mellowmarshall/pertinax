@@ -19,6 +19,8 @@ pub struct PickRequest<'a> {
     pub query: &'a str,
     pub candidates: Vec<WireCandidate<'a>>,
     pub mode: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verb: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
@@ -37,6 +39,9 @@ pub struct PickResponse {
 
 pub trait Picker {
     fn pick(&mut self, query: &str, cands: &[Candidate]) -> Result<PickResponse, String>;
+    fn pick_with_verb(&mut self, query: &str, _verb: Option<&str>, cands: &[Candidate]) -> Result<PickResponse, String> {
+        self.pick(query, cands)
+    }
     fn name(&self) -> String;
 }
 
@@ -78,10 +83,15 @@ impl SocketPicker {
 
 impl Picker for SocketPicker {
     fn pick(&mut self, query: &str, cands: &[Candidate]) -> Result<PickResponse, String> {
+        self.pick_with_verb(query, None, cands)
+    }
+
+    fn pick_with_verb(&mut self, query: &str, verb: Option<&str>, cands: &[Candidate]) -> Result<PickResponse, String> {
         let req = PickRequest {
             query,
             candidates: cands.iter().map(|c| WireCandidate { id: &c.id, text: c.serialized() }).collect(),
             mode: &self.mode,
+            verb,
         };
         let body = serde_json::to_vec(&req).map_err(|e| e.to_string())?;
         let raw = post(&self.path, "/v1/pick", &body, self.timeout)?;
@@ -257,9 +267,10 @@ mod tests {
     fn http_over_unix_socket_round_trip_with_logits_and_mode() {
         let out = r#"{"scores":[0.1,0.92],"logits":[-2.2,2.44],"abstention":0.08,"model":"gte-reranker-modernbert-base","latency_ms":11.7}"#;
         let (sock, h) = serve_once(format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{out}\r\n0\r\n\r\n", out.len()));
-        let r = SocketPicker::new(sock.clone(), "auto").pick("Save", &[cand("e1", "Cancel"), cand("e5", "Save")]).unwrap();
+        let r = SocketPicker::new(sock.clone(), "auto").pick_with_verb("Save", Some("click"), &[cand("e1", "Cancel"), cand("e5", "Save")]).unwrap();
         let req = h.join().unwrap();
         assert_eq!(req["mode"], "auto");
+        assert_eq!(req["verb"], "click");
         assert_eq!(req["candidates"][1]["text"], "button | Save | Billing |  | ");
         assert_eq!(r.logits, vec![-2.2, 2.44]);
         assert_eq!(r.latency_ms, Some(11.7));

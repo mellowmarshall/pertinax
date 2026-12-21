@@ -391,3 +391,52 @@ fn slow_cross_origin_dom_direct_navigation_is_caught_after_observe() {
     let (r, _) = run_tab(json!([{"verb": "click", "target": "e5"}]), same);
     assert_eq!((r.halted_at, r.steps[0].outcome), (None, Some(Outcome::Changed)), "{r:?}");
 }
+
+#[test]
+fn transient_snapshot_error_retries_once_without_duplicating_actions() {
+    struct FlakySnapTab {
+        fail_left: usize,
+        snaps: usize,
+        clicks: usize,
+        saved: bool,
+    }
+    impl Driver for FlakySnapTab {
+        fn call(&mut self, tool: &str, args: Value, _timeout_ms: u64) -> Result<ToolOutput, ClientError> {
+            let ok = |v: Value| Ok(ToolOutput { text: String::new(), structured: Some(json!({"value": v})), is_error: false });
+            let expr = args["expression"].as_str().unwrap_or_default();
+            match tool {
+                "snapshot" => {
+                    self.snaps += 1;
+                    if self.fail_left > 0 {
+                        self.fail_left -= 1;
+                        return Ok(ToolOutput { text: "Execution context was destroyed".into(), structured: None, is_error: true });
+                    }
+                    let s = if self.saved { BEFORE.replace("status \"Idle\"", "status \"Billing saved\"") } else { BEFORE.to_string() };
+                    Ok(ToolOutput { text: s, structured: None, is_error: false })
+                }
+                "eval" if expr.contains("requestAnimationFrame") => ok(json!({"connected": true, "visible": true, "enabled": true, "uncovered": true, "stable": true, "frames": false})),
+                "eval" if expr.contains("e.click()") => {
+                    self.clicks += 1;
+                    self.saved = true;
+                    ok(json!("done"))
+                }
+                "eval" => ok(json!(URL)),
+                other => Err(ClientError::Protocol(format!("unexpected {other}"))),
+            }
+        }
+    }
+    let steps = serde_json::from_value::<Plan>(json!({"tab": "1", "steps": [{"verb": "click", "target": "e5", "expect": {"text": "Billing saved"}}]})).unwrap();
+    let mut tab = FlakySnapTab { fail_left: 1, snaps: 0, clicks: 0, saved: false };
+    let mut picker = FakePicker;
+    let mut e = Engine::new(&mut tab, &mut picker, &NoHint, None, Policy::builtin());
+    e.retry_settle_ms = 0;
+    let r = e.run(&steps);
+    assert_eq!((r.completed, r.halted_at, tab.snaps, tab.clicks), (1, None, 3, 1), "{r:?}");
+
+    let mut tab2 = FlakySnapTab { fail_left: 2, snaps: 0, clicks: 0, saved: false };
+    let mut picker2 = FakePicker;
+    let mut e2 = Engine::new(&mut tab2, &mut picker2, &NoHint, None, Policy::builtin());
+    e2.retry_settle_ms = 0;
+    let r2 = e2.run(&steps);
+    assert_eq!((reason(&r2), tab2.snaps, tab2.clicks), (Some(Reason::ToolError), 2, 0), "{r2:?}");
+}
