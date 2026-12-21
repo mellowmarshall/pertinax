@@ -356,7 +356,8 @@ impl<'a> Engine<'a> {
             }
             after_url = Some(now);
         }
-        let mut outcome = diff::classify(step.verb, &expect, &d, &rb, &after, after_url.as_deref());
+        let before_held = diff::expect_holds(&expect, &before, before_url.as_deref()) == Some(true);
+        let mut outcome = diff::classify_with_before(step.verb, &expect, before_held, &d, &rb, &after, after_url.as_deref());
         if outcome == Outcome::NoEffect
             && d.is_empty()
             && !rb.url_changed
@@ -385,7 +386,7 @@ impl<'a> Engine<'a> {
                     }
                     (after, d) = self.observe(&before, scoped.as_ref(), truncated, (before_url.as_deref(), now.as_deref())).map_err(|h| Box::new((h, Some(rb.clone()), None)))?;
                     rb.url_changed = d.url_changed;
-                    outcome = diff::classify(step.verb, &expect, &d, &rb, &after, now.as_deref());
+                    outcome = diff::classify_with_before(step.verb, &expect, before_held, &d, &rb, &after, now.as_deref());
                 }
             }
         }

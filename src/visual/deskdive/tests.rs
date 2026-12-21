@@ -210,4 +210,6 @@ fn unknown_or_unverified_goal_escalates() {
     let r = json!({"structuredContent": {"status": "applied_unverified"}});
     assert_eq!(classify(&r, t0).status, VisualStatus::Escalated);
     assert_eq!(classify(&json!({"content": []}), t0).status, VisualStatus::Escalated);
+    let ok = classify(&json!({"structuredContent": {"status": "confirmed"}}), t0);
+    assert_eq!((ok.status, ok.confirm_required), (VisualStatus::Confirmed, false));
 }

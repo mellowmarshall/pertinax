@@ -38,6 +38,9 @@ impl Engine<'_> {
             return Err(e);
         }
         let Some(tier) = self.visual.as_deref_mut() else { return Err(e) };
+        if self.overlay {
+            crate::browse::overlay::clear(self.driver, &self.tab);
+        }
         let out = tier.attempt(&req);
         ctx.visual = Some(out.clone());
         match (out.status, out.confirm_required) {

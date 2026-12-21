@@ -174,7 +174,7 @@ mod tests {
         assert!(j.contains(r#""state":{"untrusted":""}"#));
         assert!(j.contains(r#""page_text":{"untrusted":"Leave https://h/p now?"}"#), "{j}");
         assert!(!j.contains("secret"));
-        assert_eq!(p.route, Route::Brain);
+        assert_eq!(p.route, Route::Human);
         assert!(p.visual.is_none());
     }
 }

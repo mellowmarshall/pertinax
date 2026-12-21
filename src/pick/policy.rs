@@ -1,4 +1,4 @@
-use super::gate::{Platt, Thresholds};
+use super::gate::{ListwiseCal, Platt, Thresholds};
 use crate::bundle::manifest::{Manifest, PICKER_MODES};
 use crate::bundle::store::{Store, default_root};
 use std::path::Path;
@@ -6,6 +6,7 @@ use std::path::Path;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Policy {
     pub platt: Platt,
+    pub listwise: Option<ListwiseCal>,
     pub thresholds: Thresholds,
     pub picker_mode: String,
     pub bundle_id: Option<String>,
@@ -13,11 +14,11 @@ pub struct Policy {
 
 impl Policy {
     pub fn builtin() -> Policy {
-        Policy { platt: Platt::IDENTITY_SIGMOID, thresholds: Thresholds::DEFAULT, picker_mode: "auto".into(), bundle_id: None }
+        Policy { platt: Platt::IDENTITY_SIGMOID, listwise: None, thresholds: Thresholds::DEFAULT, picker_mode: "auto".into(), bundle_id: None }
     }
 
     pub fn from_manifest(m: &Manifest) -> Policy {
-        Policy { platt: m.platt, thresholds: m.thresholds, picker_mode: m.picker_mode.clone(), bundle_id: Some(m.id.clone()) }
+        Policy { platt: m.platt, listwise: m.listwise, thresholds: m.thresholds, picker_mode: m.picker_mode.clone(), bundle_id: Some(m.id.clone()) }
     }
 
     pub fn from_store_root(root: &Path) -> Policy {

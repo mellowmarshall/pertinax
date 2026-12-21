@@ -1,6 +1,7 @@
+use super::listwise::{ListwiseFit, fit_listwise};
 use super::replay::{Outcome, Prepared, ReplayItem, prepare};
 use super::stats::clopper_pearson_upper_95;
-use crate::pick::gate::{Family, Platt, Thresholds, raw_values};
+use crate::pick::gate::{Family, ListwiseCal, Platt, Thresholds, raw_values};
 use crate::pick::policy::Policy;
 use serde::Serialize;
 
@@ -149,7 +150,12 @@ pub struct Search {
     pub grid_points: usize,
 }
 
+#[cfg(test)]
 pub fn search_thresholds(items: &[ReplayItem], platt: Platt, base: Thresholds, max_upper: f64) -> Search {
+    search_thresholds_with_policy(items, platt, None, base, max_upper)
+}
+
+pub fn search_thresholds_with_policy(items: &[ReplayItem], platt: Platt, listwise: Option<ListwiseCal>, base: Thresholds, max_upper: f64) -> Search {
     let prepared: Vec<Prepared<'_>> = items.iter().map(prepare).collect();
     let mut best: Option<(Thresholds, Tally)> = None;
     let mut grid_points = 0;
@@ -157,7 +163,7 @@ pub fn search_thresholds(items: &[ReplayItem], platt: Platt, base: Thresholds, m
         for mi in 0..=12 {
             let th = Thresholds { tau_abs: ai as f64 / 100.0, tau_margin: mi as f64 * 0.05, tau_none: base.tau_none.min(ai as f64 / 100.0 - 0.01) };
             grid_points += 1;
-            let policy = Policy { platt, thresholds: th, ..Policy::builtin() };
+            let policy = Policy { platt, listwise, thresholds: th, ..Policy::builtin() };
             let t = tally(&prepared, &policy);
             if t.upper() > max_upper {
                 continue;
@@ -172,27 +178,40 @@ pub fn search_thresholds(items: &[ReplayItem], platt: Platt, base: Thresholds, m
         }
     }
     let feasible = best.is_some();
-    let (thresholds, tally) = best.unwrap_or_else(|| (base, tally(&prepared, &Policy { platt, thresholds: base, ..Policy::builtin() })));
+    let (thresholds, tally) = best.unwrap_or_else(|| (base, tally(&prepared, &Policy { platt, listwise, thresholds: base, ..Policy::builtin() })));
     Search { thresholds, feasible, wrong_upper_95: tally.upper(), escalation_rate: tally.escalation_rate(), tally, grid_points }
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Calibration {
     pub fit: Option<Fit>,
+    pub listwise_fit: Option<ListwiseFit>,
     pub platt: Platt,
+    pub listwise: Option<ListwiseCal>,
     pub search: Search,
 }
 
+#[cfg(test)]
 pub fn calibrate(items: &[ReplayItem], max_upper: f64) -> Result<Calibration, String> {
-    let labeled: Vec<ReplayItem> = items.iter().filter(|i| i.correct.is_some() || !i.confirm).cloned().collect();
+    calibrate_split(items, items, max_upper)
+}
+
+pub fn calibrate_split(fit_items: &[ReplayItem], select_items: &[ReplayItem], max_upper: f64) -> Result<Calibration, String> {
+    let labeled: Vec<ReplayItem> = fit_items.iter().filter(|i| i.correct.is_some() || !i.confirm).cloned().collect();
     if labeled.is_empty() {
         return Err("no labeled replay items".into());
     }
+    let select_labeled: Vec<ReplayItem> = select_items.iter().filter(|i| i.correct.is_some() || !i.confirm).cloned().collect();
+    if select_labeled.is_empty() {
+        return Err("no labeled select items".into());
+    }
     let needs_platt = labeled.iter().any(|i| Family::of(&i.response.model) == Family::Gte);
     let fit = needs_platt.then(|| fit_platt(&pairs(&labeled))).transpose()?;
+    let listwise_fit = if needs_platt { fit_listwise(&labeled).ok() } else { None };
     let platt = fit.as_ref().map(|f| f.platt).unwrap_or(Platt::IDENTITY_SIGMOID);
-    let search = search_thresholds(&labeled, platt, Thresholds::DEFAULT, max_upper);
-    Ok(Calibration { fit, platt, search })
+    let listwise = listwise_fit.as_ref().map(|f| f.listwise);
+    let search = search_thresholds_with_policy(&select_labeled, platt, listwise, Thresholds::DEFAULT, max_upper);
+    Ok(Calibration { fit, listwise_fit, platt, listwise, search })
 }
 
 #[cfg(test)]

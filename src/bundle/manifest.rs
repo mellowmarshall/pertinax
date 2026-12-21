@@ -1,4 +1,4 @@
-use crate::pick::gate::{Platt, Thresholds};
+use crate::pick::gate::{ListwiseCal, Platt, Thresholds};
 use serde::{Deserialize, Serialize};
 use std::path::{Component, Path};
 
@@ -112,6 +112,8 @@ pub struct Manifest {
     pub weights_sha256: String,
     pub serializer_version: u32,
     pub platt: Platt,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listwise: Option<ListwiseCal>,
     pub thresholds: Thresholds,
     pub eval_summary: EvalSummary,
     #[serde(default)]
@@ -156,6 +158,9 @@ impl Manifest {
         if !self.platt.valid() {
             return Err("platt a,b must be finite".into());
         }
+        if self.listwise.is_some_and(|l| !l.valid()) {
+            return Err("listwise calibration parameters invalid".into());
+        }
         if !self.thresholds.valid() {
             return Err("thresholds must be in [0,1] with tau_none < tau_abs".into());
         }
@@ -163,7 +168,7 @@ impl Manifest {
     }
 
     pub fn fingerprint(&self) -> String {
-        let body = serde_json::to_string(&(&self.picker_model, &self.picker_mode, &self.weights_sha256, self.platt, self.thresholds)).unwrap_or_default();
+        let body = serde_json::to_string(&(&self.picker_model, &self.picker_mode, &self.weights_sha256, self.platt, self.listwise, self.thresholds)).unwrap_or_default();
         let h = body.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
         format!("{:08x}", h as u32)
     }
@@ -181,6 +186,7 @@ pub fn sample(id: &str, top1: f64, escalation: f64) -> Manifest {
         weights_sha256: "a".repeat(64),
         serializer_version: SERIALIZER_VERSION,
         platt: Platt { a: -1.0, b: 0.0 },
+        listwise: None,
         thresholds: Thresholds::DEFAULT,
         eval_summary: EvalSummary {
             n,
