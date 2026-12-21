@@ -1,7 +1,7 @@
 use crate::browse::act::Readback;
 use crate::browse::snapshot::Snapshot;
 use crate::grammar::step::{Expect, Verb};
-use crate::ledger::redact::{origin, parse_origin, path_of, strip_url};
+use crate::ledger::redact::{Origin, origin, parse_origin, path_of, strip_url};
 use serde::Serialize;
 use std::collections::HashMap;
 
@@ -66,12 +66,15 @@ pub fn diff(before: &Snapshot, after: &Snapshot, before_url: Option<&str>, after
 
 pub fn url_matches(url: &str, want: &str) -> bool {
     let want = want.trim();
+    let Some(live) = parse_origin(url).filter(Origin::is_web) else {
+        return false;
+    };
     if want.is_empty() {
         return false;
     }
     if let Some((rest, frag)) = want.split_once('#') {
-        let live = url.split_once('#').map(|(_, f)| f);
-        return live == Some(frag) && (rest.is_empty() || url_matches(url, rest));
+        let live_frag = url.split_once('#').map(|(_, f)| f);
+        return live_frag == Some(frag) && (rest.is_empty() || url_matches(url, rest));
     }
     if want.contains("://") {
         let (u, w) = (strip_url(url), strip_url(want));
@@ -82,9 +85,17 @@ pub fn url_matches(url: &str, want: &str) -> bool {
     if want.starts_with('/') {
         return path.starts_with(want);
     }
-    let (host, rest) = want.split_once('/').map_or((want, ""), |(h, r)| (h, r));
-    let on_host = host.contains('.') && parse_origin(url).is_some_and(|o| o.host == host.to_ascii_lowercase() || o.host.ends_with(&format!(".{}", host.to_ascii_lowercase())));
-    (on_host && (rest.is_empty() || path.starts_with(&format!("/{rest}")))) || path.contains(want)
+    let (host, rest) = want.split_once('/').unwrap_or((want, ""));
+    if host.contains('.') {
+        let host = host.to_ascii_lowercase();
+        let on_host = live.host == host || live.host.ends_with(&format!(".{host}"));
+        return on_host && (rest.is_empty() || path_prefix(&path, &format!("/{}", rest.trim_end_matches('/'))));
+    }
+    !want.contains('/') && path.contains(want)
+}
+
+fn path_prefix(path: &str, prefix: &str) -> bool {
+    path == prefix || path.starts_with(&format!("{prefix}/"))
 }
 
 pub fn expect_holds(expect: &Expect, after: &Snapshot, url: Option<&str>) -> Option<bool> {
@@ -182,6 +193,25 @@ mod tests {
         assert!(!url_matches("https://example.com/?r=iana.org", "iana.org"));
         assert!(url_matches("https://doc.rust-lang.org/std/collections/index.html", "collections"));
         assert!(!url_matches("https://doc.rust-lang.org/std/", "collections"));
+    }
+
+    #[test]
+    fn url_matching_rejects_spoofed_hosts_and_non_web_schemes() {
+        for (url, want) in [
+            ("http://evil.test/iana.org", "iana.org"),
+            ("https://evil.test/iana.org/help", "iana.org/help"),
+            ("https://evil.test\\@iana.org/", "iana.org"),
+            ("javascript://iana.org/%0aalert(1)", "iana.org"),
+            ("javascript://evil.test/next", "/next"),
+            ("javascript://evil.test/next", "next"),
+            ("javascript://evil.test/next#x", "#x"),
+            ("data:text/html,iana.org", "iana.org"),
+            ("file:///tmp/iana.org/help", "iana.org"),
+            ("https://www.iana.org/helpful", "iana.org/help"),
+        ] {
+            assert!(!url_matches(url, want), "{url} ~ {want}");
+        }
+        assert!(url_matches("https://www.iana.org/help", "iana.org/help/"));
     }
 
     #[test]

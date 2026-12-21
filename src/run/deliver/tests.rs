@@ -59,7 +59,7 @@ fn link_mid_navigation_waits_for_load_then_reads_new_url() {
     let mut p = Page { urls: vec![None, Some(to)], ..Page::default() };
     let rb = send(&mut p, "1", &click("link", Some("collections")), Some(BEFORE));
     assert_eq!((rb.url.as_deref(), rb.url_changed), (Some(to), true));
-    assert_eq!(tools(&p), vec!["eval", "eval", "wait_load", "eval", "wait_load"]);
+    assert_eq!(tools(&p), vec!["eval", "eval", "wait_load", "eval"], "load is awaited once");
 }
 
 #[test]
@@ -69,6 +69,7 @@ fn slow_cross_origin_link_waits_for_expected_url() {
     assert!(rb.url_changed, "{rb:?}");
     let wait = p.calls.iter().find(|(t, a)| t == "wait_for" && a.get("urlRegex").is_some()).unwrap();
     assert_eq!((wait.1["urlRegex"].as_str(), wait.1["timeout"].as_u64()), (Some("iana\\.org"), Some(EXPECT_URL_WAIT_MS)));
+    assert_eq!(tools(&p), vec!["eval", "eval", "wait_url", "eval", "wait_load"]);
 }
 
 #[test]
@@ -77,7 +78,7 @@ fn same_page_hash_link_matches_without_waiting() {
     let mut p = Page { urls: vec![Some("https://en.wikipedia.org/wiki/Rust_(programming_language)#History")], ..Page::default() };
     let rb = send(&mut p, "1", &click("link", Some("#History")), Some(wiki));
     assert!(rb.url_changed);
-    assert!(!tools(&p).contains(&"wait_url"));
+    assert_eq!(tools(&p), vec!["eval", "eval"], "hash-only change needs no wait");
 }
 
 #[test]

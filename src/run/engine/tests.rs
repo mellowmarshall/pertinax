@@ -107,11 +107,12 @@ struct BackgroundTab {
     snapshot: &'static str,
     scoped: Vec<String>,
     filled: Vec<String>,
+    late_nav: Option<&'static str>,
 }
 
 impl Default for BackgroundTab {
     fn default() -> Self {
-        BackgroundTab { status: "Idle".into(), frames: false, forced: vec![], activations: 0, activate_reply: json!("done"), frame_hits: 0, hit_refs: vec![], url: URL.into(), nav_to: None, snapshot: BEFORE, scoped: vec![], filled: vec![] }
+        BackgroundTab { status: "Idle".into(), frames: false, forced: vec![], activations: 0, activate_reply: json!("done"), frame_hits: 0, hit_refs: vec![], url: URL.into(), nav_to: None, snapshot: BEFORE, scoped: vec![], filled: vec![], late_nav: None }
     }
 }
 
@@ -125,7 +126,14 @@ impl Driver for BackgroundTab {
                 let name = if self.activations > 0 { "Editing" } else { "Edit" };
                 Ok(ToolOutput { text: format!("- button \"{name}\" [ref=e238]\n"), structured: None, is_error: false })
             }
-            "snapshot" => Ok(ToolOutput { text: self.snapshot.replace("status \"Idle\"", &format!("status \"{}\"", self.status)), structured: None, is_error: false }),
+            "snapshot" => {
+                if self.activations > 0
+                    && let Some(u) = self.late_nav
+                {
+                    self.url = u.into();
+                }
+                Ok(ToolOutput { text: self.snapshot.replace("status \"Idle\"", &format!("status \"{}\"", self.status)), structured: None, is_error: false })
+            }
             "click" => {
                 self.forced.push(args["force"].as_bool().unwrap_or(false));
                 Ok(ToolOutput { text: String::new(), structured: Some(json!({"url": URL})), is_error: false })
@@ -289,4 +297,14 @@ fn starved_background_fill_sets_value_directly_and_painting_tab_uses_trusted_fil
     let (r, tab) = run_bg(fill, true);
     assert_eq!(r.steps[0].readback.as_ref().unwrap().activation, None);
     assert_eq!(tab.filled, vec!["trusted"]);
+}
+
+#[test]
+fn slow_cross_origin_dom_direct_navigation_is_caught_after_observe() {
+    let late = BackgroundTab { late_nav: Some("https://elsewhere.test/landing"), ..BackgroundTab::default() };
+    let (r, _) = run_tab(json!([{"verb": "click", "target": "e5"}]), late);
+    assert_eq!(reason(&r), Some(Reason::UnexpectedNav), "{r:?}");
+    let same = BackgroundTab { late_nav: Some("https://app.test/settings/billing"), ..BackgroundTab::default() };
+    let (r, _) = run_tab(json!([{"verb": "click", "target": "e5"}]), same);
+    assert_eq!((r.halted_at, r.steps[0].outcome), (None, Some(Outcome::Changed)), "{r:?}");
 }

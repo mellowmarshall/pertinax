@@ -87,14 +87,21 @@ fn fill_value_travels_as_arg_never_in_source() {
 }
 
 #[test]
-fn probes_sample_frames_over_forty_ms_and_fill_probe_rejects_readonly_and_editables() {
-    assert!(PROBE.ends_with("},40)})") && !PROBE.contains(",100)"));
-    for needle in ["!e.readOnly", "W.HTMLInputElement", "W.HTMLTextAreaElement", "requestAnimationFrame(()=>fin(true))", "fin(false),40)"] {
+fn probes_sample_frames_and_fill_js_rechecks_actionability_and_text_types() {
+    assert!(PROBE.ends_with("},60)})") && !PROBE.contains(",100)"));
+    for needle in ["!e.readOnly", "W.HTMLInputElement", "W.HTMLTextAreaElement", "requestAnimationFrame(()=>fin(true))", "fin(false),80)", "scrollIntoView", "uncovered,stable", "D.elementFromPoint"] {
         assert!(FILL_PROBE.contains(needle), "{needle}");
     }
-    for needle in ["W.HTMLInputElement.prototype", "W.HTMLTextAreaElement.prototype", "new Event('input'", "new Event('change'", "e.readOnly"] {
+    assert!(!FILL_PROBE.contains("uncovered:true"));
+    for js in [FILL_PROBE, FILL_DIRECT] {
+        assert!(js.contains("file|checkbox|radio|submit|button|reset|image|hidden|range|color"));
+    }
+    for needle in ["W.HTMLInputElement.prototype", "W.HTMLTextAreaElement.prototype", "{bubbles:true,composed:true}", "new Event('change'", "e.readOnly", "n(e.value)===n(v)"] {
         assert!(FILL_DIRECT.contains(needle), "{needle}");
     }
+    let guard = FILL_DIRECT.find("!(visible&&enabled&&uncovered)").unwrap();
+    assert!(guard < FILL_DIRECT.find("d.set.call(e,v)").unwrap(), "actionability re-checked before the value is set");
+    assert!(FILL_CHECK.contains("{bubbles:true,composed:true}"));
     let mut d = fake(vec![json!({"connected": true, "visible": true, "enabled": false, "uncovered": true, "stable": true, "frames": false}), json!("set"), json!("skip")]);
     assert!(!probe_fill(&mut d, "1", "e5").unwrap().actionable());
     assert!(dom_fill(&mut d, "1", "e5", "pw\"1"));

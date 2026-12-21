@@ -295,8 +295,11 @@ impl<'a> Engine<'a> {
             return Err(Box::new((Box::new(Halt::new(Reason::UnexpectedNav, format!("navigated to {to}"))), Some(rb), None)));
         }
         let (mut after, mut d) = self.observe(&before, scoped.as_ref(), truncated, (before_url.as_deref(), after_url.as_deref())).map_err(|h| Box::new((h, Some(rb.clone()), None)))?;
-        if let Some(w) = expect.url.as_deref()
-            && !after_url.as_deref().is_some_and(|u| diff::url_matches(u, w))
+        let recheck = match expect.url.as_deref() {
+            Some(w) => !after_url.as_deref().is_some_and(|u| diff::url_matches(u, w)),
+            None => rb.activation == Some("dom_direct"),
+        };
+        if recheck
             && let Some(now) = act::current_url(self.driver, &self.tab)
             && after_url.as_deref() != Some(now.as_str())
         {
@@ -304,6 +307,9 @@ impl<'a> Engine<'a> {
             rb.url_changed |= d.url_changed;
             rb.url = Some(now.clone());
             self.url = Some(now.clone());
+            if expect.url.is_none() && before_url.as_deref().and_then(origin) != origin(&now) {
+                return Err(Box::new((halt(Reason::UnexpectedNav, &format!("navigated to {}", strip_url(&now))), Some(rb), Some(d))));
+            }
             after_url = Some(now);
         }
         let mut outcome = diff::classify(step.verb, &expect, &d, &rb, &after, after_url.as_deref());
