@@ -106,11 +106,12 @@ struct BackgroundTab {
     nav_to: Option<&'static str>,
     snapshot: &'static str,
     scoped: Vec<String>,
+    filled: Vec<String>,
 }
 
 impl Default for BackgroundTab {
     fn default() -> Self {
-        BackgroundTab { status: "Idle".into(), frames: false, forced: vec![], activations: 0, activate_reply: json!("done"), frame_hits: 0, hit_refs: vec![], url: URL.into(), nav_to: None, snapshot: BEFORE, scoped: vec![] }
+        BackgroundTab { status: "Idle".into(), frames: false, forced: vec![], activations: 0, activate_reply: json!("done"), frame_hits: 0, hit_refs: vec![], url: URL.into(), nav_to: None, snapshot: BEFORE, scoped: vec![], filled: vec![] }
     }
 }
 
@@ -141,6 +142,16 @@ impl Driver for BackgroundTab {
                     self.url = u.into();
                 }
                 ok(self.activate_reply.clone())
+            }
+            "fill" => {
+                self.filled.push("trusted".into());
+                Ok(ToolOutput { text: String::new(), structured: Some(json!({"filled": [{"target": "x"}], "url": URL})), is_error: false })
+            }
+            "eval" if expr.contains("autocomplete:") => ok(json!({"type": "text", "autocomplete": "street-address", "name": "street", "id": "street", "label": "Street"})),
+            "eval" if expr.contains("'skip'") => {
+                assert!(!expr.contains(args["arg"].as_str().unwrap()), "value never in source");
+                self.filled.push("direct".into());
+                ok(json!("set"))
             }
             "eval" if expr.contains("requestAnimationFrame") => ok(json!({"connected": true, "visible": true, "enabled": true, "uncovered": true, "stable": true, "frames": self.frames})),
             "eval" if expr.contains("__domstepHits||0") => {
@@ -266,4 +277,16 @@ fn resolve_passes_within_to_picker_query() {
     })).unwrap();
     let _ = Engine::new(&mut tab, &mut picker, &NoHint, None, Policy::builtin()).run(&plan);
     assert_eq!(picker.0.as_deref(), Some("Save | Billing"));
+}
+
+#[test]
+fn starved_background_fill_sets_value_directly_and_painting_tab_uses_trusted_fill() {
+    let fill = json!([{"verb": "fill", "target": "e1", "value": "1 Main St"}]);
+    let (r, tab) = run_bg(fill.clone(), false);
+    assert_eq!((r.completed, r.steps[0].outcome), (1, Some(Outcome::Changed)), "{r:?}");
+    assert_eq!(r.steps[0].readback.as_ref().unwrap().activation, Some("dom_fill_direct"));
+    assert_eq!(tab.filled, vec!["direct"]);
+    let (r, tab) = run_bg(fill, true);
+    assert_eq!(r.steps[0].readback.as_ref().unwrap().activation, None);
+    assert_eq!(tab.filled, vec!["trusted"]);
 }

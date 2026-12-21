@@ -12,8 +12,18 @@ macro_rules! actionable_js {
 const PROBE: &str = concat!(
     "(e)=>new Promise(res=>{const V=e.ownerDocument.defaultView||window,k='__domstepHits';if(!e[k+'Armed']){e[k+'Armed']=1;for(const t of ['mousedown','click'])e.addEventListener(t,()=>{V[k]=(V[k]||0)+1},true)}V[k]=0;let f=false;V.requestAnimationFrame(()=>{f=true});let r=e.getBoundingClientRect();if(r.bottom<0||r.right<0||r.top>V.innerHeight||r.left>V.innerWidth){e.scrollIntoView({block:'center',inline:'center'});r=e.getBoundingClientRect()}V.setTimeout(()=>{",
     actionable_js!(),
-    "res({connected:e.isConnected,visible,enabled,uncovered,stable:Math.abs(q.x-r.x)<1&&Math.abs(q.y-r.y)<1&&Math.abs(q.width-r.width)<1&&Math.abs(q.height-r.height)<1,frames:f})},100)})"
+    "res({connected:e.isConnected,visible,enabled,uncovered,stable:Math.abs(q.x-r.x)<1&&Math.abs(q.y-r.y)<1&&Math.abs(q.width-r.width)<1&&Math.abs(q.height-r.height)<1,frames:f})},40)})"
 );
+
+const FILL_PROBE: &str = concat!(
+    "(e)=>new Promise(res=>{const V=e.ownerDocument.defaultView||window;let done=0;const fin=f=>{if(done)return;done=1;",
+    actionable_js!(),
+    "const field=e instanceof W.HTMLInputElement||e instanceof W.HTMLTextAreaElement;res({connected:e.isConnected,visible,enabled:enabled&&field&&!e.readOnly,uncovered:true,stable:true,frames:f})};V.requestAnimationFrame(()=>fin(true));V.setTimeout(()=>fin(false),40)})"
+);
+
+const FILL_DIRECT: &str = "(e,v)=>{const W=e.ownerDocument.defaultView||window,inp=e instanceof W.HTMLInputElement,ta=e instanceof W.HTMLTextAreaElement;if((!inp&&!ta)||e.disabled||e.readOnly||!e.isConnected)return 'skip';const d=Object.getOwnPropertyDescriptor(inp?W.HTMLInputElement.prototype:W.HTMLTextAreaElement.prototype,'value');if(!d||!d.set)return 'skip';e.focus({preventScroll:true});d.set.call(e,v);e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));return e.value===v||e.value===v.replace(/[\\r\\n]/g,'').trim()?'set':'fail'}";
+
+const SETTLE: &str = "(_,b)=>new Promise(res=>{const W=window;if(location.href!==b)return res(true);let t=0;const o=new MutationObserver(()=>fin(true)),fin=v=>{o.disconnect();W.clearTimeout(t);W.removeEventListener('hashchange',h);res(v)},h=()=>fin(true);o.observe(document,{subtree:true,childList:true,attributes:true,characterData:true});W.addEventListener('hashchange',h);t=W.setTimeout(()=>fin(location.href!==b),400)})";
 
 const HITS: &str = "(e)=>(e.ownerDocument.defaultView||window).__domstepHits||0";
 
@@ -60,6 +70,22 @@ pub fn probe(d: &mut dyn Driver, tab: &str, ref_id: &str) -> Option<ClickProbe> 
     serde_json::from_value(eval(d, tab, Some(ref_id), PROBE, None)?).ok()
 }
 
+pub fn fillable(role: &str) -> bool {
+    FILLABLE.contains(&role)
+}
+
+pub fn probe_fill(d: &mut dyn Driver, tab: &str, ref_id: &str) -> Option<ClickProbe> {
+    serde_json::from_value(eval(d, tab, Some(ref_id), FILL_PROBE, None)?).ok()
+}
+
+pub fn dom_fill(d: &mut dyn Driver, tab: &str, ref_id: &str, value: &str) -> bool {
+    eval(d, tab, Some(ref_id), FILL_DIRECT, Some(value)).as_ref().and_then(Value::as_str) == Some("set")
+}
+
+pub fn await_change(d: &mut dyn Driver, tab: &str, before_url: &str) -> Option<bool> {
+    eval(d, tab, None, SETTLE, Some(before_url))?.as_bool()
+}
+
 pub fn delivered(d: &mut dyn Driver, tab: &str, ref_id: &str) -> Option<bool> {
     eval(d, tab, Some(ref_id), HITS, None)?.as_u64().map(|n| n > 0)
 }
@@ -100,7 +126,7 @@ pub enum FillCheck {
 }
 
 pub fn verify_fill(d: &mut dyn Driver, tab: &str, ref_id: &str, role: &str, value: &str) -> FillCheck {
-    if !FILLABLE.contains(&role) {
+    if !fillable(role) {
         return FillCheck::Held;
     }
     match eval(d, tab, Some(ref_id), FILL_CHECK, Some(value)).as_ref().and_then(Value::as_str) {
