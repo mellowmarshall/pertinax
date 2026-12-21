@@ -38,6 +38,29 @@ class ListwiseConfig:
     max_cand_tokens: int = 44
     max_cands_per_pass: int = 48
     max_seq_len: int = 2048
+    sep_between_candidates: bool = False
+    global_attn_every_n_layers: int | None = None
+    title_hoist: bool = False
+    format_version: str = "v4"
+
+
+def apply_global_attn_override(encoder: nn.Module, every_n: int | None) -> None:
+    if not every_n or int(every_n) <= 0:
+        return
+    n_step = int(every_n)
+    cfg = encoder.config
+    n_layers = int(cfg.num_hidden_layers)
+    cfg.global_attn_every_n_layers = n_step
+    layer_types = ["full_attention" if (i % n_step == 0) else "sliding_attention" for i in range(n_layers)]
+    if hasattr(cfg, "layer_types"):
+        cfg.layer_types = layer_types
+    half_win = int(getattr(cfg, "local_attention", 128)) // 2
+    for idx, layer in enumerate(encoder.layers):
+        is_full = idx % n_step == 0
+        if hasattr(layer, "attn"):
+            layer.attn.sliding_window = None if is_full else half_win
+            if hasattr(layer.attn, "type"):
+                layer.attn.type = "full_attention" if is_full else "sliding_attention"
 
 
 def valid_bundle_id(bundle_id: str) -> bool:
@@ -197,8 +220,12 @@ def pack_batch(
         spans.append(-1)
         ids.extend(none_ids)
         spans.extend([0] * len(none_ids))
+        if cfg.sep_between_candidates:
+            ids.append(sep_id)
+            spans.append(-1)
 
-        avail_budget = max(8, cfg.max_seq_len - len(ids) - 1 - len(cands))
+        sep_overhead = len(cands) if cfg.sep_between_candidates else 0
+        avail_budget = max(8, cfg.max_seq_len - len(ids) - 1 - len(cands) - sep_overhead)
         per_cand_cap = min(cfg.max_cand_tokens, max(6, avail_budget // max(1, len(cands))))
         enc_cands = tokenizer(
             batch_texts[1:], add_special_tokens=False, truncation=True, max_length=per_cand_cap, padding=False
@@ -209,9 +236,13 @@ def pack_batch(
             spans.append(-1)
             ids.extend(c_ids)
             spans.extend([ci] * len(c_ids))
+            if cfg.sep_between_candidates:
+                ids.append(sep_id)
+                spans.append(-1)
 
-        ids.append(sep_id)
-        spans.append(-1)
+        if not cfg.sep_between_candidates:
+            ids.append(sep_id)
+            spans.append(-1)
         seqs.append(ids)
         mpos_all.append(mpos)
         spans_all.append(spans)
@@ -420,6 +451,7 @@ def load_listwise_bundle(bundle_dir: Path, model_root: Path) -> tuple[ListwiseMo
     specials = tuple(sorted((t for t in tok.all_special_tokens if t), key=len, reverse=True))
     enc = AutoModel.from_pretrained(str(base_dir), local_files_only=True).float()
     enc.config.attention_dropout = 0.0
+    apply_global_attn_override(enc, cfg.global_attn_every_n_layers)
     model = ListwiseModernBertPicker(enc, cfg).float()
 
     with safetensors.safe_open(str(w_path), framework="pt", device="cpu") as sf:
