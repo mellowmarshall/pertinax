@@ -22,6 +22,7 @@ from listwise_model import (
     strip_specials,
 )
 from rocm_guard import patch_modernbert_triton, preserve_rope_fp32
+from v5_format import format_v5_row
 
 _HEX64_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 _GTE_BATCH_SIZE = 64
@@ -209,21 +210,24 @@ class ListwiseRunner:
     ) -> tuple[list[float], list[float], float]:
         if not cand_texts:
             return [], [], 1.0
-        q_fmt = format_query(query, None, verb)
-        cap = self.model.cfg.max_cands_per_pass
-        if len(cand_texts) <= cap:
-            lw_rel, _ = self._score_chunk_guarded(q_fmt, cand_texts, guard)
+        if self.model.cfg.title_hoist or self.model.cfg.format_version == "v5":
+            q_fmt, lw_cands, _ = format_v5_row(query, cand_texts, within=None, verb=verb, hoist_title=self.model.cfg.title_hoist)
         else:
-            n_chunks = -(-len(cand_texts) // cap)
-            groups = [list(range(i, len(cand_texts), n_chunks)) for i in range(n_chunks)]
-            lw_rel = [-20.0] * len(cand_texts)
+            q_fmt, lw_cands = format_query(query, None, verb), cand_texts
+        cap = self.model.cfg.max_cands_per_pass
+        if len(lw_cands) <= cap:
+            lw_rel, _ = self._score_chunk_guarded(q_fmt, lw_cands, guard)
+        else:
+            n_chunks = -(-len(lw_cands) // cap)
+            groups = [list(range(i, len(lw_cands), n_chunks)) for i in range(n_chunks)]
+            lw_rel = [-20.0] * len(lw_cands)
             winners: list[tuple[int, str]] = []
             chunk_rels: list[list[float]] = []
             for g in groups:
-                g_rel, _ = self._score_chunk_guarded(q_fmt, [cand_texts[i] for i in g], guard)
+                g_rel, _ = self._score_chunk_guarded(q_fmt, [lw_cands[i] for i in g], guard)
                 chunk_rels.append(g_rel)
                 best_pos = max(range(len(g_rel)), key=lambda j: g_rel[j])
-                winners.append((g[best_pos], cand_texts[g[best_pos]]))
+                winners.append((g[best_pos], lw_cands[g[best_pos]]))
             win_rel, _ = self._score_chunk_guarded(q_fmt, [t for _, t in winners], guard)
             for ci, (g, g_rel) in enumerate(zip(groups, chunk_rels)):
                 shift = win_rel[ci] - max(g_rel)

@@ -32,23 +32,11 @@ from listwise_model import (
     score_listwise,
 )
 from rocm_guard import enforce_kfd_safety, patch_modernbert_triton
+from v5_format import compute_auroc, format_v5_row, symmetric_absent_scores
 
 
 def _auroc(pos_vals: list[float], neg_vals: list[float]) -> float:
-    if not pos_vals or not neg_vals:
-        return 0.0
-    ps, ns = sorted(pos_vals), sorted(neg_vals)
-    i = 0
-    wins = 0.0
-    n_len = len(ns)
-    for p in ps:
-        while i < n_len and ns[i] < p:
-            i += 1
-        j = i
-        while j < n_len and ns[j] == p:
-            j += 1
-        wins += i + 0.5 * (j - i)
-    return wins / float(len(ps) * n_len)
+    return compute_auroc(pos_vals, neg_vals)
 
 
 def _pct(vals: list[float], q: float) -> float:
@@ -110,17 +98,27 @@ def eval_dataset(
     rrs: list[float] = []
     pres_c: list[float] = []
     abs_c: list[float] = []
+    pres_p: list[float] = []
+    abs_p: list[float] = []
     lats: list[float] = []
     t_all = time.perf_counter()
     for idx, r in enumerate(rows):
-        q = format_query(str(r["query"]), r.get("within"), r.get("verb"))
-        cands = [str(r["pos"])] + list(r["negs"])
+        raw_cands = [str(r["pos"])] + list(r["negs"])
+        if model.cfg.title_hoist:
+            q, cands, _ = format_v5_row(str(r["query"]), raw_cands, r.get("within"), r.get("verb"), hoist_title=True)
+        else:
+            q, cands = format_query(str(r["query"]), r.get("within"), r.get("verb")), raw_cands
         probs, rel, p_none, ms = _score_shuffled(model, tok, specials, device, q, cands, 1000 + idx)
         lats.append(ms)
         pos_l = rel[0]
         neg_ls = rel[1:]
-        pres_c.append(1.0 - p_none)
-        abs_c.append(max(probs[1:]) if len(probs) > 1 else 0.0)
+        p_max_r, p_1mp = symmetric_absent_scores(rel)
+        pres_c.append(p_max_r)
+        pres_p.append(p_1mp)
+        if neg_ls:
+            n_max_r, n_1mp = symmetric_absent_scores(neg_ls)
+            abs_c.append(n_max_r)
+            abs_p.append(n_1mp)
         rank = 1 + sum(1 for nl in neg_ls if nl >= pos_l)
         hits += int(pos_l > max(neg_ls))
         rrs.append(1.0 / rank)
@@ -131,6 +129,7 @@ def eval_dataset(
         "top1": round(hits / max(1, len(rows)), 4),
         "mrr": round(sum(rrs) / max(1, len(rrs)), 4),
         "absent_auroc": round(_auroc(pres_c, abs_c), 4),
+        "absent_auroc_p_none": round(_auroc(pres_p, abs_p), 4),
         "p50_ms": round(_pct(lats, 0.50), 2),
         "p95_ms": round(_pct(lats, 0.95), 2),
         "elapsed_s": round(time.perf_counter() - t_all, 2),
