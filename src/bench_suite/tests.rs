@@ -14,7 +14,7 @@ fn step(reason: Option<Reason>, dispatched: bool, would: Option<&str>) -> StepRe
         let input = PacketInput { run_id: "r", step_index: 0, reason: r, verb: "click", query: None, within: None, detail: None, page_text: None, url: None, tab: "1", candidates: &[], probs: &[], would_pick: would.map(|w| Pick { id: w.into(), p: 0.9, margin: 0.5, duplicates: 0 }), opaque: &[] };
         build(input, &NoHint)
     });
-    StepReport { index: 0, verb: "click", outcome: None, accepted_ref: None, picker: None, top_p: None, margin: None, pick_timing: None, readback: dispatched.then(Readback::default), diff: None, escalation, latency_ms: 40, ledger_error: None, visual: None }
+    StepReport { index: 0, verb: "click", outcome: None, accepted_ref: None, picker: None, top_p: None, margin: None, pick_timing: None, readback: dispatched.then(Readback::default), diff: None, escalation, latency_ms: 40, ledger_error: None, visual: None, attempts: None }
 }
 
 fn report(s: StepReport, halted: bool) -> RunReport {

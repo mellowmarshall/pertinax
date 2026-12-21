@@ -2,6 +2,7 @@ use super::escalate::{self, Reason};
 use super::report::{self, ResolveReport, RunReport, StepCtx, StepReport};
 use super::resolve::{self, Halt};
 use super::deliver::{self, Delivery};
+use super::retry;
 use crate::browse::act::{self, Driver, Readback, Scope};
 use crate::browse::activate::Activation;
 use crate::browse::snapshot::Snapshot;
@@ -27,6 +28,8 @@ pub struct Engine<'a> {
     pub auto_accept: bool,
     pub policy: Policy,
     pub visual: Option<&'a mut dyn VisualTier>,
+    pub max_retries: u8,
+    pub retry_settle_ms: u64,
     tab: String,
     url: Option<String>,
     opened: bool,
@@ -46,7 +49,7 @@ pub fn new_run_id() -> String {
 
 impl<'a> Engine<'a> {
     pub fn new(driver: &'a mut dyn Driver, picker: &'a mut dyn Picker, hints: &'a dyn HintEncoder, ledger: Option<&'a mut Ledger>, policy: Policy) -> Engine<'a> {
-        Engine { driver, picker, hints, ledger, run_id: new_run_id(), allow_origins: Vec::new(), auto_accept: false, policy, visual: None, tab: String::new(), url: None, opened: false, truncated: false }
+        Engine { driver, picker, hints, ledger, run_id: new_run_id(), allow_origins: Vec::new(), auto_accept: false, policy, visual: None, max_retries: 0, retry_settle_ms: retry::SETTLE_MS, tab: String::new(), url: None, opened: false, truncated: false }
     }
 
     pub fn opened_tab(&self) -> Option<&str> {
@@ -56,6 +59,7 @@ impl<'a> Engine<'a> {
     pub fn attach(&mut self, plan: &Plan) -> Result<(), String> {
         self.allow_origins = plan.allow_origins.clone();
         self.auto_accept = plan.auto_accept;
+        self.max_retries = plan.retries();
         match (&plan.tab, &plan.url) {
             (Some(t), _) => {
                 self.tab = t.clone();
@@ -105,10 +109,24 @@ impl<'a> Engine<'a> {
 
     pub fn step(&mut self, index: usize, step: &Step) -> StepReport {
         let t0 = Instant::now();
-        self.refresh_url();
-        let mut ctx = StepCtx { pre_url: self.url.clone(), mode: Some(self.mode()), bundle_id: self.policy.bundle_id.clone(), ..StepCtx::default() };
-        let result = self.execute(step, &mut ctx);
-        let result = self.visual_fallback(step, result, &mut ctx);
+        let mut attempt = 0u8;
+        let (mut ctx, result) = loop {
+            self.refresh_url();
+            let mut ctx = StepCtx { pre_url: self.url.clone(), mode: Some(self.mode()), bundle_id: self.policy.bundle_id.clone(), ..StepCtx::default() };
+            let result = self.execute(step, &mut ctx);
+            let result = self.visual_fallback(step, result, &mut ctx);
+            let retry = match &result {
+                Err(e) => retry::should_retry(e.0.reason, &e.0, self.mode(), attempt, self.max_retries),
+                Ok(_) => false,
+            };
+            if !retry {
+                break (ctx, result);
+            }
+            attempt = attempt.saturating_add(1);
+            if self.retry_settle_ms > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(self.retry_settle_ms));
+            }
+        };
         let mut rep = StepReport {
             index,
             verb: step.verb.as_str(),
@@ -124,6 +142,7 @@ impl<'a> Engine<'a> {
             latency_ms: t0.elapsed().as_millis() as u64,
             ledger_error: None,
             visual: None,
+            attempts: (attempt > 0).then_some(attempt as usize + 1),
         };
         let reason = match result {
             Ok((outcome, r, rb, d)) => {

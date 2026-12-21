@@ -31,6 +31,8 @@ pub struct StepReport {
     pub ledger_error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub visual: Option<VisualOutcome>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attempts: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -211,6 +213,7 @@ mod tests {
             latency_ms: 0,
             ledger_error: None,
             visual: None,
+            attempts: None,
         };
         scrub(&mut rep, &v);
         let out = serde_json::to_string(&rep).unwrap();
@@ -225,7 +228,7 @@ mod tests {
     }
 
     fn rep(verb: &'static str) -> StepReport {
-        StepReport { index: 0, verb, outcome: None, accepted_ref: None, picker: None, top_p: None, margin: None, pick_timing: None, readback: None, diff: None, escalation: None, latency_ms: 0, ledger_error: None, visual: None }
+        StepReport { index: 0, verb, outcome: None, accepted_ref: None, picker: None, top_p: None, margin: None, pick_timing: None, readback: None, diff: None, escalation: None, latency_ms: 0, ledger_error: None, visual: None, attempts: None }
     }
 
     fn cand(name: &str, state: &str) -> Candidate {

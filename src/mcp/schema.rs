@@ -39,6 +39,7 @@ pub fn tools() -> Value {
     let mut run_props = page.clone();
     run_props["steps"] = json!({"type": "array", "items": step_schema(), "maxItems": 32});
     run_props["auto_accept"] = json!({"type": "boolean", "description": "Act on picked query targets without escalation, only on allow_origins (default false: shadow mode)"});
+    run_props["max_retries"] = json!({"type": "integer", "minimum": 0, "maximum": 3, "default": 0, "description": "Optional retries for no_effect/contradicted in auto_accept mode; transient moving/stale DOM targets always recalc once"});
     run_props["close_tab"] = json!({"type": "boolean"});
     let mut resolve_props = page;
     resolve_props["verb"] = json!({"type": "string", "enum": ["click", "fill", "select", "press"]});
