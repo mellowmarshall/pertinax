@@ -38,9 +38,11 @@ pub struct OverlayFrame {
 
 const RECT_PROBE: &str = "(e)=>{const r=e.getBoundingClientRect();const vw=window.innerWidth||0,vh=window.innerHeight||0;if(!r||r.width<=1||r.height<=1||r.bottom<=0||r.right<=0||r.top>=vh||r.left>=vw)return null;return {x:r.left,y:r.top,w:r.width,h:r.height};}";
 
-const RENDER_JS: &str = r#"(arg)=>{
+const RENDER_JS: &str = r#"(_el, arg)=>{
+  if(!arg)return false;
   const id='__domstep_overlay_root';
   let host=document.getElementById(id);
+  if(host&&!host.__domstepShadow){host.remove();host=null;}
   if(!host){
     host=document.createElement('div');
     host.id=id;
@@ -326,6 +328,7 @@ mod tests {
         assert_eq!(d.calls.len(), 2);
         assert_eq!(d.calls[0].1["ref"], "e1");
         let expr = d.calls[1].1["expression"].as_str().unwrap();
+        assert!(expr.starts_with("(_el, arg)=>{"));
         assert!(expr.contains("attachShadow({mode:'closed'})"));
         assert!(expr.contains("data-domstep-overlay"));
         assert!(expr.contains("aria-hidden"));
