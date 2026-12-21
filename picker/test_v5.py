@@ -119,7 +119,7 @@ class TestV5Pipeline(unittest.TestCase):
         sched.step()
         with tempfile.TemporaryDirectory() as td:
             out_dir = Path(td) / "run"
-            ckpt = save_checkpoint(out_dir, step=5, epoch=1, model=model, opt=opt, sched=sched, scaler=None, best_metric=0.77, save_last_n=2)
+            ckpt = save_checkpoint(out_dir, step=5, epoch=1, model=model, opt=opt, sched=sched, scaler=None, best_metric=0.77, extra_state={"batch_idx": 17}, save_last_n=2)
             self.assertTrue((ckpt / "state.pt").is_file())
             self.assertTrue((ckpt / "meta.json").is_file())
             self.assertEqual((out_dir / "latest_checkpoint.txt").read_text().strip(), "checkpoint-5")
@@ -130,6 +130,7 @@ class TestV5Pipeline(unittest.TestCase):
             info = load_checkpoint(ckpt, model, opt, sched, verify_sha=True)
             self.assertEqual(info["step"], 5)
             self.assertEqual(info["epoch"], 1)
+            self.assertEqual(info["extra"]["batch_idx"], 17)
             self.assertAlmostEqual(info["best_metric"], 0.77, places=6)
             self.assertGreater(float(model.scorer.weight.abs().sum().item()), 0.0)
 

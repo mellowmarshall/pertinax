@@ -200,6 +200,80 @@ def _dump_atomic(path: Path, out: Path, kind: str, model: Any, tok: Any, special
     return {"file": str(out), "present_n": pres_n, "present_top1": round(hits / max(1, pres_n), 4), "absent_n": abs_n, "absent_auroc": round(compute_auroc(pr, ar), 4), "confirm_n": confirm_n, "p50_ms": round(_pct(lats, 0.50), 2)}
 
 
+def _eval_bench27(
+    models: dict[str, tuple[str, Any, Any, tuple[str, ...]]],
+    bench_picker_dir: Path,
+    device: torch.device,
+    amp_dtype: torch.dtype | None,
+) -> dict[str, Any]:
+    bp_file = bench_picker_dir / "bench_picker.py"
+    if not bp_file.is_file():
+        return {}
+    if str(bench_picker_dir) not in sys.path:
+        sys.path.append(str(bench_picker_dir))
+    import bench_picker
+
+    cases = bench_picker.build_cases()
+    out: dict[str, Any] = {}
+    raw_logits: dict[str, list[list[float]]] = {m: [] for m in models}
+    for mname, (kind, model, tok, specials) in models.items():
+        hits_all, hits_16, hits_32, hits_dup, hits_sem, rrs = [], [], [], [], [], []
+        pres, abs_s, lat16, misses = [], [], [], []
+        for idx, case in enumerate(cases):
+            cands = [c["text"] for c in case.candidates]
+            ls, ms, _ = _score_one(kind, model, tok, specials, device, {"query": case.query}, cands, 2000 + idx, amp_dtype)
+            raw_logits[mname].append(ls)
+            if len(cands) <= 16:
+                lat16.append(ms)
+            mr, _ = symmetric_absent_scores(ls)
+            if case.target_id is None:
+                abs_s.append(mr)
+                continue
+            pres.append(mr)
+            order = sorted(range(len(ls)), key=lambda i: ls[i], reverse=True)
+            ranked = [case.candidates[i]["id"] for i in order]
+            hit = int(ranked[0] == case.target_id)
+            if not hit:
+                misses.append(f"{case.name}(got={ranked[0]},want={case.target_id})")
+            hits_all.append(hit)
+            rrs.append(1.0 / (ranked.index(case.target_id) + 1))
+            (hits_16 if len(cands) <= 16 else hits_32).append(hit)
+            if case.category == "dup_16":
+                hits_dup.append(hit)
+            elif case.category == "sem_16":
+                hits_sem.append(hit)
+        out[mname] = {
+            "top1": round(sum(hits_all) / max(1, len(hits_all)), 4),
+            "hits": f"{sum(hits_all)}/{len(hits_all)}",
+            "top1_16": round(sum(hits_16) / max(1, len(hits_16)), 4),
+            "top1_32": round(sum(hits_32) / max(1, len(hits_32)), 4),
+            "top1_dup": round(sum(hits_dup) / max(1, len(hits_dup)), 4),
+            "top1_sem": round(sum(hits_sem) / max(1, len(hits_sem)), 4),
+            "mrr": round(sum(rrs) / max(1, len(rrs)), 4),
+            "absent_auroc": round(compute_auroc(pres, abs_s), 4),
+            "warm_16c_p50_ms": round(_pct(lat16, 0.50), 2),
+            "misses": misses,
+        }
+    pw_ids = [k for k, v in models.items() if v[0] == "pointwise"]
+    lw_ids = [k for k, v in models.items() if v[0] == "listwise"]
+    if pw_ids and lw_ids:
+        lws, pws = raw_logits[lw_ids[0]], raw_logits[pw_ids[0]]
+        sweep = []
+        for w in (0.0, 0.3, 0.4, 0.5, 0.6, 0.7, 1.0):
+            hits = 0
+            tot = 0
+            for case, a, b in zip(cases, lws, pws):
+                if case.target_id is None:
+                    continue
+                tot += 1
+                bl = [w * x + (1 - w) * y for x, y in zip(a, b)]
+                best_i = max(range(len(bl)), key=lambda i: bl[i])
+                hits += int(case.candidates[best_i]["id"] == case.target_id)
+            sweep.append({"w_listwise": w, "hits": f"{hits}/{tot}", "top1": round(hits / max(1, tot), 4)})
+        out["hybrid_sweep"] = sweep
+    return out
+
+
 def _blend_sweep(logits_map: dict[str, list[list[float]]], m_lw: str, m_pw: str) -> list[dict[str, Any]]:
     lws, pws = logits_map[m_lw], logits_map[m_pw]
     rows = []
@@ -216,6 +290,7 @@ def main() -> None:
     p.add_argument("--model-dir", type=Path, default=default_model_dir())
     p.add_argument("--norm-dir", type=Path, default=default_train_dir() / "normalized")
     p.add_argument("--confirm-src", type=Path, default=default_train_dir() / "confirm_80.jsonl")
+    p.add_argument("--bench-picker-dir", type=Path, default=None)
     p.add_argument("--out-dir", type=Path, required=True)
     p.add_argument("--device", type=str, default="cuda:0")
     args = p.parse_args()
@@ -257,6 +332,15 @@ def main() -> None:
             fpath = args.norm_dir / fname
             if fpath.is_file():
                 summary["atomic"][mname][tag] = _dump_atomic(fpath, args.out_dir / f"eval_atomic_{mname}_{tag}.jsonl", kind, model, tok, sp, device, amp_dtype, csrc, mname)
+
+    bp_dir = args.bench_picker_dir
+    if bp_dir is None:
+        cand1 = args.norm_dir.parent
+        cand2 = args.norm_dir.parent.parent / "picker"
+        bp_dir = cand1 if (cand1 / "bench_picker.py").is_file() else cand2
+    b27 = _eval_bench27(models, bp_dir, device, amp_dtype)
+    if b27:
+        summary["bench_27"] = b27
 
     if args.pw_bundle and args.lw_bundle:
         pw_id = [k for k, v in models.items() if v[0] == "pointwise"][0]
