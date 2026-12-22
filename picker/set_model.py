@@ -1,0 +1,365 @@
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import shutil
+import time
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
+
+import safetensors
+import safetensors.torch as st
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+from transformers import AutoConfig, AutoModel, AutoModelForSequenceClassification, AutoTokenizer, PreTrainedTokenizerFast
+
+from listwise_lora import LoRALinear, _merge_linear
+from listwise_model import SERIALIZER_VERSION, file_sha256, strip_specials, valid_bundle_id
+from rocm_guard import preserve_rope_fp32
+from v5_format import format_v5_row
+
+SET_MODEL_NAMES = {
+    "ettin-reranker-400m-v1": "ettin-400m-set",
+    "gte-reranker-modernbert-base": "gte-149m-set",
+}
+SET_SUFFIX = "-set"
+CONFIG_FILE = "set_config.json"
+WEIGHTS_FILE = "weights/model.safetensors"
+PAIRS_PER_CHUNK = 64
+_HEAD_FILES = {"pooling": "1_Pooling/config.json", "dense": "2_Dense/model.safetensors", "norm": "3_LayerNorm/model.safetensors", "out": "4_Dense/model.safetensors"}
+
+
+@dataclass
+class SetConfig:
+    base_model: str = "ettin-reranker-400m-v1"
+    hidden_size: int = 1024
+    pooling: str = "cls"
+    max_length: int = 256
+    set_dim: int = 512
+    set_heads: int = 8
+    set_layers: int = 2
+    set_ffn: int = 1024
+    set_dropout: float = 0.1
+    title_hoist: bool = True
+    format_version: str = "v6-set"
+
+
+def set_model_name(base_model: str) -> str:
+    return SET_MODEL_NAMES.get(base_model, f"{base_model}{SET_SUFFIX}")
+
+
+class SetRerankerPicker(nn.Module):
+    def __init__(self, encoder: nn.Module, cfg: SetConfig) -> None:
+        super().__init__()
+        if cfg.pooling not in ("cls", "mean"):
+            raise ValueError(f"Unsupported pooling: {cfg.pooling!r}")
+        self.cfg = cfg
+        self.encoder = encoder
+        h, d = cfg.hidden_size, cfg.set_dim
+        self.dense = nn.Linear(h, h, bias=False)
+        self.norm = nn.LayerNorm(h)
+        self.base_out = nn.Linear(h, 1)
+        self.proj = nn.Linear(h, d)
+        self.none_vec = nn.Parameter(torch.randn(d) * 0.02)
+        self.none_logit = nn.Parameter(torch.zeros(1))
+        layer = nn.TransformerEncoderLayer(
+            d_model=d, nhead=cfg.set_heads, dim_feedforward=cfg.set_ffn, dropout=cfg.set_dropout,
+            activation="gelu", batch_first=True, norm_first=True,
+        )
+        self.set_head = nn.TransformerEncoder(layer, num_layers=cfg.set_layers, enable_nested_tensor=False)
+        self.delta = nn.Linear(d, 1)
+        nn.init.zeros_(self.delta.weight)
+        nn.init.zeros_(self.delta.bias)
+
+    def pooled(self, input_ids: torch.Tensor, attention_mask: torch.Tensor, use_triton: bool = False) -> torch.Tensor:
+        mask_arg: Any = attention_mask
+        if use_triton:
+            lens = attention_mask.sum(dim=1).to(torch.int32)
+            mask_arg = {"full_attention": lens, "sliding_attention": lens}
+        hidden = self.encoder(input_ids=input_ids, attention_mask=mask_arg).last_hidden_state
+        if self.cfg.pooling == "cls":
+            return hidden[:, 0].float()
+        m = attention_mask.to(torch.float32).unsqueeze(-1)
+        return (hidden.float() * m).sum(dim=1) / m.sum(dim=1).clamp_min(1.0)
+
+    def rank(self, pooled: torch.Tensor, sizes: list[int]) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        ctx = torch.amp.autocast("cuda", enabled=False) if pooled.is_cuda else contextlib.nullcontext()
+        with ctx:
+            vec = self.norm(F.gelu(self.dense(pooled.float())))
+            base = self.base_out(vec).squeeze(-1)
+            slots = self.proj(vec)
+            rows, width = len(sizes), max(sizes) + 1
+            size_t = torch.tensor(sizes, device=vec.device)
+            mask = torch.arange(width, device=vec.device).unsqueeze(0) <= size_t.unsqueeze(1)
+            cand = mask.clone()
+            cand[:, 0] = False
+            x = slots.new_zeros((rows, width, slots.size(-1)))
+            x[:, 0] = self.none_vec
+            x = x.masked_scatter(cand.unsqueeze(-1), slots)
+            prior = base.new_zeros((rows, width)).masked_scatter(cand, base)
+            prior = torch.cat([self.none_logit.expand(rows, 1), prior[:, 1:]], dim=1)
+            shift = self.delta(self.set_head(x, src_key_padding_mask=~mask)).squeeze(-1)
+            return (prior + shift).masked_fill(~mask, -1e4), mask, base
+
+    def forward(
+        self,
+        chunks: list[tuple[torch.Tensor, torch.Tensor]],
+        restore: torch.Tensor,
+        sizes: list[int],
+        use_triton: bool = False,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        vec = torch.cat([self.pooled(ids, mask, use_triton) for ids, mask in chunks], dim=0)
+        return self.rank(vec[restore], sizes)
+
+
+def collate_pairs(
+    pairs: list[list[str]], tok: Any, max_length: int, pairs_per_chunk: int = PAIRS_PER_CHUNK
+) -> tuple[list[tuple[torch.Tensor, torch.Tensor]], torch.Tensor]:
+    ids = tok(pairs, padding=False, truncation=True, max_length=max_length, split_special_tokens=True)["input_ids"]
+    order = sorted(range(len(ids)), key=lambda i: len(ids[i]))
+    pad = int(tok.pad_token_id)
+    chunks: list[tuple[torch.Tensor, torch.Tensor]] = []
+    for start in range(0, len(order), pairs_per_chunk):
+        part = [ids[i] for i in order[start : start + pairs_per_chunk]]
+        width = max(len(p) for p in part)
+        t = torch.full((len(part), width), pad, dtype=torch.long)
+        m = torch.zeros((len(part), width), dtype=torch.long)
+        for row, p in enumerate(part):
+            t[row, : len(p)] = torch.tensor(p, dtype=torch.long)
+            m[row, : len(p)] = 1
+        chunks.append((t, m))
+    restore = torch.empty(len(order), dtype=torch.long)
+    restore[torch.tensor(order, dtype=torch.long)] = torch.arange(len(order))
+    return chunks, restore
+
+
+def format_pairs(query: str, cands: list[str], specials: tuple[str, ...], cfg: SetConfig, within: str | None = None, verb: str | None = None) -> list[list[str]]:
+    q_fmt, c_fmt, _ = format_v5_row(query, cands, within=within, verb=verb, hoist_title=cfg.title_hoist)
+    clean_q = strip_specials(q_fmt, specials)
+    return [[clean_q, strip_specials(c, specials)] for c in c_fmt]
+
+
+def load_tokenizer(src: str, local: bool = True) -> Any:
+    try:
+        return AutoTokenizer.from_pretrained(src, local_files_only=local)
+    except ValueError as exc:
+        if "does not exist or is not currently imported" not in str(exc):
+            raise
+        return PreTrainedTokenizerFast.from_pretrained(src, local_files_only=local)
+
+
+def special_tokens(tok: Any) -> tuple[str, ...]:
+    return tuple(sorted((t for t in tok.all_special_tokens if t), key=len, reverse=True))
+
+
+def _head_paths(src: str, head_dir: Path | None, head_repo: str | None) -> dict[str, Path]:
+    roots = [p for p in (head_dir, Path(src)) if p is not None and Path(p).is_dir()]
+    for root in roots:
+        found = {k: root / rel for k, rel in _HEAD_FILES.items()}
+        if all(p.is_file() for p in found.values()):
+            return found
+    repo = head_repo if Path(src).is_dir() else src
+    if not repo:
+        raise FileNotFoundError("Pretrained reranker head is missing. Pass head_dir with 1_Pooling, 2_Dense, 3_LayerNorm and 4_Dense, or head_repo.")
+    from huggingface_hub import hf_hub_download
+
+    return {k: Path(hf_hub_download(repo, rel)) for k, rel in _HEAD_FILES.items()}
+
+
+def build_set_model(
+    src: str, base_name: str, head_dir: Path | None = None, head_repo: str | None = None, max_length: int = 256, set_dropout: float = 0.1
+) -> tuple[SetRerankerPicker, Any]:
+    local = Path(src).is_dir()
+    hf_cfg = AutoConfig.from_pretrained(src, local_files_only=local)
+    is_seq_cls = any("ForSequenceClassification" in a for a in (hf_cfg.architectures or []))
+    if is_seq_cls:
+        full = AutoModelForSequenceClassification.from_pretrained(src, local_files_only=local).float()
+        encoder, pooling = full.model, str(full.config.classifier_pooling)
+        head = {
+            "dense": full.head.dense.weight.data, "norm_w": full.head.norm.weight.data, "norm_b": full.head.norm.bias,
+            "out_w": full.classifier.weight.data, "out_b": full.classifier.bias,
+        }
+        if full.head.dense.bias is not None:
+            raise ValueError("Pretrained head uses a dense bias that SetRerankerPicker does not model")
+    else:
+        paths = _head_paths(src, head_dir, head_repo)
+        pooling = str(json.loads(paths["pooling"].read_text(encoding="utf-8")).get("pooling_mode") or "")
+        dense, norm, out = (st.load_file(str(paths[k])) for k in ("dense", "norm", "out"))
+        encoder = AutoModel.from_pretrained(src, local_files_only=local).float()
+        head = {"dense": dense["linear.weight"], "norm_w": norm["norm.weight"], "norm_b": norm["norm.bias"], "out_w": out["linear.weight"], "out_b": out["linear.bias"]}
+    encoder.config.attention_dropout = 0.0
+    if getattr(encoder.config, "reference_compile", None):
+        encoder.config.reference_compile = False
+    cfg = SetConfig(base_model=base_name, hidden_size=int(encoder.config.hidden_size), pooling=pooling, max_length=max_length, set_dropout=set_dropout)
+    model = SetRerankerPicker(encoder, cfg).float()
+    with torch.no_grad():
+        model.dense.weight.copy_(head["dense"])
+        model.norm.weight.copy_(head["norm_w"])
+        model.norm.bias.copy_(head["norm_b"]) if head["norm_b"] is not None else model.norm.bias.zero_()
+        model.base_out.weight.copy_(head["out_w"].view(1, -1))
+        model.base_out.bias.copy_(head["out_b"].view(1)) if head["out_b"] is not None else model.base_out.bias.zero_()
+    preserve_rope_fp32(model)
+    return model, load_tokenizer(src, local)
+
+
+def _lora_slots(model: SetRerankerPicker) -> list[tuple[nn.Module, str]]:
+    return [slot for layer in model.encoder.layers for slot in ((layer.attn, "Wqkv"), (layer.attn, "Wo"), (layer.mlp, "Wi"), (layer.mlp, "Wo"))]
+
+
+def attach_lora(model: SetRerankerPicker, r: int, alpha: float) -> None:
+    for p in model.encoder.parameters():
+        p.requires_grad_(False)
+    for parent, name in _lora_slots(model):
+        setattr(parent, name, LoRALinear(getattr(parent, name), r=r, alpha=alpha))
+
+
+def merge_lora(model: SetRerankerPicker) -> None:
+    for parent, name in _lora_slots(model):
+        mod = getattr(parent, name)
+        if isinstance(mod, LoRALinear):
+            setattr(parent, name, _merge_linear(mod.cpu()))
+    preserve_rope_fp32(model)
+
+
+def head_modules(model: SetRerankerPicker) -> tuple[nn.Module, ...]:
+    return model.dense, model.norm, model.base_out, model.proj, model.set_head, model.delta
+
+
+def cast_set_fp16(model: SetRerankerPicker) -> None:
+    for p in model.encoder.parameters():
+        if p.is_floating_point() and p.dtype != torch.float16:
+            p.data = p.data.to(torch.float16)
+    for name, b in model.encoder.named_buffers():
+        want = torch.float32 if name.endswith("inv_freq") else torch.float16
+        if b.is_floating_point() and b.dtype != want:
+            b.data = b.data.to(want)
+    for mod in head_modules(model):
+        mod.float()
+    model.none_vec.data = model.none_vec.data.float()
+    model.none_logit.data = model.none_logit.data.float()
+
+
+@torch.inference_mode()
+def score_set(
+    model: SetRerankerPicker, query: str, cands: list[str], tok: Any, specials: tuple[str, ...], device: torch.device,
+    within: str | None = None, verb: str | None = None, use_triton: bool = False,
+) -> list[float]:
+    if not cands:
+        return []
+    chunks, restore = collate_pairs(format_pairs(query, cands, specials, model.cfg, within, verb), tok, model.cfg.max_length)
+    moved = [(i.to(device), m.to(device)) for i, m in chunks]
+    logits = model(moved, restore.to(device), [len(cands)], use_triton=use_triton)[0][0].float().cpu()
+    if not torch.isfinite(logits).all():
+        raise RuntimeError("non-finite logits from set model")
+    none = float(logits[0])
+    return [float(x) - none for x in logits[1:].tolist()]
+
+
+def _empty_eval(metrics: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "n": int(metrics.get("val_n", 0)), "labeled": int(metrics.get("val_present_n", metrics.get("val_n", 0))),
+        "top1": float(metrics.get("val_macro_top1", 0.0)), "auto_accepted": 0, "auto_accept_rate": 0.0, "escalation_rate": 1.0,
+        "wrong_accepts": 0, "wrong_accept_rate": 0.0, "clopper_pearson_upper_95": 1.0, "confirm_cases": 0, "confirm_misses": 0,
+        "confirm_recall": 0.0, "absent_cases": 0, "absent_false_accept_rate": 0.0,
+        "latency": {"n": 0, "p50_ms": None, "p95_ms": None, "max_ms": None}, "suite": None,
+    }
+
+
+def save_set_bundle(out_dir: Path, model: SetRerankerPicker, metrics: dict[str, Any], overwrite: bool = True) -> Path:
+    bundle_id = out_dir.name
+    if not valid_bundle_id(bundle_id):
+        raise ValueError(f"Invalid bundle id: {bundle_id!r}")
+    if out_dir.exists() and not overwrite:
+        raise FileExistsError(f"Bundle exists: {out_dir}")
+    out_dir.parent.mkdir(parents=True, exist_ok=True)
+    stage = out_dir.parent / f".{bundle_id}.tmp.{os.getpid()}"
+    backup = out_dir.parent / f".{bundle_id}.old.{os.getpid()}"
+    shutil.rmtree(stage, ignore_errors=True)
+    try:
+        w_path = stage / WEIGHTS_FILE
+        w_path.parent.mkdir(parents=True)
+        os.chmod(stage, 0o700)
+        state = {k: v.detach().cpu().contiguous().clone() for k, v in model.state_dict().items()}
+        if any(t.is_floating_point() and not torch.isfinite(t).all() for t in state.values()):
+            raise ValueError("Refusing to save non-finite weights")
+        st.save_file(state, str(w_path), metadata={"mode": "set", "base_model": model.cfg.base_model})
+        os.chmod(w_path, 0o600)
+        (stage / CONFIG_FILE).write_text(json.dumps(asdict(model.cfg), indent=2) + "\n", encoding="utf-8")
+        (stage / "metrics.json").write_text(json.dumps(metrics, indent=2) + "\n", encoding="utf-8")
+        manifest = {
+            "id": bundle_id,
+            "created_ts_ms": int(time.time() * 1000),
+            "picker_model": set_model_name(model.cfg.base_model),
+            "picker_mode": "auto",
+            "weights_sha256": file_sha256(w_path),
+            "serializer_version": SERIALIZER_VERSION,
+            "format_version": model.cfg.format_version,
+            "adapter_file": WEIGHTS_FILE,
+            "platt": {"a": -1.0, "b": 0.0},
+            "thresholds": {"tau_abs": 0.80, "tau_margin": 0.35, "tau_none": 0.20},
+            "eval_summary": _empty_eval(metrics),
+        }
+        (stage / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        os.chmod(stage / "manifest.json", 0o400)
+        files = sorted(p for p in stage.rglob("*") if p.is_file())
+        (stage / "sha256").write_text("".join(f"{file_sha256(p)}  {p.relative_to(stage).as_posix()}\n" for p in files), encoding="utf-8")
+        if out_dir.exists():
+            shutil.rmtree(backup, ignore_errors=True)
+            out_dir.rename(backup)
+        try:
+            stage.rename(out_dir)
+        except OSError:
+            if backup.exists():
+                backup.rename(out_dir)
+            raise
+        shutil.rmtree(backup, ignore_errors=True)
+        return out_dir
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+
+
+def is_set_bundle(bundle_dir: Path | None) -> bool:
+    if bundle_dir is None or not (bundle_dir / CONFIG_FILE).is_file():
+        return False
+    try:
+        manifest = json.loads((bundle_dir / "manifest.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return str(manifest.get("picker_model") or "").endswith(SET_SUFFIX)
+
+
+def load_set_bundle(bundle_dir: Path, model_root: Path) -> tuple[SetRerankerPicker, Any, tuple[str, ...], str]:
+    manifest = json.loads((bundle_dir / "manifest.json").read_text(encoding="utf-8"))
+    bundle_id = str(manifest.get("id") or "")
+    if not valid_bundle_id(bundle_id):
+        raise ValueError(f"Invalid bundle id: {bundle_id!r}")
+    rel = str(manifest.get("adapter_file") or WEIGHTS_FILE)
+    w_path = (bundle_dir / rel).resolve()
+    if not w_path.is_file() or bundle_dir.resolve() not in w_path.parents:
+        raise ValueError(f"Unsafe or missing weights file: {rel}")
+    if file_sha256(w_path) != str(manifest.get("weights_sha256") or "").lower():
+        raise ValueError(f"SHA-256 mismatch for {w_path.name}")
+    cfg = SetConfig(**json.loads((bundle_dir / CONFIG_FILE).read_text(encoding="utf-8")))
+    if manifest.get("picker_model") != set_model_name(cfg.base_model):
+        raise ValueError(f"picker_model does not match base model {cfg.base_model!r}")
+    base_dir = (model_root / cfg.base_model).resolve()
+    if model_root.resolve() not in base_dir.parents or not base_dir.is_dir():
+        raise ValueError(f"Unsafe or missing base model: {cfg.base_model!r}")
+    tok = load_tokenizer(str(base_dir))
+    encoder = AutoModel.from_pretrained(str(base_dir), local_files_only=True).float()
+    encoder.config.attention_dropout = 0.0
+    model = SetRerankerPicker(encoder, cfg).float()
+    want = model.state_dict()
+    with safetensors.safe_open(str(w_path), framework="pt", device="cpu") as sf:
+        if set(sf.keys()) != set(want.keys()):
+            raise ValueError("Set bundle state_dict key mismatch")
+        tensors = {k: sf.get_tensor(k) for k in sf.keys()}
+    for k, ref in want.items():
+        if tuple(tensors[k].shape) != tuple(ref.shape) or tensors[k].is_floating_point() and not torch.isfinite(tensors[k]).all():
+            raise ValueError(f"Invalid tensor in set bundle: {k}")
+    model.load_state_dict({k: v.to(dtype=want[k].dtype) for k, v in tensors.items()}, strict=True)
+    preserve_rope_fp32(model)
+    return model.eval(), tok, special_tokens(tok), bundle_id

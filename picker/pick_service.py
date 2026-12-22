@@ -21,6 +21,7 @@ from listwise_serve import ListwiseRunner, is_listwise_bundle
 from lora_bundle import resolve_bundle_dir
 from pointwise_serve import PointwiseRunner, is_pointwise_bundle
 from rocm_guard import patch_modernbert_triton, preserve_rope_fp32
+from set_serve import SetRunner, is_set_bundle
 
 GTE_BATCH_SIZE = 64
 LOCK_TIMEOUT_S = 0.5
@@ -116,13 +117,14 @@ class PickerEngine:
         laya_path = laya_dir or Path(os.getenv("DOMSTEP_LAYA_DIR") or (model_root / self.laya_name))
         active_bundle = bundle_dir if bundle_dir is not None else resolve_bundle_dir()
 
-        if is_listwise_bundle(active_bundle) or is_pointwise_bundle(active_bundle):
+        if is_listwise_bundle(active_bundle) or is_pointwise_bundle(active_bundle) or is_set_bundle(active_bundle):
             assert active_bundle is not None
-            self.listwise = (
-                ListwiseRunner(active_bundle, model_root, device, self.use_gpu)
-                if is_listwise_bundle(active_bundle)
-                else PointwiseRunner(active_bundle, model_root, device, self.use_gpu)
-            )
+            if is_listwise_bundle(active_bundle):
+                self.listwise = ListwiseRunner(active_bundle, model_root, device, self.use_gpu)
+            elif is_pointwise_bundle(active_bundle):
+                self.listwise = PointwiseRunner(active_bundle, model_root, device, self.use_gpu)
+            else:
+                self.listwise = SetRunner(active_bundle, model_root, device, self.use_gpu)
             self.bundle_id = self.listwise.bundle_id
             self.bundle_mode = self.listwise.bundle_mode
             self.primary_name = self.listwise.model_name
