@@ -6,6 +6,7 @@ from pathlib import Path
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 MAX_KFD_QUEUES = 9
 EST_TRAIN_KFD_QUEUES = 3
@@ -116,3 +117,73 @@ def patch_modernbert_triton(mb_model: nn.Module) -> None:
             return _attn.Wo(out.reshape(*shape, -1).contiguous()), weights
 
         attn.forward = _attn_fwd
+
+
+def apply_hip_sdpa_guard(device: torch.device) -> None:
+    if device.type == "cuda" and getattr(torch.version, "hip", None):
+        torch.backends.cuda.enable_flash_sdp(False)
+        torch.backends.cuda.enable_mem_efficient_sdp(False)
+
+
+def _fp16_safe_eager_attention(
+    module: nn.Module,
+    query: torch.Tensor,
+    key: torch.Tensor,
+    value: torch.Tensor,
+    attention_mask: torch.Tensor | None,
+    scaling: float,
+    dropout: float = 0.0,
+    **kwargs,
+):
+    groups = getattr(module, "num_key_value_groups", 1)
+    if groups and groups > 1:
+        key = key.repeat_interleave(groups, dim=1)
+        value = value.repeat_interleave(groups, dim=1)
+    attn_weights = torch.matmul(query.float(), key.float().transpose(2, 3)) * scaling
+    if attention_mask is not None:
+        attn_weights = attn_weights + attention_mask.float()
+    attn_weights = F.softmax(attn_weights, dim=-1, dtype=torch.float32)
+    if dropout > 0.0 and module.training:
+        attn_weights = F.dropout(attn_weights, p=dropout, training=True)
+    attn_output = torch.matmul(attn_weights, value.float()).to(query.dtype)
+    return attn_output.transpose(1, 2).contiguous(), attn_weights
+
+
+def _register_fp16_safe_attention() -> str:
+    from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
+
+    name = "fp16_safe_eager"
+    if name not in ALL_ATTENTION_FUNCTIONS:
+        ALL_ATTENTION_FUNCTIONS.register(name, _fp16_safe_eager_attention)
+    return name
+
+
+def patch_modernbert_fp16_safe(mb_model: nn.Module) -> None:
+    name = _register_fp16_safe_attention()
+    mb_model.config._attn_implementation = name
+    for layer in mb_model.layers:
+        layer.attn.config._attn_implementation = name
+        mlp = layer.mlp
+
+        def _mlp_fwd(hidden_states: torch.Tensor, _mlp=mlp) -> torch.Tensor:
+            inp, gate = _mlp.Wi(hidden_states).chunk(2, dim=-1)
+            prod = (_mlp.act(inp.float()) * gate.float()).clamp(-60000.0, 60000.0).to(inp.dtype)
+            return _mlp.Wo(_mlp.drop(prod))
+
+        mlp.forward = _mlp_fwd
+
+
+def patch_qwen3_fp16_safe(backbone: nn.Module) -> None:
+    name = _register_fp16_safe_attention()
+    backbone.config._attn_implementation = name
+    for layer in backbone.layers:
+        layer.self_attn.config._attn_implementation = name
+        mlp = layer.mlp
+
+        def _mlp_fwd(x: torch.Tensor, _mlp=mlp) -> torch.Tensor:
+            g = _mlp.gate_proj(x).float()
+            u = _mlp.up_proj(x).float()
+            prod = (_mlp.act_fn(g) * u).clamp(-60000.0, 60000.0).to(x.dtype)
+            return _mlp.down_proj(prod)
+
+        mlp.forward = _mlp_fwd

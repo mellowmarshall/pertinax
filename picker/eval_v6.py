@@ -19,6 +19,7 @@ from typing import Any, Iterator
 import torch
 
 from candidate_norm import default_model_dir, default_train_dir
+from rocm_guard import apply_hip_sdpa_guard
 from qwen_list_model import MAX_CANDIDATES, candidates_for, is_imdb, iter_rows, read_rows, row_query
 from qwen_list_serve import Cascade, QwenListRunner, Result, teacher_probabilities
 from v5_ckpt import atomic_write_text, file_sha256
@@ -401,8 +402,7 @@ def main() -> None:
     device = torch.device(args.device)
     if device.type == "cuda":
         torch.cuda.set_device(device.index or 0)
-        if getattr(torch.version, "hip", None):
-            torch.backends.cuda.enable_flash_sdp(False); torch.backends.cuda.enable_mem_efficient_sdp(False)
+        apply_hip_sdpa_guard(device)
     out = args.out_dir
     out.mkdir(parents=True, exist_ok=True)
     if (out / "eval_summary.json").exists() or (out / "sealed.started").exists() or any(out.glob("eval_v6_*.jsonl")):
