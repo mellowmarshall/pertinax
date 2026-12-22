@@ -320,6 +320,8 @@ def main() -> None:
     device = torch.device(args.device)
     if device.type == "cuda":
         torch.cuda.set_device(device.index or 0)
+        if getattr(torch.version, "hip", None):
+            torch.backends.cuda.enable_flash_sdp(False); torch.backends.cuda.enable_mem_efficient_sdp(False)
         mode = args.dtype if args.dtype != "auto" else ("fp16" if getattr(torch.version, "hip", None) or not torch.cuda.is_bf16_supported() else "bf16")
         if mode == "bf16" and not torch.cuda.is_bf16_supported():
             raise RuntimeError("BF16 training requires BF16 support")
