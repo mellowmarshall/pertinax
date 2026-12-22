@@ -15,7 +15,7 @@ import torch
 import torch.nn as nn
 from transformers import AutoModel, AutoTokenizer
 
-from listwise_model import apply_global_attn_override, file_sha256, strip_specials, valid_bundle_id
+from listwise_model import SERIALIZER_VERSION, apply_global_attn_override, file_sha256, strip_specials, valid_bundle_id
 from rocm_guard import preserve_rope_fp32
 from v5_format import format_v5_row
 
@@ -151,13 +151,32 @@ def save_pointwise_bundle(
             "id": bundle_id,
             "created_ts_ms": int(time.time() * 1000),
             "picker_model": POINTWISE_MODEL_NAME,
-            "picker_mode": "pointwise",
+            "picker_mode": "auto",
             "weights_sha256": sha,
+            "serializer_version": SERIALIZER_VERSION,
             "adapter_file": "weights/model.safetensors",
             "format_version": model.cfg.format_version,
             "title_hoist": model.cfg.title_hoist,
             "platt": {"a": -1.0, "b": 0.0},
             "thresholds": {"tau_abs": 0.80, "tau_margin": 0.35, "tau_none": 0.20},
+            "eval_summary": {
+                "n": int(metrics.get("val_n", 0)),
+                "labeled": int(metrics.get("val_n", 0)),
+                "top1": float(metrics.get("val_macro_top1", 0.0)),
+                "auto_accepted": 0,
+                "auto_accept_rate": 0.0,
+                "escalation_rate": 1.0,
+                "wrong_accepts": 0,
+                "wrong_accept_rate": 0.0,
+                "clopper_pearson_upper_95": 1.0,
+                "confirm_cases": 0,
+                "confirm_misses": 0,
+                "confirm_recall": 0.0,
+                "absent_cases": 0,
+                "absent_false_accept_rate": 0.0,
+                "latency": {"n": 0, "p50_ms": None, "p95_ms": None, "max_ms": None},
+                "suite": None,
+            },
         }
         mpath = stage / "manifest.json"
         mpath.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")

@@ -13,7 +13,16 @@ from transformers import AutoModel, AutoTokenizer, ModernBertConfig
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from candidate_norm import default_model_dir, default_train_dir
-from listwise_model import ListwiseConfig, ListwiseModernBertPicker, apply_global_attn_override, pack_batch
+from listwise_model import (
+    HYBRID_MODEL_NAME,
+    ListwiseConfig,
+    ListwiseModernBertPicker,
+    apply_global_attn_override,
+    file_sha256,
+    pack_batch,
+    save_listwise_bundle,
+)
+from listwise_serve import ListwiseRunner
 from pointwise_model import PointwiseConfig, PointwiseEttinPicker, save_pointwise_bundle
 from pointwise_serve import PointwiseRunner, is_pointwise_bundle
 from v5_ckpt import load_checkpoint, save_best_checkpoint, save_checkpoint, write_pid_file
@@ -191,6 +200,83 @@ class TestV5Pipeline(unittest.TestCase):
             self.assertEqual(len(logits), 2)
             self.assertGreaterEqual(p_none, 0.0)
             self.assertLessEqual(p_none, 1.0)
+            manifest = json.loads((bdir / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["picker_mode"], "auto")
+            self.assertEqual(manifest["serializer_version"], 1)
+            self.assertIn("eval_summary", manifest)
+            self.assertEqual(manifest["eval_summary"]["n"], 2)
+
+    def test_hybrid_pointwise_runner_blend_and_tamper(self) -> None:
+        if not _ettin_dir().is_dir():
+            self.skipTest("ettin model dir unavailable")
+        mc = _tiny_cfg()
+        tok = AutoTokenizer.from_pretrained(str(_ettin_dir()), local_files_only=True)
+        mc.vocab_size = 50368
+        mc.pad_token_id = int(tok.pad_token_id)
+        mc.cls_token_id = int(tok.cls_token_id)
+        mc.sep_token_id = int(tok.sep_token_id)
+        with tempfile.TemporaryDirectory() as td:
+            mroot = Path(td) / "models"
+            bbase = mroot / "tiny-mb"
+            bbase.mkdir(parents=True)
+            base_m = AutoModel.from_config(mc)
+            base_m.save_pretrained(str(bbase))
+            tok.save_pretrained(str(bbase))
+            lw_cfg = ListwiseConfig(
+                base_model="tiny-mb",
+                hidden_size=64,
+                head_layers=1,
+                head_heads=4,
+                head_ffn=128,
+                max_seq_len=256,
+                sep_between_candidates=True,
+                title_hoist=True,
+                use_v5_format=True,
+            )
+            lw_m = ListwiseModernBertPicker(AutoModel.from_config(mc), lw_cfg)
+            pw_m = PointwiseEttinPicker(AutoModel.from_config(mc), PointwiseConfig(base_model="tiny-mb", hidden_size=64, max_length=64))
+            lw_dir = Path(td) / "lw-b"
+            pw_dir = Path(td) / "pw-b"
+            hy_dir = Path(td) / "hy-b"
+            save_listwise_bundle(lw_dir, lw_m, bbase, {"val_n": 2})
+            save_pointwise_bundle(pw_dir, pw_m, bbase, {"val_n": 2})
+            (hy_dir / "weights").mkdir(parents=True)
+            lw_w = hy_dir / "weights" / "model.safetensors"
+            pw_w = hy_dir / "weights" / "pointwise.safetensors"
+            lw_w.write_bytes((lw_dir / "weights" / "model.safetensors").read_bytes())
+            pw_w.write_bytes((pw_dir / "weights" / "model.safetensors").read_bytes())
+            (hy_dir / "listwise_config.json").write_text((lw_dir / "listwise_config.json").read_text(encoding="utf-8"), encoding="utf-8")
+            (hy_dir / "pointwise_config.json").write_text((pw_dir / "pointwise_config.json").read_text(encoding="utf-8"), encoding="utf-8")
+            (hy_dir / "hybrid_config.json").write_text(
+                json.dumps(
+                    {
+                        "listwise_weight": 0.4,
+                        "pointwise_weight": 0.6,
+                        "pointwise_file": "weights/pointwise.safetensors",
+                        "pointwise_sha256": file_sha256(pw_w),
+                        "pointwise_config_file": "pointwise_config.json",
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            manifest = json.loads((lw_dir / "manifest.json").read_text(encoding="utf-8"))
+            manifest["id"] = "hy-b"
+            manifest["picker_model"] = HYBRID_MODEL_NAME
+            (hy_dir / "manifest.json").write_text(json.dumps(manifest) + "\n", encoding="utf-8")
+
+            cands = ["button | Save | Shop |  | ", "button | Cancel | Shop |  | "]
+            _, lw_logits, _ = ListwiseRunner(lw_dir, mroot, "cpu", use_gpu=False).score("Save", cands, "click", contextlib.nullcontext)
+            _, pw_logits, _ = PointwiseRunner(pw_dir, mroot, "cpu", use_gpu=False).score("Save", cands, "click", contextlib.nullcontext)
+            hy_runner = ListwiseRunner(hy_dir, mroot, "cpu", use_gpu=False)
+            self.assertEqual(hy_runner.bundle_mode, "hybrid")
+            _, hy_logits, _ = hy_runner.score("Save", cands, "click", contextlib.nullcontext)
+            for h, l, p in zip(hy_logits, lw_logits, pw_logits):
+                self.assertAlmostEqual(h, 0.4 * l + 0.6 * p, places=5)
+
+            pw_w.write_bytes(pw_w.read_bytes() + b"\x00")
+            with self.assertRaises(ValueError):
+                ListwiseRunner(hy_dir, mroot, "cpu", use_gpu=False)
 
     def test_v5_manifest_zero_leakage_h1_h2(self) -> None:
         mpath = default_train_dir() / "normalized" / "v5_manifest.json"
