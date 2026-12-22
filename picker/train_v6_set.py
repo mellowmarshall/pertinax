@@ -261,6 +261,11 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
         with amp():
             return forward_rows(model, items, tok, specials, device, args.pairs_per_chunk)
 
+    def run_fp32(items: list[tuple[str, list[str], str | None, str | None]]) -> tuple[torch.Tensor, torch.Tensor, list[int], int]:
+        ctx = torch.amp.autocast("cuda", enabled=False) if device.type == "cuda" else contextlib.nullcontext()
+        with ctx:
+            return forward_rows(model, items, tok, specials, device, args.pairs_per_chunk)
+
     step, epoch, cursor, best, bad = 0, 0, 0, -1.0, 0
     best_metrics: dict[str, Any] = {}
     if args.resume_from is None:
@@ -315,24 +320,41 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
     t0 = last_t = time.perf_counter()
     window: list[float] = []
     tokens, last_eval, stop = 0, -1, False
+    fp32_fallbacks = fp32_streak = 0
     model.train()
     opt.zero_grad(set_to_none=True)
     while step < total_steps and not stop:
         plan = plan_epoch(lens, args.rows_per_step, args.max_batch_tokens, args.pairs_per_chunk, args.seed, epoch)
         for cur in range(cursor, len(plan)):
             step_loss = 0.0
-            for micro in plan[cur]:
+            step_fell_back = False
+            for mi, micro in enumerate(plan[cur]):
                 aug = [augment(rows[i], rng, args.neg_drop) for i in micro]
-                logits, base, sizes, n_tok = run([(rows[i]["query"], c, rows[i].get("within"), v) for i, (c, _, _, v) in zip(micro, aug)])
+                batch_items = [(rows[i]["query"], c, rows[i].get("within"), v) for i, (c, _, _, v) in zip(micro, aug)]
+                logits, base, sizes, n_tok = run(batch_items)
                 loss = set_loss(
                     logits, base, sizes, [a[1] for a in aug], [a[2] for a in aug], [float(rows[i]["weight"]) for i in micro],
                     args.bce_weight, args.teacher_weight, args.teacher_temp,
                 ) / (args.rows_per_step * mean_w)
                 if not torch.isfinite(loss):
-                    raise RuntimeError(f"Non-finite loss at step {step}")
+                    if amp_dtype is None:
+                        raise RuntimeError(f"Non-finite loss at step {step}")
+                    print(f"[warn] non-finite {amp_mode} loss at step={step} micro={mi}; retrying microbatch in fp32", flush=True)
+                    logits, base, sizes, n_tok = run_fp32(batch_items)
+                    loss = set_loss(
+                        logits, base, sizes, [a[1] for a in aug], [a[2] for a in aug], [float(rows[i]["weight"]) for i in micro],
+                        args.bce_weight, args.teacher_weight, args.teacher_temp,
+                    ) / (args.rows_per_step * mean_w)
+                    if not torch.isfinite(loss):
+                        raise RuntimeError(f"Non-finite loss even in fp32 at step {step}")
+                    fp32_fallbacks += 1
+                    step_fell_back = True
                 (scaler.scale(loss) if scaler else loss).backward()
                 step_loss += float(loss.detach())
                 tokens += n_tok
+            fp32_streak = (fp32_streak + 1) if step_fell_back else 0
+            if fp32_streak >= 20:
+                raise RuntimeError(f"Too many consecutive fp32 fallbacks ({fp32_streak}) at step {step}")
             if scaler:
                 scaler.unscale_(opt)
                 torch.nn.utils.clip_grad_norm_(trainable, 1.0)
@@ -376,7 +398,7 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
         merge_lora(model)
     summary = {
         "mode": "set_full" if args.full_ft else f"set_lora_r{args.lora_r}", "base_model": model.cfg.base_model, "amp": amp_mode, "opt_steps": step, "early_stopped": bool(stop and step < total_steps),
-        "last_eval_step": last_eval, "select_metric": args.select_metric, "none_logit_init": none_init, "teacher_rows": distilled, "elapsed_s": round(time.perf_counter() - t0, 1), **{k: v for k, v in best_metrics.items() if k != "kind"},
+        "last_eval_step": last_eval, "select_metric": args.select_metric, "fp32_fallbacks": fp32_fallbacks, "none_logit_init": none_init, "teacher_rows": distilled, "elapsed_s": round(time.perf_counter() - t0, 1), **{k: v for k, v in best_metrics.items() if k != "kind"},
     }
     bundle = save_set_bundle(args.bundle_dir or args.out_dir / "bundle", model, summary, overwrite=args.overwrite or args.bundle_dir is None)
     summary["bundle_id"] = bundle.name
