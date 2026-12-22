@@ -140,6 +140,7 @@ def evaluate(model: QwenListPicker, dev: list[Example]) -> dict[str, Any]:
 
 def train_step(
     model: QwenListPicker, block: list[Example], opt: torch.optim.Optimizer, scheduler: Any,
+    scaler: torch.amp.GradScaler | None = None,
 ) -> tuple[float, int]:
     model.train()
     opt.zero_grad(set_to_none=True)
@@ -149,12 +150,22 @@ def train_step(
     for batch in microbatches(block):
         scores = model.score_batch([row.encoded for row in batch])
         loss = loss_sum(scores, batch) / mass
-        loss.backward()
+        (scaler.scale(loss) if scaler else loss).backward()
         total += loss.detach()
         tokens += sum(len(row.encoded.ids) for row in batch)
-    torch.nn.utils.clip_grad_norm_(opt.param_groups[0]["params"], 1.0, error_if_nonfinite=True)
-    opt.step()
-    scheduler.step()
+    params = opt.param_groups[0]["params"]
+    if scaler:
+        scaler.unscale_(opt)
+        torch.nn.utils.clip_grad_norm_(params, 1.0)
+        prev_scale = scaler.get_scale()
+        scaler.step(opt)
+        scaler.update()
+        if scaler.get_scale() >= prev_scale:
+            scheduler.step()
+    else:
+        torch.nn.utils.clip_grad_norm_(params, 1.0, error_if_nonfinite=True)
+        opt.step()
+        scheduler.step()
     return total.item(), tokens
 
 
@@ -177,6 +188,7 @@ def train(
     rows: list[dict[str, Any]],
     dev: list[Example],
     signature: dict[str, Any],
+    scaler: torch.amp.GradScaler | None = None,
 ) -> dict[str, Any]:
     out = args.out_dir
     steps_per_epoch = math.ceil(len(rows) / EFFECTIVE_BATCH)
@@ -188,7 +200,7 @@ def train(
     step, best, start_epoch, start_block = 0, -1.0, 0, 0
     if args.resume:
         path = out / (out / "latest_checkpoint.txt").read_text().strip() if args.resume == "latest" else Path(args.resume)
-        state = load_checkpoint(path, adapter, opt, sched)
+        state = load_checkpoint(path, adapter, opt, sched, scaler)
         if state["extra"]["signature"] != signature:
             raise ValueError("Training data or configuration changed since the checkpoint")
         step, best = state["step"], state["best_metric"]
@@ -205,7 +217,7 @@ def train(
         for i, block in enumerate(blocks, 1):
             if epoch == start_epoch and i <= start_block:
                 continue
-            loss, seen = train_step(model, block, opt, sched)
+            loss, seen = train_step(model, block, opt, sched, scaler)
             step += 1
             tokens += seen
             loss_total += loss
@@ -224,10 +236,10 @@ def train(
                 emit(out, "val", step=step, epoch=epoch + i / len(blocks), **metrics)
                 if metrics["val_macro_top1"] > best:
                     best = metrics["val_macro_top1"]
-                    save_best_checkpoint(out, step, epoch, adapter, opt, sched, None, best,
+                    save_best_checkpoint(out, step, epoch, adapter, opt, sched, scaler, best,
                                          extra_state={**extra, "metrics": metrics})
             if checkpoint:
-                save_checkpoint(out, step, epoch, adapter, opt, sched, None, best, extra_state=extra)
+                save_checkpoint(out, step, epoch, adapter, opt, sched, scaler, best, extra_state=extra)
             if not updates:
                 start = time.perf_counter()
     result = load_checkpoint(out / "checkpoint-best", adapter)
@@ -258,8 +270,10 @@ def export(
     metrics = evaluate(model, dev)
     metrics.update(best_step=best["step"], best_macro_before_merge=best["best_metric"])
     bundle.parent.mkdir(parents=True, exist_ok=True)
+    raw_dtype = next(model.backbone.parameters()).dtype
+    export_dtype = raw_dtype if raw_dtype in (torch.float16, torch.bfloat16) else torch.bfloat16
     with tempfile.TemporaryDirectory(dir=bundle.parent) as tmp:
-        staged = save_qwen_list_bundle(model, Path(tmp) / bundle.name, metrics)
+        staged = save_qwen_list_bundle(model, Path(tmp) / bundle.name, metrics, dtype=export_dtype)
         loaded, _, _ = load_qwen_list_bundle(staged, device)
         actual = predict(loaded)
         for a, b in zip(reference, actual, strict=True):
@@ -283,6 +297,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--out-dir", type=Path, required=True)
     p.add_argument("--bundle-dir", type=Path)
     p.add_argument("--device", default="cuda:0")
+    p.add_argument("--dtype", choices=("auto", "fp16", "bf16"), default="auto")
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--epochs", type=int, default=2)
     p.add_argument("--rank", type=int, choices=(16, 32), default=16)
@@ -305,9 +320,13 @@ def main() -> None:
     device = torch.device(args.device)
     if device.type == "cuda":
         torch.cuda.set_device(device.index or 0)
-        if not torch.cuda.is_bf16_supported():
-            raise RuntimeError("Training requires BF16 support")
-    dtype = torch.bfloat16 if device.type == "cuda" else torch.float32
+        mode = args.dtype if args.dtype != "auto" else ("fp16" if getattr(torch.version, "hip", None) or not torch.cuda.is_bf16_supported() else "bf16")
+        if mode == "bf16" and not torch.cuda.is_bf16_supported():
+            raise RuntimeError("BF16 training requires BF16 support")
+        dtype = torch.float16 if mode == "fp16" else torch.bfloat16
+    else:
+        dtype = torch.float32
+    scaler = torch.amp.GradScaler("cuda", init_scale=2048.0) if dtype == torch.float16 and device.type == "cuda" else None
     random.seed(args.seed)
     torch.manual_seed(args.seed)
     rows = read_rows(args.train_data)
@@ -341,7 +360,7 @@ def main() -> None:
         write_run_manifest(out, signature)
     emit(out, "start", train_n=len(rows), dev_n=len(dev), dev_excluded=len(raw_dev) - len(dev),
          trainable=sum(p.numel() for p in adapter.parameters()), **signature)
-    best = train(args, model, adapter, rows, dev, signature)
+    best = train(args, model, adapter, rows, dev, signature, scaler=scaler)
     result = export(model, bundle, dev_rows, dev, best)
     emit(out, "export", **result)
     write_done_marker(out, result)

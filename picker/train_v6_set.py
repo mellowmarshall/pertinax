@@ -319,6 +319,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ):
         p.add_argument(f"--{flag}", type=int, default=value)
     p.add_argument("--grad-ckpt", action="store_true")
+    p.add_argument("--amp", choices=("auto", "fp16", "bf16", "fp32"), default="auto")
     p.add_argument("--resume-from", type=Path, default=None)
     p.add_argument("--device", type=str, default="cuda:0")
     p.add_argument("--overwrite", action="store_true")
@@ -346,8 +347,10 @@ def resolve_base(base_model: Path | None, base_id: str | None) -> tuple[str, str
 def main(argv: list[str] | None = None) -> dict[str, Any]:
     args = parse_args(argv)
     device = torch.device(args.device if args.device == "cpu" or torch.cuda.is_available() else "cpu")
-    use_bf16 = device.type == "cuda" and torch.cuda.is_bf16_supported()
-    amp = (lambda: torch.amp.autocast("cuda", dtype=torch.bfloat16)) if use_bf16 else contextlib.nullcontext
+    amp_mode = "fp32" if device.type != "cuda" else (args.amp if args.amp != "auto" else ("fp16" if getattr(torch.version, "hip", None) or not torch.cuda.is_bf16_supported() else "bf16"))
+    amp_dtype = {"fp16": torch.float16, "bf16": torch.bfloat16, "fp32": None}[amp_mode]
+    amp = (lambda: torch.amp.autocast("cuda", dtype=amp_dtype)) if amp_dtype is not None else contextlib.nullcontext
+    scaler = torch.amp.GradScaler("cuda", init_scale=2048.0) if amp_dtype == torch.float16 else None
     rng = random.Random(args.seed)
     torch.manual_seed(args.seed)
 
@@ -380,7 +383,7 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
         ema = Ema(model, args.ema)
     else:
         ema = Ema(model, args.ema)
-        info = load_checkpoint(args.resume_from, model, opt, sched, map_location="cpu")
+        info = load_checkpoint(args.resume_from, model, opt, sched, scaler, map_location="cpu")
         extra = info["extra"]
         ema.load(extra["ema"])
         rng.setstate(extra["local_rng"])
@@ -392,7 +395,7 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
     write_pid_file(args.out_dir)
     hyper = {k: v for k, v in vars(args).items() if not isinstance(v, Path) and k != "base_model_id"}
     write_run_manifest(args.out_dir, {
-        "model": model.cfg.base_model, "mode": "set_full" if args.full_ft else f"set_lora_r{args.lora_r}", "dtype": "bf16" if use_bf16 else "fp32",
+        "model": model.cfg.base_model, "mode": "set_full" if args.full_ft else f"set_lora_r{args.lora_r}", "dtype": amp_mode,
         "pooling": model.cfg.pooling, "trainable_params": sum(p.numel() for p in trainable), "train_n": len(rows), "teacher_rows": distilled, "val_n": len(val_rows),
         "steps_per_epoch": steps_per_epoch, "total_steps": total_steps, "eval_every_steps": eval_every, "none_logit_init": none_init, **hyper,
     })
@@ -409,10 +412,10 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
             print(f"[val] {json.dumps(vm)}", flush=True)
             if vm["val_macro_top1"] > best:
                 best, bad, best_metrics = vm["val_macro_top1"], 0, vm
-                save_best_checkpoint(args.out_dir, step, ep, model, opt, sched, None, best, extra_state={"best_metrics": vm}, extra_meta={"weights": "ema"})
+                save_best_checkpoint(args.out_dir, step, ep, model, opt, sched, scaler, best, extra_state={"best_metrics": vm}, extra_meta={"weights": "ema"})
             else:
                 bad += 1
-        save_checkpoint(args.out_dir, step, ep, model, opt, sched, None, best, extra_state=snapshot(ep, cur), save_last_n=2)
+        save_checkpoint(args.out_dir, step, ep, model, opt, sched, scaler, best, extra_state=snapshot(ep, cur), save_last_n=2)
         return bad >= args.patience
 
     if device.type == "cuda":
@@ -435,14 +438,24 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
                 ) / (args.rows_per_step * mean_w)
                 if not torch.isfinite(loss):
                     raise RuntimeError(f"Non-finite loss at step {step}")
-                loss.backward()
+                (scaler.scale(loss) if scaler else loss).backward()
                 step_loss += float(loss.detach())
                 tokens += n_tok
-            torch.nn.utils.clip_grad_norm_(trainable, 1.0)
-            opt.step()
-            sched.step()
+            if scaler:
+                scaler.unscale_(opt)
+                torch.nn.utils.clip_grad_norm_(trainable, 1.0)
+                prev_s = scaler.get_scale()
+                scaler.step(opt)
+                scaler.update()
+                stepped = scaler.get_scale() >= prev_s
+            else:
+                torch.nn.utils.clip_grad_norm_(trainable, 1.0)
+                opt.step()
+                stepped = True
             opt.zero_grad(set_to_none=True)
-            ema.update(model)
+            if stepped:
+                sched.step()
+                ema.update(model)
             step += 1
             window.append(step_loss)
             if step == 1 or step % args.logging_steps == 0:
@@ -459,7 +472,7 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
                 last_eval, stop = step, validate(epoch, cur + 1)
                 last_t = time.perf_counter()
             elif args.checkpoint_every and step % args.checkpoint_every == 0:
-                save_checkpoint(args.out_dir, step, epoch, model, opt, sched, None, best, extra_state=snapshot(epoch, cur + 1), save_last_n=2)
+                save_checkpoint(args.out_dir, step, epoch, model, opt, sched, scaler, best, extra_state=snapshot(epoch, cur + 1), save_last_n=2)
             if stop or step >= total_steps:
                 break
         epoch, cursor = epoch + 1, 0
@@ -470,7 +483,7 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
     if args.lora_r > 0:
         merge_lora(model)
     summary = {
-        "mode": "set_full" if args.full_ft else f"set_lora_r{args.lora_r}", "base_model": model.cfg.base_model, "opt_steps": step, "early_stopped": bool(stop and step < total_steps),
+        "mode": "set_full" if args.full_ft else f"set_lora_r{args.lora_r}", "base_model": model.cfg.base_model, "amp": amp_mode, "opt_steps": step, "early_stopped": bool(stop and step < total_steps),
         "last_eval_step": last_eval, "none_logit_init": none_init, "teacher_rows": distilled, "elapsed_s": round(time.perf_counter() - t0, 1), **{k: v for k, v in best_metrics.items() if k != "kind"},
     }
     bundle = save_set_bundle(args.bundle_dir or args.out_dir / "bundle", model, summary, overwrite=args.overwrite or args.bundle_dir is None)
