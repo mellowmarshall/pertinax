@@ -25,6 +25,7 @@ CLEAN_SPLITS = {
     "mind2web_atomic_bal_select.jsonl": "mind2web_atomic_bal_select_v2_clean.jsonl",
 }
 DEV_BUCKETS = ("atomic_dev", "mind2web_val", "webchain_val", "ubuntu_val", "weblinx_val")
+RIVAL_FLAG = "exact_rival_conflict"
 ROW_KEYS = (
     "query", "verb", "within", "pos", "negs", "absent", "origin", "bench", "weight", "verb_drop", "teacher_probs",
     "label_flag", "role", "label_source", "split", "trajectory_id",
@@ -117,6 +118,13 @@ def desktop_label_flag(row: dict[str, Any]) -> str | None:
             return None
         return "named_control_not_in_gold"
     return None
+
+
+def rival_label_flag(row: dict[str, Any]) -> str | None:
+    query, name = norm_name(str(row["query"])), lambda cand: norm_name(parse_cand_fields(str(cand))[1])
+    if row["absent"] or not query or name(row["pos"]) == query:
+        return None
+    return RIVAL_FLAG if any(name(n) == query for n in row["negs"]) else None
 
 
 def _fields(cand: str) -> tuple[str, str, str]:

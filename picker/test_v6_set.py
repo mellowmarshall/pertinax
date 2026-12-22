@@ -21,6 +21,7 @@ from transformers import AutoModel, AutoModelForSequenceClassification, ModernBe
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import prep_v5_mix
 import prep_v6_data
+import set_eval_dev
 import train_v6_set as trainer
 from candidate_norm import default_model_dir, default_train_dir
 from prep_weblinx import host_keys
@@ -332,17 +333,17 @@ class TestV6Set(unittest.TestCase):
         dev = trainer.load_rows(self.dev)
         lens = trainer.pair_lengths(dev, tok, sp, model.cfg)
         seen: list[int] = []
-        real = trainer.forward_rows
+        real = set_eval_dev.forward_rows
 
         def spy(m: Any, items: Any, *a: Any) -> Any:
             seen.extend(len(c) for _, c, _, _ in items)
             return real(m, items, *a)
 
-        trainer.forward_rows = spy
+        set_eval_dev.forward_rows = spy
         try:
             vm = trainer.evaluate_dev(model, dev, lens, tok, sp, CPU, contextlib.nullcontext, 400, 8)
         finally:
-            trainer.forward_rows = real
+            set_eval_dev.forward_rows = real
         self.assertEqual(sorted(seen), sorted(len(trainer.row_cands(r)) for r in dev))
         self.assertEqual(set(vm["buckets"]), {"atomic_dev", "mind2web_val"})
         self.assertEqual(vm["buckets"]["mind2web_val"]["top1_role_filtered"], 0.0)

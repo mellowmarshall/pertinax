@@ -16,6 +16,7 @@ os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
 os.environ.setdefault("DO_NOT_TRACK", "1")
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "true")
 
+import safetensors.torch as st
 import torch
 import torch.nn.functional as F
 
@@ -23,17 +24,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from candidate_norm import default_model_dir, default_train_dir
 from prep_v6_data import _normalized, load_rows, row_cands, row_targets
 from rocm_guard import apply_hip_sdpa_guard, patch_modernbert_fp16_safe
-from set_model import (
-    SetConfig,
-    SetRerankerPicker,
-    attach_lora,
-    build_set_model,
-    collate_pairs,
-    format_pairs,
-    merge_lora,
-    save_set_bundle,
-    special_tokens,
-)
+from set_batches import forward_rows, pair_lengths, plan_epoch
+from set_eval_dev import evaluate_dev
+from set_model import SetRerankerPicker, attach_lora, build_set_model, merge_lora, save_set_bundle, special_tokens
 from v5_ckpt import (
     append_metric,
     load_checkpoint,
@@ -43,31 +36,11 @@ from v5_ckpt import (
     write_pid_file,
     write_run_manifest,
 )
-from v5_format import compute_auroc, parse_cand_fields
 
-VERB_ROLES = {
-    "fill": frozenset({"textbox", "searchbox", "combobox", "spinbutton"}),
-    "select": frozenset({"combobox", "listbox"}),
-}
 OLD_HEAD = ("dense", "norm", "base_out")
-EXCLUDED_DEV_ORIGINS = frozenset({"imdb"})
+SELECT_METRICS = {"macro": "val_macro_top1", "s": "val_select_s"}
 DEFAULT_BASE_ID = "cross-encoder/ettin-reranker-400m-v1"
 MIN_KEPT_NEGS = 3
-
-
-def pair_lengths(rows: list[dict[str, Any]], tok: Any, specials: tuple[str, ...], cfg: SetConfig) -> list[list[int]]:
-    pairs: list[list[str]] = []
-    ends = [0]
-    for r in rows:
-        pairs += format_pairs(r["query"], row_cands(r), specials, cfg, within=r.get("within"), verb=r.get("verb"))
-        ends.append(len(pairs))
-    ids = tok(pairs, padding=False, truncation=True, max_length=cfg.max_length, split_special_tokens=True)["input_ids"]
-    return [sorted(len(x) for x in ids[a:b]) for a, b in zip(ends, ends[1:])]
-
-
-def padded_cost(ordered: list[int], chunk: int) -> int:
-    n = len(ordered)
-    return sum((min(n, s + chunk) - s) * ordered[min(n, s + chunk) - 1] for s in range(0, n, chunk))
 
 
 def augment(row: dict[str, Any], rng: random.Random, neg_drop: float) -> tuple[list[str], list[float], list[float] | None, str | None]:
@@ -84,25 +57,6 @@ def augment(row: dict[str, Any], rng: random.Random, neg_drop: float) -> tuple[l
         teacher = [teacher[0], *(teacher[i + 1] for i in keep)]
         teacher = _normalized(teacher) if sum(teacher) > 1e-6 else None
     return [cands[i] for i in keep], [label[0], *(label[i + 1] for i in keep)], teacher, verb
-
-
-def pack_by_tokens(idx: list[int], lens: list[list[int]], max_tokens: int, chunk: int) -> list[list[int]]:
-    out: list[list[int]] = []
-    held: list[int] = []
-    for i in sorted(idx, key=lambda j: (lens[j][-1], len(lens[j]), j)):
-        merged = sorted(held + lens[i])
-        if not out or padded_cost(merged, chunk) > max_tokens:
-            out.append([])
-            merged = lens[i]
-        out[-1].append(i)
-        held = merged
-    return out
-
-
-def plan_epoch(lens: list[list[int]], rows_per_step: int, max_tokens: int, chunk: int, seed: int, epoch: int) -> list[list[list[int]]]:
-    order = list(range(len(lens)))
-    random.Random(seed + 1009 * epoch).shuffle(order)
-    return [pack_by_tokens(order[s : s + rows_per_step], lens, max_tokens, chunk) for s in range(0, len(order), rows_per_step)]
 
 
 def set_loss(
@@ -126,89 +80,6 @@ def set_loss(
             rank = (1.0 - teacher_weight) * rank + teacher_weight * distil
         total = total + w * (rank + bce_weight * torch.stack(parts).mean())
     return total
-
-
-def forward_rows(
-    model: SetRerankerPicker, items: list[tuple[str, list[str], str | None, str | None]], tok: Any, specials: tuple[str, ...], device: torch.device, pairs_per_chunk: int
-) -> tuple[torch.Tensor, torch.Tensor, list[int], int]:
-    pairs: list[list[str]] = []
-    for query, cands, within, verb in items:
-        pairs += format_pairs(query, cands, specials, model.cfg, within=within, verb=verb)
-    sizes = [len(c) for _, c, _, _ in items]
-    chunks, restore = collate_pairs(pairs, tok, model.cfg.max_length, pairs_per_chunk)
-    moved = [(ids.to(device, non_blocking=False), mask.to(device, non_blocking=False)) for ids, mask in chunks]
-    logits, _, base = model(moved, restore.to(device), sizes)
-    return logits, base, sizes, sum(int(ids.numel()) for ids, _ in chunks)
-
-
-def coverage_at_risk(items: list[tuple[float, bool, bool]], cap: float, min_accept: int = 50) -> float:
-    n_present = sum(p for _, _, p in items)
-    wrong = present = best = 0
-    for k, (_, ok, is_present) in enumerate(sorted(items, key=lambda x: -x[0]), start=1):
-        wrong += not ok
-        present += is_present
-        if k >= min_accept and wrong / k <= cap:
-            best = present
-    return best / max(1, n_present)
-
-
-@torch.inference_mode()
-def evaluate_dev(
-    model: SetRerankerPicker, rows: list[dict[str, Any]], lens: list[list[int]], tok: Any, specials: tuple[str, ...], device: torch.device,
-    amp: Any, max_tokens: int, pairs_per_chunk: int,
-) -> dict[str, Any]:
-    if any(str(r.get("origin")) in EXCLUDED_DEV_ORIGINS for r in rows):
-        raise ValueError("Dev data contains an origin that must not select checkpoints")
-    was_training = model.training
-    model.eval()
-    rel: dict[int, list[float]] = {}
-    for part in pack_by_tokens(list(range(len(rows))), lens, max_tokens, pairs_per_chunk):
-        items = [(rows[i]["query"], row_cands(rows[i]), rows[i].get("within"), rows[i].get("verb")) for i in part]
-        with amp():
-            logits, _, sizes, _ = forward_rows(model, items, tok, specials, device, pairs_per_chunk)
-        out = logits.float().cpu()
-        if not torch.isfinite(out).all():
-            raise RuntimeError("non-finite logits during dev evaluation")
-        for row_i, i in enumerate(part):
-            rel[i] = (out[row_i, 1 : sizes[row_i] + 1] - out[row_i, 0]).tolist()
-    model.train(was_training)
-    stats: dict[str, dict[str, Any]] = defaultdict(lambda: {"n": 0, "hit": 0, "hit_f": 0, "all_n": 0, "all_hit": 0, "pres": [], "abs": [], "risk": []})
-    for i, r in enumerate(rows):
-        s, d = rel[i], stats[str(r["bench"])]
-        full = [0.0, *s]
-        peak = max(full)
-        conf = math.exp(max(s) - peak) / sum(math.exp(x - peak) for x in full)
-        if r["absent"]:
-            d["abs"].append(max(s))
-            d["risk"].append((conf, False, False))
-            continue
-        hit = len(s) == 1 or s[0] > max(s[1:])
-        d["all_n"] += 1
-        d["all_hit"] += hit
-        if r.get("label_flag"):
-            continue
-        allowed = VERB_ROLES.get(str(r.get("verb")))
-        ok = [allowed is None or parse_cand_fields(c)[0].lower() in allowed for c in row_cands(r)]
-        rivals = [x for x, o in zip(s[1:], ok[1:]) if o]
-        d["n"] += 1
-        d["hit"] += hit
-        d["hit_f"] += ok[0] and (not rivals or s[0] > max(rivals))
-        d["pres"].append(max(s))
-        d["risk"].append((conf, hit, True))
-    buckets = {
-        b: {
-            "present_n": d["n"], "top1": round(d["hit"] / max(1, d["n"]), 4), "top1_role_filtered": round(d["hit_f"] / max(1, d["n"]), 4),
-            "top1_with_flagged_labels": round(d["all_hit"] / max(1, d["all_n"]), 4), "absent_n": len(d["abs"]),
-            "absent_auroc": round(compute_auroc(d["pres"], d["abs"]), 4) if d["abs"] else None,
-        }
-        for b, d in sorted(stats.items())
-    }
-    mean = lambda key: round(sum(b[key] for b in buckets.values()) / max(1, len(buckets)), 4)
-    atomic = stats["atomic_dev"]["risk"] if "atomic_dev" in stats else []
-    return {
-        "val_n": len(rows), "val_present_n": sum(b["present_n"] for b in buckets.values()), "val_macro_top1": mean("top1"),
-        "val_macro_top1_role_filtered": mean("top1_role_filtered"), "atomic_coverage_at_2pct_wrong": round(coverage_at_risk(atomic, 0.02), 4), "buckets": buckets,
-    }
 
 
 class Ema:
@@ -247,6 +118,15 @@ class Ema:
         self.updates = int(state["updates"])
         for n, t in state["shadow"].items():
             self.shadow[n].copy_(t)
+
+    def save_weights(self, path: Path, meta: dict[str, Any]) -> None:
+        dtype = lambda name: torch.float16 if name.startswith("encoder.") else torch.float32
+        weights = {n: t.detach().to("cpu", dtype(n)).contiguous() for n, t in self.shadow.items()}
+        if not all(torch.isfinite(t).all() for t in weights.values()):
+            raise ValueError("Refusing to save non-finite EMA weights")
+        tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
+        st.save_file(weights, str(tmp), metadata={k: str(v) for k, v in meta.items()})
+        os.replace(tmp, path)
 
 
 def param_lr(name: str, n_layers: int, args: argparse.Namespace) -> float:
@@ -319,6 +199,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         ("patience", 3), ("checkpoint-every", 0), ("logging-steps", 25), ("none-init-rows", 192), ("seed", 42),
     ):
         p.add_argument(f"--{flag}", type=int, default=value)
+    p.add_argument("--select-metric", choices=tuple(SELECT_METRICS), default="macro", help="Dev metric that selects checkpoint-best.")
+    p.add_argument("--save-eval-ema", action="store_true", help="Keep the EMA weights of every evaluation as ema-step-N.safetensors.")
     p.add_argument("--grad-ckpt", action="store_true")
     p.add_argument("--amp", choices=("auto", "fp16", "bf16", "fp32"), default="auto")
     p.add_argument("--resume-from", type=Path, default=None)
@@ -388,6 +270,8 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
         ema = Ema(model, args.ema)
         info = load_checkpoint(args.resume_from, model, opt, sched, scaler, map_location="cpu")
         extra = info["extra"]
+        if extra.get("select_metric", "macro") != args.select_metric:
+            raise ValueError("--select-metric differs from the resumed run")
         ema.load(extra["ema"])
         rng.setstate(extra["local_rng"])
         step, epoch, cursor, best = int(info["step"]), int(info["epoch"]), int(extra["cursor"]), float(info["best_metric"])
@@ -404,7 +288,7 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
     })
 
     def snapshot(ep: int, cur: int) -> dict[str, Any]:
-        return {"cursor": cur, "local_rng": rng.getstate(), "ema": ema.state(), "bad": bad, "best_metrics": best_metrics, "none_init": none_init}
+        return {"cursor": cur, "local_rng": rng.getstate(), "ema": ema.state(), "bad": bad, "best_metrics": best_metrics, "none_init": none_init, "select_metric": args.select_metric}
 
     def validate(ep: int, cur: int) -> bool:
         nonlocal best, bad, best_metrics
@@ -413,9 +297,14 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
             vm.update({"kind": "val", "step": step, "epoch": round(step / steps_per_epoch, 3)})
             append_metric(args.out_dir, vm)
             print(f"[val] {json.dumps(vm)}", flush=True)
-            if vm["val_macro_top1"] > best:
-                best, bad, best_metrics = vm["val_macro_top1"], 0, vm
-                save_best_checkpoint(args.out_dir, step, ep, model, opt, sched, scaler, best, extra_state={"best_metrics": vm}, extra_meta={"weights": "ema"})
+            score = vm[SELECT_METRICS[args.select_metric]]
+            if args.save_eval_ema:
+                meta = {"step": step, "base_model": model.cfg.base_model, **{k: vm[k] for k in ("val_macro_top1", "atomic_cov_mean", "absent_auroc_mean", "val_select_s")}}
+                ema.save_weights(args.out_dir / f"ema-step-{step}.safetensors", meta)
+            if score > best:
+                best, bad, best_metrics = score, 0, vm
+                extra_meta = {"weights": "ema", "select_metric": args.select_metric}
+                save_best_checkpoint(args.out_dir, step, ep, model, opt, sched, scaler, best, extra_state={"best_metrics": vm}, extra_meta=extra_meta)
             else:
                 bad += 1
         save_checkpoint(args.out_dir, step, ep, model, opt, sched, scaler, best, extra_state=snapshot(ep, cur), save_last_n=2)
@@ -487,7 +376,7 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
         merge_lora(model)
     summary = {
         "mode": "set_full" if args.full_ft else f"set_lora_r{args.lora_r}", "base_model": model.cfg.base_model, "amp": amp_mode, "opt_steps": step, "early_stopped": bool(stop and step < total_steps),
-        "last_eval_step": last_eval, "none_logit_init": none_init, "teacher_rows": distilled, "elapsed_s": round(time.perf_counter() - t0, 1), **{k: v for k, v in best_metrics.items() if k != "kind"},
+        "last_eval_step": last_eval, "select_metric": args.select_metric, "none_logit_init": none_init, "teacher_rows": distilled, "elapsed_s": round(time.perf_counter() - t0, 1), **{k: v for k, v in best_metrics.items() if k != "kind"},
     }
     bundle = save_set_bundle(args.bundle_dir or args.out_dir / "bundle", model, summary, overwrite=args.overwrite or args.bundle_dir is None)
     summary["bundle_id"] = bundle.name
