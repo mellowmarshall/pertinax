@@ -9,11 +9,12 @@ from typing import Any, Callable
 
 import safetensors
 import torch
-from transformers import AutoModelForSequenceClassification, AutoTokenizer
+from transformers import AutoModel, AutoModelForSequenceClassification, AutoTokenizer
 
 from listwise_model import (
     HYBRID_MODEL_NAME,
     LISTWISE_MODEL_NAME,
+    apply_global_attn_override,
     cast_listwise_fp16,
     file_sha256,
     format_query,
@@ -21,6 +22,7 @@ from listwise_model import (
     pack_batch,
     strip_specials,
 )
+from pointwise_model import PointwiseConfig, PointwiseEttinPicker, cast_pointwise_fp16
 from rocm_guard import patch_modernbert_triton, preserve_rope_fp32
 from v5_format import format_v5_row
 
@@ -107,7 +109,70 @@ def load_hybrid_gte(
     return gte, gte_tok, gte_specials, w_lw, w_gte
 
 
+def load_hybrid_pointwise(
+    bundle_dir: Path,
+    model_root: Path,
+    device: torch.device,
+    use_gpu: bool,
+) -> tuple[PointwiseEttinPicker, Any, tuple[str, ...], float, float]:
+    hcfg = json.loads((bundle_dir / "hybrid_config.json").read_text(encoding="utf-8"))
+    w_lw = float(hcfg.get("listwise_weight", 0.0))
+    w_pw = float(hcfg.get("pointwise_weight", 0.0))
+    if not (math.isfinite(w_lw) and math.isfinite(w_pw) and w_lw > 0.0 and w_pw > 0.0):
+        raise ValueError(f"Invalid hybrid weights: listwise={w_lw}, pointwise={w_pw}")
+    rel = str(hcfg.get("pointwise_file") or "")
+    pw_path = (bundle_dir / rel).resolve()
+    if not rel or bundle_dir.resolve() not in pw_path.parents or not pw_path.is_file():
+        raise ValueError(f"Unsafe or missing pointwise_file: {rel!r}")
+    expected_sha = str(hcfg.get("pointwise_sha256") or "")
+    if not _HEX64_RE.match(expected_sha):
+        raise ValueError("Invalid pointwise_sha256 in hybrid_config.json")
+    actual_sha = file_sha256(pw_path)
+    if actual_sha.lower() != expected_sha.lower():
+        raise ValueError(f"SHA-256 mismatch for {pw_path.name}: {actual_sha} != {expected_sha}")
+
+    cfg_rel = str(hcfg.get("pointwise_config_file") or "pointwise_config.json")
+    cfg_path = (bundle_dir / cfg_rel).resolve()
+    if not cfg_rel or bundle_dir.resolve() not in cfg_path.parents or not cfg_path.is_file():
+        raise ValueError(f"Unsafe or missing pointwise_config_file: {cfg_rel!r}")
+    cfg = PointwiseConfig(**json.loads(cfg_path.read_text(encoding="utf-8")))
+
+    base_dir = (model_root / cfg.base_model).resolve()
+    if model_root.resolve() not in base_dir.parents or not base_dir.is_dir():
+        raise ValueError(f"Unsafe or missing pointwise base_model: {cfg.base_model!r}")
+
+    pw_tok = AutoTokenizer.from_pretrained(str(base_dir), local_files_only=True)
+    pw_specials = tuple(sorted((t for t in pw_tok.all_special_tokens if t), key=len, reverse=True))
+    enc = AutoModel.from_pretrained(str(base_dir), local_files_only=True).float()
+    enc.config.attention_dropout = 0.0
+    apply_global_attn_override(enc, cfg.global_attn_every_n_layers)
+    pw = PointwiseEttinPicker(enc, cfg).float()
+    with safetensors.safe_open(str(pw_path), framework="pt", device="cpu") as sf:
+        expected_sd = pw.state_dict()
+        if set(sf.keys()) != set(expected_sd.keys()):
+            raise ValueError("Hybrid pointwise state_dict key mismatch")
+        tensors = {k: sf.get_tensor(k) for k in sf.keys()}
+    for k, ref in expected_sd.items():
+        t = tensors[k]
+        if tuple(t.shape) != tuple(ref.shape):
+            raise ValueError(f"Hybrid pointwise shape mismatch on {k}")
+        if t.is_floating_point() and not torch.isfinite(t).all():
+            raise ValueError(f"Non-finite hybrid pointwise tensor: {k}")
+    pw.load_state_dict({k: v.to(dtype=expected_sd[k].dtype) for k, v in tensors.items()}, strict=True)
+    preserve_rope_fp32(pw)
+    if use_gpu:
+        cast_pointwise_fp16(pw)
+        pw.eval().to(device)
+        patch_modernbert_triton(pw.encoder)
+    else:
+        pw.eval().to(device)
+    return pw, pw_tok, pw_specials, w_lw, w_pw
+
+
 class ListwiseRunner:
+    gte_model: Any = None
+    pw_model: Any = None
+
     def __init__(self, bundle_dir: Path, model_root: Path, device: str, use_gpu: bool) -> None:
         self.model, self.tok, self.specials, self.bundle_id = load_listwise_bundle(bundle_dir, model_root)
         self.model.cfg.max_seq_len = max(self.model.cfg.max_seq_len, 2048)
@@ -116,14 +181,25 @@ class ListwiseRunner:
         self.gte_model: Any = None
         self.gte_tok: Any = None
         self.gte_specials: tuple[str, ...] = ()
+        self.pw_model: Any = None
+        self.pw_tok: Any = None
+        self.pw_specials: tuple[str, ...] = ()
         self.w_lw = 1.0
         self.w_gte = 0.0
+        self.w_pw = 0.0
 
         manifest = json.loads((bundle_dir / "manifest.json").read_text(encoding="utf-8"))
-        if manifest.get("picker_model") == HYBRID_MODEL_NAME and (bundle_dir / "hybrid_config.json").is_file():
-            self.gte_model, self.gte_tok, self.gte_specials, self.w_lw, self.w_gte = load_hybrid_gte(
-                bundle_dir, model_root, self.device, use_gpu
-            )
+        hcfg_path = bundle_dir / "hybrid_config.json"
+        if manifest.get("picker_model") == HYBRID_MODEL_NAME and hcfg_path.is_file():
+            hcfg = json.loads(hcfg_path.read_text(encoding="utf-8"))
+            if "pointwise_file" in hcfg:
+                self.pw_model, self.pw_tok, self.pw_specials, self.w_lw, self.w_pw = load_hybrid_pointwise(
+                    bundle_dir, model_root, self.device, use_gpu
+                )
+            else:
+                self.gte_model, self.gte_tok, self.gte_specials, self.w_lw, self.w_gte = load_hybrid_gte(
+                    bundle_dir, model_root, self.device, use_gpu
+                )
             self.model_name = HYBRID_MODEL_NAME
             self.bundle_mode = "hybrid"
         else:
@@ -201,6 +277,40 @@ class ListwiseRunner:
         return out
 
     @torch.inference_mode()
+    def _score_pointwise_guarded(
+        self,
+        query: str,
+        cand_texts: list[str],
+        verb: str | None,
+        guard: Callable[[], contextlib.AbstractContextManager[Any]],
+    ) -> list[float]:
+        q_fmt, c_fmt, _ = format_v5_row(
+            query, cand_texts, within=None, verb=verb, hoist_title=self.pw_model.cfg.title_hoist
+        )
+        clean_q = strip_specials(q_fmt, self.pw_specials)
+        pairs = [[clean_q, strip_specials(c, self.pw_specials)] for c in c_fmt]
+        out: list[float] = []
+        for start in range(0, len(pairs), _GTE_BATCH_SIZE):
+            enc = self.pw_tok(
+                pairs[start : start + _GTE_BATCH_SIZE],
+                padding=True,
+                truncation=True,
+                max_length=self.pw_model.cfg.max_length,
+                split_special_tokens=True,
+                return_tensors="pt",
+            )
+            with guard():
+                chunk = self.pw_model(
+                    enc["input_ids"].to(self.device),
+                    enc["attention_mask"].to(self.device),
+                    use_triton=self.use_gpu,
+                ).float().cpu()
+            if not torch.isfinite(chunk).all():
+                raise RuntimeError("non-finite logits from hybrid pointwise model")
+            out.extend(float(x) for x in chunk.tolist())
+        return out
+
+    @torch.inference_mode()
     def score(
         self,
         query: str,
@@ -234,7 +344,10 @@ class ListwiseRunner:
                 for idx, r_val in zip(g, g_rel):
                     lw_rel[idx] = float(r_val + shift)
 
-        if self.gte_model is not None:
+        if self.pw_model is not None:
+            pw_rel = self._score_pointwise_guarded(query, cand_texts, verb, guard)
+            rel = [self.w_lw * a + self.w_pw * b for a, b in zip(lw_rel, pw_rel)]
+        elif self.gte_model is not None:
             gte_rel = self._score_gte_guarded(query, cand_texts, guard)
             rel = [self.w_lw * a + self.w_gte * b for a, b in zip(lw_rel, gte_rel)]
         else:
