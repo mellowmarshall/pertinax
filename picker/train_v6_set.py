@@ -265,7 +265,7 @@ def build_optimizer(model: SetRerankerPicker, args: argparse.Namespace, total_st
         if p.requires_grad:
             decay = 0.0 if p.ndim <= 1 or "norm" in name.lower() else args.weight_decay
             groups[(param_lr(name, n_layers, args), decay)].append(p)
-    opt = torch.optim.AdamW([{"params": ps, "lr": lr, "weight_decay": wd} for (lr, wd), ps in groups.items()], eps=1e-6, fused=next(model.parameters()).is_cuda)
+    opt = torch.optim.AdamW([{"params": ps, "lr": lr, "weight_decay": wd} for (lr, wd), ps in groups.items()], eps=1e-6, fused=next(model.parameters()).is_cuda and not getattr(torch.version, "hip", None))
     warmup = max(1, round(total_steps * args.warmup_ratio))
 
     def scale(step: int) -> float:
