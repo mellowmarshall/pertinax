@@ -16,10 +16,14 @@ from itertools import islice
 from pathlib import Path
 from typing import Any, Iterator
 
+from rocm_env import DEFAULT_VRAM_FRACTION, apply_rocm_gpu_safety_env, vram_fraction
+
+apply_rocm_gpu_safety_env()
+
 import torch
 
 from candidate_norm import default_model_dir, default_train_dir
-from rocm_guard import apply_hip_sdpa_guard
+from rocm_guard import rocm_preflight
 from qwen_list_model import MAX_CANDIDATES, candidates_for, is_imdb, iter_rows, read_rows, row_query
 from qwen_list_serve import Cascade, QwenListRunner, Result, teacher_probabilities
 from v5_ckpt import atomic_write_text, file_sha256
@@ -149,8 +153,9 @@ def build_models(args: argparse.Namespace) -> dict[str, Any]:
         from set_serve import SetRunner
 
         for bundle in args.set_bundles:
-            runner = SetRunner(bundle, args.model_dir, str(device), use_gpu=False)
-            if cuda:
+            triton = getattr(args, "triton", False)
+            runner = SetRunner(bundle, args.model_dir, str(device), use_gpu=triton, tight_buckets=getattr(args, "tight_buckets", False))
+            if cuda and not triton:
                 cast_set_fp16(runner.model)
             first.append(runner)
     if args.pw_bundle:
@@ -377,6 +382,10 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--norm-dir", type=Path, default=default_train_dir() / "normalized")
     p.add_argument("--out-dir", type=Path, required=True)
     p.add_argument("--device", default="cuda:0")
+    p.add_argument("--triton", action="store_true", help="Score set bundles with the FP16 Triton serving path.")
+    p.add_argument("--tight-buckets", action="store_true", help="Optimize sorted pair boundaries for set bundles.")
+    p.add_argument("--vram-frac", type=vram_fraction, default=DEFAULT_VRAM_FRACTION)
+    p.add_argument("--tunableop-csv", type=Path, help="Validated rocBLAS replay CSV. No live tuning.")
     for key, filename in DEV_FILES.items():
         p.add_argument("--" + key.replace("_", "-"), nargs="?", const="DEFAULT", help=f"Default {filename}")
     p.add_argument("--sealed", action="store_true", help="Include the one-shot sealed evaluation")
@@ -385,6 +394,10 @@ def parse_args() -> argparse.Namespace:
     args = p.parse_args()
     if not args.set_bundles and not args.pw_bundle and not args.qwen_bundle:
         p.error("Supply at least one model bundle")
+    if (args.triton or args.tight_buckets) and not args.set_bundles:
+        p.error("--triton and --tight-buckets require a set bundle")
+    if args.triton and (torch.device(args.device).type != "cuda" or not torch.version.hip):
+        p.error("--triton requires ROCm")
     if args.teacher_data and (not args.qwen_bundle or args.sealed):
         p.error("Teacher labels require --qwen-bundle in a non-sealed run")
     if not args.teacher_data and not args.sealed and not any(getattr(args, k) for k in DEV_FILES):
@@ -400,9 +413,9 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     args = parse_args()
     device = torch.device(args.device)
-    if device.type == "cuda":
+    if device.type == "cuda" and not torch.version.hip:
         torch.cuda.set_device(device.index or 0)
-        apply_hip_sdpa_guard(device)
+    replay = rocm_preflight(device, args.vram_frac, args.tunableop_csv)
     out = args.out_dir
     out.mkdir(parents=True, exist_ok=True)
     if (out / "eval_summary.json").exists() or (out / "sealed.started").exists() or any(out.glob("eval_v6_*.jsonl")):
@@ -410,6 +423,7 @@ def main() -> None:
     models = build_models(args)
     summary = {
         "device": str(device), "sealed": args.sealed, "models": list(models), "splits": {},
+        "triton": args.triton, "tight_buckets": args.tight_buckets, "replay_csv": Path(replay).name if replay else None,
         "routers": {k: m.spec for k, m in models.items() if isinstance(m, Cascade)}, "perm_audit": {},
     }
     if args.teacher_data:
@@ -432,6 +446,8 @@ def main() -> None:
         summary["splits"][split] = by_model
         atomic_write_text(out / "eval_summary.json", json.dumps(summary, indent=2, allow_nan=False) + "\n")
     atomic_write_text(out / "DONE", file_sha256(out / "eval_summary.json") + "\n")
+    if device.type == "cuda" and torch.version.hip:
+        torch.cuda.empty_cache()
 
 
 if __name__ == "__main__":

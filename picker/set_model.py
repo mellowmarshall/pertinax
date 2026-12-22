@@ -14,6 +14,7 @@ import safetensors.torch as st
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from torch.utils.checkpoint import checkpoint
 from transformers import AutoConfig, AutoModel, AutoModelForSequenceClassification, AutoTokenizer, PreTrainedTokenizerFast
 
 from listwise_lora import LoRALinear, _merge_linear
@@ -51,6 +52,16 @@ def set_model_name(base_model: str) -> str:
     return SET_MODEL_NAMES.get(base_model, f"{base_model}{SET_SUFFIX}")
 
 
+def right_padded_lengths(mask: torch.Tensor) -> torch.Tensor:
+    if mask.ndim != 2 or not mask.numel() or mask.dtype not in (torch.bool, torch.int32, torch.int64):
+        raise ValueError("Expected a nonempty 2D integer attention mask")
+    lengths = mask.sum(dim=1, dtype=torch.int32)
+    expected = torch.arange(mask.shape[1], device=mask.device) < lengths[:, None]
+    if not torch.equal(mask, expected) or not bool(mask[:, 0].all()):
+        raise ValueError("Triton requires nonempty, binary, contiguous right-padded sequences")
+    return lengths
+
+
 class SetRerankerPicker(nn.Module):
     def __init__(self, encoder: nn.Module, cfg: SetConfig) -> None:
         super().__init__()
@@ -77,12 +88,14 @@ class SetRerankerPicker(nn.Module):
     def pooled(self, input_ids: torch.Tensor, attention_mask: torch.Tensor, use_triton: bool = False) -> torch.Tensor:
         mask_arg: Any = attention_mask
         if use_triton:
-            lens = attention_mask.sum(dim=1).to(torch.int32)
+            if attention_mask.shape != input_ids.shape:
+                raise ValueError("Input and attention mask shapes differ")
+            lens = right_padded_lengths(attention_mask).to(input_ids.device)
             mask_arg = {"full_attention": lens, "sliding_attention": lens}
         hidden = self.encoder(input_ids=input_ids, attention_mask=mask_arg).last_hidden_state
         if self.cfg.pooling == "cls":
             return hidden[:, 0].float()
-        m = attention_mask.to(torch.float32).unsqueeze(-1)
+        m = attention_mask.to(device=hidden.device, dtype=torch.float32).unsqueeze(-1)
         return (hidden.float() * m).sum(dim=1) / m.sum(dim=1).clamp_min(1.0)
 
     def rank(self, pooled: torch.Tensor, sizes: list[int]) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -110,27 +123,60 @@ class SetRerankerPicker(nn.Module):
         restore: torch.Tensor,
         sizes: list[int],
         use_triton: bool = False,
+        checkpoint_chunks: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        vec = torch.cat([self.pooled(ids, mask, use_triton) for ids, mask in chunks], dim=0)
+        if checkpoint_chunks and self.training and torch.is_grad_enabled():
+            vectors = [checkpoint(self.pooled, ids, mask, use_triton, use_reentrant=False) for ids, mask in chunks]
+        else:
+            vectors = [self.pooled(ids, mask, use_triton) for ids, mask in chunks]
+        vec = torch.cat(vectors, dim=0)
         return self.rank(vec[restore], sizes)
 
 
+def chunk_ends(lengths: list[int], chunk: int, budget: int | None = None, tight: bool = False) -> list[int]:
+    if chunk <= 0 or (budget is not None and budget <= 0):
+        raise ValueError("Pair count and chunk token limit must be positive")
+    if budget is not None and lengths and lengths[-1] > budget:
+        raise ValueError("One pair exceeds --max-batch-tokens. Increase the budget or reduce --max-length")
+    n = len(lengths)
+    if not tight:
+        ends = []
+        start = 0
+        for end, width in enumerate(lengths, 1):
+            if end - start > chunk or (budget is not None and (end - start) * width > budget):
+                ends.append(end - 1)
+                start = end - 1
+        return ends + [n] if n else []
+    launch_cost = 256
+    costs, previous = [0], [0]
+    for end, width in enumerate(lengths, 1):
+        cap = min(chunk, budget // width) if budget is not None else chunk
+        cost, start = min((costs[i] + (end - i) * width, i) for i in range(max(0, end - cap), end))
+        costs.append(cost + launch_cost)
+        previous.append(start)
+    ends = []
+    while n:
+        ends.append(n)
+        n = previous[n]
+    return ends[::-1]
+
+
 def collate_pairs(
-    pairs: list[list[str]], tok: Any, max_length: int, pairs_per_chunk: int = PAIRS_PER_CHUNK
+    pairs: list[list[str]], tok: Any, max_length: int, pairs_per_chunk: int = PAIRS_PER_CHUNK,
+    *, max_chunk_tokens: int | None = None, tight_buckets: bool = False,
 ) -> tuple[list[tuple[torch.Tensor, torch.Tensor]], torch.Tensor]:
     ids = tok(pairs, padding=False, truncation=True, max_length=max_length, split_special_tokens=True)["input_ids"]
     order = sorted(range(len(ids)), key=lambda i: len(ids[i]))
+    lengths = [len(ids[i]) for i in order]
     pad = int(tok.pad_token_id)
     chunks: list[tuple[torch.Tensor, torch.Tensor]] = []
-    for start in range(0, len(order), pairs_per_chunk):
-        part = [ids[i] for i in order[start : start + pairs_per_chunk]]
-        width = max(len(p) for p in part)
-        t = torch.full((len(part), width), pad, dtype=torch.long)
-        m = torch.zeros((len(part), width), dtype=torch.long)
-        for row, p in enumerate(part):
-            t[row, : len(p)] = torch.tensor(p, dtype=torch.long)
-            m[row, : len(p)] = 1
-        chunks.append((t, m))
+    start = 0
+    for end in chunk_ends(lengths, pairs_per_chunk, max_chunk_tokens, tight_buckets):
+        width = lengths[end - 1]
+        t = torch.tensor([ids[i] + [pad] * (width - len(ids[i])) for i in order[start:end]], dtype=torch.long)
+        mask = torch.arange(width) < torch.tensor(lengths[start:end])[:, None]
+        chunks.append((t, mask.long()))
+        start = end
     restore = torch.empty(len(order), dtype=torch.long)
     restore[torch.tensor(order, dtype=torch.long)] = torch.arange(len(order))
     return chunks, restore
@@ -170,12 +216,20 @@ def _head_paths(src: str, head_dir: Path | None, head_repo: str | None) -> dict[
 
 
 def build_set_model(
-    src: str, base_name: str, head_dir: Path | None = None, head_repo: str | None = None, max_length: int = 256, set_dropout: float = 0.1
+    src: str, base_name: str, head_dir: Path | None = None, head_repo: str | None = None, max_length: int = 256,
+    set_dropout: float = 0.1, resume_from: Path | None = None,
 ) -> tuple[SetRerankerPicker, Any]:
     local = Path(src).is_dir()
     hf_cfg = AutoConfig.from_pretrained(src, local_files_only=local)
     is_seq_cls = any("ForSequenceClassification" in a for a in (hf_cfg.architectures or []))
-    if is_seq_cls:
+    if resume_from is not None and not is_seq_cls and (resume_from.parent / "run_manifest.json").is_file():
+        manifest = json.loads((resume_from.parent / "run_manifest.json").read_text(encoding="utf-8"))
+        if manifest.get("model") != base_name or manifest.get("pooling") not in ("cls", "mean"):
+            raise ValueError("Resume manifest does not identify the requested encoder and pooling")
+        pooling = manifest["pooling"]
+        encoder = AutoModel.from_pretrained(src, local_files_only=local).float()
+        head = None
+    elif is_seq_cls:
         full = AutoModelForSequenceClassification.from_pretrained(src, local_files_only=local).float()
         encoder, pooling = full.model, str(full.config.classifier_pooling)
         head = {
@@ -195,6 +249,9 @@ def build_set_model(
         encoder.config.reference_compile = False
     cfg = SetConfig(base_model=base_name, hidden_size=int(encoder.config.hidden_size), pooling=pooling, max_length=max_length, set_dropout=set_dropout)
     model = SetRerankerPicker(encoder, cfg).float()
+    if head is None:
+        preserve_rope_fp32(model)
+        return model, load_tokenizer(src, local)
     with torch.no_grad():
         model.dense.weight.copy_(head["dense"])
         model.norm.weight.copy_(head["norm_w"])
@@ -250,7 +307,7 @@ def score_set(
     if not cands:
         return []
     chunks, restore = collate_pairs(format_pairs(query, cands, specials, model.cfg, within, verb), tok, model.cfg.max_length)
-    moved = [(i.to(device), m.to(device)) for i, m in chunks]
+    moved = [(i.to(device), m if use_triton else m.to(device)) for i, m in chunks]
     logits = model(moved, restore.to(device), [len(cands)], use_triton=use_triton)[0][0].float().cpu()
     if not torch.isfinite(logits).all():
         raise RuntimeError("non-finite logits from set model")
