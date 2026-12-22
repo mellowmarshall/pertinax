@@ -293,6 +293,10 @@ def load_qwen_list_bundle(
     if any(info.get(k) for k in ("missing_keys", "unexpected_keys", "mismatched_keys", "error_msgs")):
         raise ValueError(f"Invalid Qwen weights: {info}")
     model = QwenListPicker(backbone, tokenizer)
+    if dtype == torch.float16:
+        from rocm_guard import patch_qwen3_fp16_safe
+
+        patch_qwen3_fp16_safe(model.backbone)
     if cfg["token_ids"] != model.label_ids.tolist():
         raise ValueError("Qwen offered token IDs changed")
     return model.eval().to(device), tokenizer, manifest["id"]

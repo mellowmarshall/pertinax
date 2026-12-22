@@ -16,6 +16,7 @@ from torch.nn import functional as F
 from transformers import AutoTokenizer, Qwen3Model
 
 from candidate_norm import default_train_dir
+from rocm_guard import apply_hip_sdpa_guard, patch_qwen3_fp16_safe
 from qwen_list_model import (
     FORMAT, Encoded, QwenListPicker, candidates_for, encode_prompt, is_imdb, load_qwen_list_bundle,
     merge_and_detach_lora, read_rows, row_query, save_qwen_list_bundle,
@@ -320,15 +321,14 @@ def main() -> None:
     device = torch.device(args.device)
     if device.type == "cuda":
         torch.cuda.set_device(device.index or 0)
-        if getattr(torch.version, "hip", None):
-            torch.backends.cuda.enable_flash_sdp(False); torch.backends.cuda.enable_mem_efficient_sdp(False)
+        apply_hip_sdpa_guard(device)
         mode = args.dtype if args.dtype != "auto" else ("fp16" if getattr(torch.version, "hip", None) or not torch.cuda.is_bf16_supported() else "bf16")
         if mode == "bf16" and not torch.cuda.is_bf16_supported():
             raise RuntimeError("BF16 training requires BF16 support")
         dtype = torch.float16 if mode == "fp16" else torch.bfloat16
     else:
         dtype = torch.float32
-    scaler = torch.amp.GradScaler("cuda", init_scale=2048.0) if dtype == torch.float16 and device.type == "cuda" else None
+    scaler = torch.amp.GradScaler("cuda", init_scale=512.0) if dtype == torch.float16 and device.type == "cuda" else None
     random.seed(args.seed)
     torch.manual_seed(args.seed)
     rows = read_rows(args.train_data)
@@ -348,6 +348,8 @@ def main() -> None:
     if any(info.get(k) for k in ("missing_keys", "mismatched_keys", "error_msgs")):
         raise RuntimeError(f"Incomplete Qwen3 base checkpoint: {info}")
     model = QwenListPicker(base, tok).to(device)
+    if dtype == torch.float16:
+        patch_qwen3_fp16_safe(model.backbone)
     adapter = model.attach_lora(args.rank, args.alpha, args.dropout)
     base.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
     signature = {

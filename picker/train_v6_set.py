@@ -22,6 +22,7 @@ import torch.nn.functional as F
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from candidate_norm import default_model_dir, default_train_dir
 from prep_v6_data import _normalized, load_rows, row_cands, row_targets
+from rocm_guard import apply_hip_sdpa_guard, patch_modernbert_fp16_safe
 from set_model import (
     SetConfig,
     SetRerankerPicker,
@@ -347,12 +348,11 @@ def resolve_base(base_model: Path | None, base_id: str | None) -> tuple[str, str
 def main(argv: list[str] | None = None) -> dict[str, Any]:
     args = parse_args(argv)
     device = torch.device(args.device if args.device == "cpu" or torch.cuda.is_available() else "cpu")
-    if device.type == "cuda" and getattr(torch.version, "hip", None):
-        torch.backends.cuda.enable_flash_sdp(False); torch.backends.cuda.enable_mem_efficient_sdp(False)
+    apply_hip_sdpa_guard(device)
     amp_mode = "fp32" if device.type != "cuda" else (args.amp if args.amp != "auto" else ("fp16" if getattr(torch.version, "hip", None) or not torch.cuda.is_bf16_supported() else "bf16"))
     amp_dtype = {"fp16": torch.float16, "bf16": torch.bfloat16, "fp32": None}[amp_mode]
     amp = (lambda: torch.amp.autocast("cuda", dtype=amp_dtype)) if amp_dtype is not None else contextlib.nullcontext
-    scaler = torch.amp.GradScaler("cuda", init_scale=2048.0) if amp_dtype == torch.float16 else None
+    scaler = torch.amp.GradScaler("cuda", init_scale=512.0) if amp_dtype == torch.float16 else None
     rng = random.Random(args.seed)
     torch.manual_seed(args.seed)
 
@@ -364,6 +364,7 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
     if args.grad_ckpt:
         model.encoder.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
     model.to(device)
+    if amp_dtype == torch.float16: patch_modernbert_fp16_safe(model.encoder)
 
     rows, val_rows = load_rows(args.train_data), load_rows(args.val_data)
     lens, val_lens = (pair_lengths(x, tok, specials, model.cfg) for x in (rows, val_rows))
