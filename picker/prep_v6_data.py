@@ -351,10 +351,16 @@ def zero_leak_audit(train: list[dict[str, Any]], dev: list[dict[str, Any]], norm
     return counts
 
 
+def follows_schema(row: dict[str, Any]) -> bool:
+    if row.get("absent") is None or not isinstance(row.get("negs"), list):
+        return False
+    return bool(row["negs"] if row["absent"] else row.get("pos"))
+
+
 def load_rows(path: Path) -> list[dict[str, Any]]:
     with open(path, "r", encoding="utf-8") as f:
         rows = [json.loads(line) for line in f if line.strip()]
-    if not rows or any(r.get("absent") is None or not r.get("negs") for r in rows):
+    if not rows or not all(map(follows_schema, rows)):
         raise ValueError(f"{path.name} is empty or does not follow the v6 row schema")
     return rows
 

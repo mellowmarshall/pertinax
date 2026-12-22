@@ -185,6 +185,59 @@ class TestV6Set(unittest.TestCase):
         want = 2.0 * (-(0.5 * lp0[1] + 0.5 * lp0[3]) + 0.15 * bce0) + (-lp1[0] + 0.15 * F.softplus(base[3]))
         self.assertAlmostEqual(float(got), float(want), places=5)
 
+    def test_loss_for_a_list_of_one(self) -> None:
+        for teacher, share in ((None, 0.0), ([0.3, 0.7], 0.7)):
+            logits = torch.tensor([[0.4, 1.1]], requires_grad=True)
+            base = torch.tensor([0.6], requires_grad=True)
+            got = trainer.set_loss(logits, base, [1], [[0.0, 1.0]], [teacher], [1.5], 0.15, teacher_weight=0.7)
+            lp = torch.log_softmax(logits[0], 0)
+            soft = -(0.3 * lp[0] + 0.7 * lp[1])
+            want = 1.5 * (-(1.0 - share) * lp[1] + share * soft + 0.15 * F.softplus(-base[0]))
+            self.assertAlmostEqual(got.item(), want.item(), places=5)
+            got.backward()
+            self.assertTrue(float(logits.grad[0, 1]) < 0.0 < float(logits.grad[0, 0]) and float(base.grad[0]) < 0.0)
+        long = (torch.tensor([[0.2, 2.0, -1.0, 0.5]]), torch.tensor([1.0, -2.0, 0.5]), [3], [[0.0, 1.0, 0.0, 0.0]], [None], [2.0], 0.15)
+        lone = (torch.tensor([[0.4, 1.1]]), torch.tensor([0.6]), [1], [[0.0, 1.0]], [None], [1.5], 0.15)
+        padded = torch.cat([long[0], torch.tensor([[0.4, 1.1, -1e4, -1e4]])])
+        both = trainer.set_loss(padded, torch.cat([long[1], lone[1]]), [3, 1], [*long[3], *lone[3]], [None, None], [2.0, 1.5], 0.15)
+        self.assertAlmostEqual(float(both), float(trainer.set_loss(*long)) + float(trainer.set_loss(*lone)), places=5)
+
+    def test_training_on_lists_of_one(self) -> None:
+        lone = [_row(300 + i, False, "atomic", negs=[], teacher_probs=[0.2, 0.8] if i % 2 else None) for i in range(6)]
+        mixed = [*lone, *(_row(320 + i, i % 2 == 0, "atomic") for i in range(4)), _row(330, True, "atomic", negs=["button | Other |  |  | "])]
+        for row in lone:
+            cands, label, teacher, _ = trainer.augment(row, random.Random(0), 0.9)
+            self.assertEqual((cands, label, teacher), ([row["pos"]], [0.0, 1.0], row["teacher_probs"]))
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            dev = _write_rows(root / "dev.jsonl", [_row(340, False, negs=[]), _row(341, True, negs=["link | Other |  |  | "]), _row(342, False)])
+            sizes: list[list[int]] = []
+            real = trainer.set_loss
+
+            def spy(logits: Any, base: Any, sizes_: list[int], *a: Any, **k: Any) -> Any:
+                sizes.append(list(sizes_))
+                return real(logits, base, sizes_, *a, **k)
+
+            trainer.set_loss = spy
+            try:
+                for name, rows in (("mixed", mixed), ("lone", lone)):
+                    path = _write_rows(root / f"{name}.jsonl", rows)
+                    summary = self._train(root / name, ETTIN, "--full-ft", "--epochs", "1", "--train-data", str(path), "--val-data", str(dev))
+                    self.assertEqual((summary["opt_steps"], summary["teacher_rows"]), (math.ceil(len(rows) / 6), 3))
+                    self.assertEqual((summary["buckets"]["atomic_dev"]["present_n"], summary["buckets"]["atomic_dev"]["absent_n"]), (2, 1))
+            finally:
+                trainer.set_loss = real
+            self.assertTrue(any(set(x) == {1} for x in sizes) and any({1, 5} <= set(x) for x in sizes))
+            loaded, tok, sp, _ = load_set_bundle(root / "mixed" / "bundle", self.root)
+            one = score_set(loaded, "Save", CANDS[:1], tok, sp, CPU, verb="click")
+            scores, rel, p_none = SetRunner(root / "mixed" / "bundle", self.root, "cpu", use_gpu=False).score("Save", CANDS[:1], "click", contextlib.nullcontext)
+            self.assertEqual((len(one), len(scores), len(rel)), (1, 1, 1))
+            self.assertAlmostEqual(one[0], rel[0], places=4)
+            self.assertAlmostEqual(scores[0] + p_none, 1.0, places=5)
+            bad = _write_rows(root / "bad.jsonl", [*mixed, _row(350, True, "atomic", negs=[])])
+            with self.assertRaises(ValueError):
+                self._train(root / "bad", ETTIN, "--full-ft", "--max-steps", "1", "--train-data", str(bad))
+
     def test_teacher_probs_contract(self) -> None:
         present, absent = _row(1, False), _row(2, True)
         full = [0.2, 0.5, 0.1, 0.1, 0.05, 0.05]
@@ -346,6 +399,28 @@ class TestV6Set(unittest.TestCase):
 
 
 class TestV6Data(unittest.TestCase):
+    def test_loader_accepts_a_list_of_one_and_rejects_broken_rows(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "rows.jsonl"
+            good = [_row(1, False, negs=[]), _row(2, False), _row(3, True), _row(4, True, negs=["link | Help |  |  | "])]
+            rows = prep_v6_data.load_rows(_write_rows(path, good))
+            self.assertEqual(rows, good)
+            self.assertEqual(prep_v6_data.row_cands(rows[0]), [good[0]["pos"]])
+            self.assertEqual(prep_v6_data.row_targets(rows[0]), ([0.0, 1.0], None))
+            self.assertEqual(prep_v6_data.row_targets({**rows[0], "teacher_probs": [0.25, 0.75]}), ([0.0, 1.0], [0.25, 0.75]))
+            no_negs, no_flag = _row(5, False), _row(6, False)
+            del no_negs["negs"], no_flag["absent"]
+            broken = {
+                "absent row without candidates": _row(7, True, negs=[]), "present row without a gold": _row(8, False, pos=""),
+                "present row without a gold or negatives": _row(9, False, pos="", negs=[]), "null negatives": _row(10, False, negs=None),
+                "missing negatives": no_negs, "missing absent flag": no_flag, "null absent flag": {**_row(11, False), "absent": None},
+            }
+            for name, row in broken.items():
+                with self.subTest(name), self.assertRaises(ValueError):
+                    prep_v6_data.load_rows(_write_rows(path, [*good, row]))
+            with self.assertRaises(ValueError):
+                prep_v6_data.load_rows(_write_rows(path, []))
+
     def test_clean_filter_is_the_certify_filter(self) -> None:
         self.assertIs(prep_v6_data.clean_atomic_split, prep_v5_mix._build_certify_v2_clean)
 
