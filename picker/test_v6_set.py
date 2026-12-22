@@ -286,7 +286,7 @@ class TestV6Set(unittest.TestCase):
             with tempfile.TemporaryDirectory() as td:
                 out = Path(td) / "run"
                 summary = self._train(out, base, "--full-ft", "--max-steps", "1")
-                self.assertEqual((summary["opt_steps"], summary["teacher_rows"]), (1, 8))
+                self.assertEqual((summary["opt_steps"], summary["teacher_rows"], summary["fp32_fallbacks"]), (1, 8, 0))
                 loaded, tok, sp, _ = load_set_bundle(out / "bundle", self.root)
                 live, _, _ = self._model(base)
                 before = score_set(live, "Save", CANDS, tok, sp, CPU, verb="click")
