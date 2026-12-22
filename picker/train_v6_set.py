@@ -135,7 +135,7 @@ def forward_rows(
         pairs += format_pairs(query, cands, specials, model.cfg, within=within, verb=verb)
     sizes = [len(c) for _, c, _, _ in items]
     chunks, restore = collate_pairs(pairs, tok, model.cfg.max_length, pairs_per_chunk)
-    moved = [(ids.to(device, non_blocking=True), mask.to(device, non_blocking=True)) for ids, mask in chunks]
+    moved = [(ids.to(device, non_blocking=False), mask.to(device, non_blocking=False)) for ids, mask in chunks]
     logits, _, base = model(moved, restore.to(device), sizes)
     return logits, base, sizes, sum(int(ids.numel()) for ids, _ in chunks)
 
@@ -347,6 +347,8 @@ def resolve_base(base_model: Path | None, base_id: str | None) -> tuple[str, str
 def main(argv: list[str] | None = None) -> dict[str, Any]:
     args = parse_args(argv)
     device = torch.device(args.device if args.device == "cpu" or torch.cuda.is_available() else "cpu")
+    if device.type == "cuda" and getattr(torch.version, "hip", None):
+        torch.backends.cuda.enable_flash_sdp(False); torch.backends.cuda.enable_mem_efficient_sdp(False)
     amp_mode = "fp32" if device.type != "cuda" else (args.amp if args.amp != "auto" else ("fp16" if getattr(torch.version, "hip", None) or not torch.cuda.is_bf16_supported() else "bf16"))
     amp_dtype = {"fp16": torch.float16, "bf16": torch.bfloat16, "fp32": None}[amp_mode]
     amp = (lambda: torch.amp.autocast("cuda", dtype=amp_dtype)) if amp_dtype is not None else contextlib.nullcontext

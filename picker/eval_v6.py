@@ -401,6 +401,8 @@ def main() -> None:
     device = torch.device(args.device)
     if device.type == "cuda":
         torch.cuda.set_device(device.index or 0)
+        if getattr(torch.version, "hip", None):
+            torch.backends.cuda.enable_flash_sdp(False); torch.backends.cuda.enable_mem_efficient_sdp(False)
     out = args.out_dir
     out.mkdir(parents=True, exist_ok=True)
     if (out / "eval_summary.json").exists() or (out / "sealed.started").exists() or any(out.glob("eval_v6_*.jsonl")):
