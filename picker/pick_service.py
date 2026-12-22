@@ -9,6 +9,10 @@ from pathlib import Path
 from threading import Lock
 from typing import Literal
 
+from rocm_env import apply_rocm_gpu_safety_env
+
+apply_rocm_gpu_safety_env()
+
 import torch
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
@@ -20,7 +24,7 @@ from bundle_full import load_bundle
 from listwise_serve import ListwiseRunner, is_listwise_bundle
 from lora_bundle import resolve_bundle_dir
 from pointwise_serve import PointwiseRunner, is_pointwise_bundle
-from rocm_guard import patch_modernbert_triton, preserve_rope_fp32
+from rocm_guard import patch_modernbert_triton, preserve_rope_fp32, rocm_preflight
 from set_serve import SetRunner, is_set_bundle
 
 GTE_BATCH_SIZE = 64
@@ -124,6 +128,7 @@ class PickerEngine:
             elif is_pointwise_bundle(active_bundle):
                 self.listwise = PointwiseRunner(active_bundle, model_root, device, self.use_gpu)
             else:
+                rocm_preflight(torch.device(device))
                 self.listwise = SetRunner(active_bundle, model_root, device, self.use_gpu)
             self.bundle_id = self.listwise.bundle_id
             self.bundle_mode = self.listwise.bundle_mode

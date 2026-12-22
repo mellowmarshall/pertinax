@@ -16,14 +16,19 @@ os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
 os.environ.setdefault("DO_NOT_TRACK", "1")
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "true")
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from rocm_env import DEFAULT_VRAM_FRACTION, apply_rocm_gpu_safety_env, vram_fraction
+
+apply_rocm_gpu_safety_env()
+
 import safetensors.torch as st
 import torch
 import torch.nn.functional as F
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 from candidate_norm import default_model_dir, default_train_dir
 from prep_v6_data import _normalized, load_rows, row_cands, row_targets
-from rocm_guard import apply_hip_sdpa_guard, patch_modernbert_fp16_safe
+from rocm_guard import resolve_amp_mode, resolve_training_device, rocm_preflight
+from rocm_train_ops import build_adamw, configure_encoder, set_loss_batched
 from set_batches import forward_rows, pair_lengths, plan_epoch
 from set_eval_dev import evaluate_dev
 from set_model import SetRerankerPicker, attach_lora, build_set_model, merge_lora, save_set_bundle, special_tokens
@@ -63,6 +68,8 @@ def set_loss(
     logits: torch.Tensor, base: torch.Tensor, sizes: list[int], labels: list[list[float]], teachers: list[list[float] | None], weights: list[float],
     bce_weight: float, teacher_weight: float = 0.0, temp: float = 1.0,
 ) -> torch.Tensor:
+    if logits.is_cuda and torch.version.hip:
+        return set_loss_batched(logits, base, sizes, labels, teachers, weights, bce_weight, teacher_weight, temp)
     logits = logits.float()
     total, off = logits.new_zeros(()), 0
     for i, (g, label, teacher, w) in enumerate(zip(sizes, labels, teachers, weights)):
@@ -96,7 +103,7 @@ class Ema:
     @contextlib.contextmanager
     def swapped(self, model: torch.nn.Module) -> Iterator[None]:
         params = dict(model.named_parameters())
-        backup = {n: params[n].detach().clone() for n in self.shadow}
+        backup = {n: params[n].detach().cpu() if params[n].is_cuda and torch.version.hip else params[n].detach().clone() for n in self.shadow}
         self.copy_to(model)
         try:
             yield
@@ -146,7 +153,8 @@ def build_optimizer(model: SetRerankerPicker, args: argparse.Namespace, total_st
         if p.requires_grad:
             decay = 0.0 if p.ndim <= 1 or "norm" in name.lower() else args.weight_decay
             groups[(param_lr(name, n_layers, args), decay)].append(p)
-    opt = torch.optim.AdamW([{"params": ps, "lr": lr, "weight_decay": wd} for (lr, wd), ps in groups.items()], eps=1e-6, fused=next(model.parameters()).is_cuda and not getattr(torch.version, "hip", None))
+    param_groups = [{"params": ps, "lr": lr, "weight_decay": wd} for (lr, wd), ps in groups.items()]
+    opt = build_adamw(param_groups, next(model.parameters()).device, getattr(args, "adamw", "auto"))
     warmup = max(1, round(total_steps * args.warmup_ratio))
 
     def scale(step: int) -> float:
@@ -177,7 +185,7 @@ def init_none_logit(model: SetRerankerPicker, rows: list[dict[str, Any]], run: A
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     norm = default_train_dir() / "normalized"
-    p = argparse.ArgumentParser(description="BF16 trainer for the v6 order-free set reranker.")
+    p = argparse.ArgumentParser(description="Mixed precision trainer for the v6 order-free set reranker.")
     p.add_argument("--base-model", type=Path, default=None, help="Local base directory. Default: the model directory entry with the name of --base-model-id.")
     p.add_argument("--base-model-id", type=str, default=None, help="Hugging Face id. Used when no local directory exists and for missing head files.")
     p.add_argument("--head-dir", type=Path, default=None, help="Directory with the pretrained reranker head modules when --base-model lacks them.")
@@ -202,11 +210,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--select-metric", choices=tuple(SELECT_METRICS), default="macro", help="Dev metric that selects checkpoint-best.")
     p.add_argument("--save-eval-ema", action="store_true", help="Keep the EMA weights of every evaluation as ema-step-N.safetensors.")
     p.add_argument("--grad-ckpt", action="store_true")
+    p.add_argument("--triton-train", action="store_true", help="ROCm FP16 FlashAttention. GeGLU and QKV-RoPE fusions require checkpointing off.")
+    p.add_argument("--tight-buckets", action="store_true", help="Optimize sorted pair boundaries within each existing microbatch.")
+    p.add_argument("--vram-frac", type=vram_fraction, default=DEFAULT_VRAM_FRACTION, help="Hard ROCm allocator limit as a fraction of device memory.")
+    p.add_argument("--tunableop-csv", type=Path, help="Validated rocBLAS replay CSV. No live tuning.")
+    p.add_argument("--adamw", choices=("auto", "foreach", "fused"), default="auto")
     p.add_argument("--amp", choices=("auto", "fp16", "bf16", "fp32"), default="auto")
     p.add_argument("--resume-from", type=Path, default=None)
     p.add_argument("--device", type=str, default="cuda:0")
     p.add_argument("--overwrite", action="store_true")
     args = p.parse_args(argv)
+    if min(args.rows_per_step, args.pairs_per_chunk, args.max_batch_tokens, args.max_length) <= 0:
+        p.error("Rows, pairs and token limits must be positive")
     if not args.full_ft and args.lora_r <= 0:
         p.error("--lora-r must be positive")
     if not 0.0 <= args.teacher_weight <= 1.0 or args.teacher_temp <= 0.0:
@@ -229,9 +244,13 @@ def resolve_base(base_model: Path | None, base_id: str | None) -> tuple[str, str
 
 def main(argv: list[str] | None = None) -> dict[str, Any]:
     args = parse_args(argv)
-    device = torch.device(args.device if args.device == "cpu" or torch.cuda.is_available() else "cpu")
-    apply_hip_sdpa_guard(device)
-    amp_mode = "fp32" if device.type != "cuda" else (args.amp if args.amp != "auto" else ("fp16" if getattr(torch.version, "hip", None) or not torch.cuda.is_bf16_supported() else "bf16"))
+    device = resolve_training_device(args.device)
+    replay = rocm_preflight(device, args.vram_frac, args.tunableop_csv)
+    amp_mode = resolve_amp_mode(device, args.amp)
+    hip = bool(device.type == "cuda" and torch.version.hip)
+    if args.triton_train and (not hip or amp_mode != "fp16"):
+        raise ValueError("--triton-train requires ROCm and FP16 AMP")
+    chunk_budget = args.max_batch_tokens if hip or args.tight_buckets else None
     amp_dtype = {"fp16": torch.float16, "bf16": torch.bfloat16, "fp32": None}[amp_mode]
     amp = (lambda: torch.amp.autocast("cuda", dtype=amp_dtype)) if amp_dtype is not None else contextlib.nullcontext
     scaler = torch.amp.GradScaler("cuda", init_scale=512.0) if amp_dtype == torch.float16 else None
@@ -239,14 +258,19 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
     torch.manual_seed(args.seed)
 
     src, base_name, head_repo = resolve_base(args.base_model, args.base_model_id)
-    model, tok = build_set_model(src, base_name, head_dir=args.head_dir, head_repo=head_repo, max_length=args.max_length, set_dropout=args.set_dropout)
+    model, tok = build_set_model(
+        src, base_name, head_dir=args.head_dir, head_repo=head_repo, max_length=args.max_length,
+        set_dropout=args.set_dropout, resume_from=args.resume_from,
+    )
     specials = special_tokens(tok)
     if args.lora_r > 0:
         attach_lora(model, args.lora_r, args.lora_alpha or 2.0 * args.lora_r)
     if args.grad_ckpt:
         model.encoder.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
     model.to(device)
-    if amp_dtype == torch.float16: patch_modernbert_fp16_safe(model.encoder)
+    backend = configure_encoder(model.encoder, device, amp_mode, args.triton_train, args.grad_ckpt)
+    if hip:
+        print(f"[runtime] encoder={backend} vram_frac={args.vram_frac} replay={Path(replay).name if replay else 'off'}", flush=True)
 
     rows, val_rows = load_rows(args.train_data), load_rows(args.val_data)
     lens, val_lens = (pair_lengths(x, tok, specials, model.cfg) for x in (rows, val_rows))
@@ -259,12 +283,12 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
 
     def run(items: list[tuple[str, list[str], str | None, str | None]]) -> tuple[torch.Tensor, torch.Tensor, list[int], int]:
         with amp():
-            return forward_rows(model, items, tok, specials, device, args.pairs_per_chunk)
+            return forward_rows(model, items, tok, specials, device, args.pairs_per_chunk, args.triton_train, args.tight_buckets, chunk_budget)
 
     def run_fp32(items: list[tuple[str, list[str], str | None, str | None]]) -> tuple[torch.Tensor, torch.Tensor, list[int], int]:
         ctx = torch.amp.autocast("cuda", enabled=False) if device.type == "cuda" else contextlib.nullcontext()
         with ctx:
-            return forward_rows(model, items, tok, specials, device, args.pairs_per_chunk)
+            return forward_rows(model, items, tok, specials, device, args.pairs_per_chunk, False, args.tight_buckets, chunk_budget)
 
     step, epoch, cursor, best, bad = 0, 0, 0, -1.0, 0
     best_metrics: dict[str, Any] = {}
@@ -274,6 +298,11 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
     else:
         ema = Ema(model, args.ema)
         info = load_checkpoint(args.resume_from, model, opt, sched, scaler, map_location="cpu")
+        if any(bool(g.get("fused")) != bool(opt.defaults.get("fused")) for g in opt.param_groups):
+            raise ValueError("Resume with the same fused AdamW mode as the checkpoint")
+        if args.adamw == "foreach":
+            for group in opt.param_groups:
+                group["foreach"] = True
         extra = info["extra"]
         if extra.get("select_metric", "macro") != args.select_metric:
             raise ValueError("--select-metric differs from the resumed run")
@@ -281,6 +310,7 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
         rng.setstate(extra["local_rng"])
         step, epoch, cursor, best = int(info["step"]), int(info["epoch"]), int(extra["cursor"]), float(info["best_metric"])
         bad, best_metrics, none_init = int(extra["bad"]), dict(extra["best_metrics"]), float(extra["none_init"])
+        del info, extra
         print(f"[resume] step={step} epoch={epoch} cursor={cursor} best={best:.4f}", flush=True)
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
@@ -288,6 +318,8 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
     hyper = {k: v for k, v in vars(args).items() if not isinstance(v, Path) and k != "base_model_id"}
     write_run_manifest(args.out_dir, {
         "model": model.cfg.base_model, "mode": "set_full" if args.full_ft else f"set_lora_r{args.lora_r}", "dtype": amp_mode,
+        "encoder_backend": backend, "replay_csv": Path(replay).name if replay else None,
+        "adamw_fused": opt.param_groups[0].get("fused"), "adamw_foreach": opt.param_groups[0].get("foreach"),
         "pooling": model.cfg.pooling, "trainable_params": sum(p.numel() for p in trainable), "train_n": len(rows), "teacher_rows": distilled, "val_n": len(val_rows),
         "steps_per_epoch": steps_per_epoch, "total_steps": total_steps, "eval_every_steps": eval_every, "none_logit_init": none_init, **hyper,
     })
@@ -297,8 +329,13 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
 
     def validate(ep: int, cur: int) -> bool:
         nonlocal best, bad, best_metrics
+        if hip:
+            torch.cuda.empty_cache()
         with ema.swapped(model):
-            vm = evaluate_dev(model, val_rows, val_lens, tok, specials, device, amp, 4 * args.max_batch_tokens, args.pairs_per_chunk)
+            vm = evaluate_dev(
+                model, val_rows, val_lens, tok, specials, device, amp, 4 * args.max_batch_tokens, args.pairs_per_chunk,
+                args.triton_train, args.tight_buckets, chunk_budget,
+            )
             vm.update({"kind": "val", "step": step, "epoch": round(step / steps_per_epoch, 3)})
             append_metric(args.out_dir, vm)
             print(f"[val] {json.dumps(vm)}", flush=True)
@@ -313,6 +350,8 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
             else:
                 bad += 1
         save_checkpoint(args.out_dir, step, ep, model, opt, sched, scaler, best, extra_state=snapshot(ep, cur), save_last_n=2)
+        if hip:
+            torch.cuda.empty_cache()
         return bad >= args.patience
 
     if device.type == "cuda":
@@ -340,6 +379,7 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
                     if amp_dtype is None:
                         raise RuntimeError(f"Non-finite loss at step {step}")
                     print(f"[warn] non-finite {amp_mode} loss at step={step} micro={mi}; retrying microbatch in fp32", flush=True)
+                    del logits, base, loss
                     logits, base, sizes, n_tok = run_fp32(batch_items)
                     loss = set_loss(
                         logits, base, sizes, [a[1] for a in aug], [a[2] for a in aug], [float(rows[i]["weight"]) for i in micro],
@@ -378,6 +418,7 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
                     "kind": "train", "step": step, "epoch": round(step / steps_per_epoch, 3), "loss": round(sum(window) / len(window), 5),
                     "lr_max": max(float(g["lr"]) for g in opt.param_groups), "step_s": round((now - last_t) / len(window), 3), "tok_s": round(tokens / max(1e-6, now - last_t), 1),
                     "peak_vram_mb": round(torch.cuda.max_memory_allocated() / 2**20, 1) if device.type == "cuda" else 0.0,
+                    "peak_reserved_mb": round(torch.cuda.max_memory_reserved() / 2**20, 1) if device.type == "cuda" else 0.0,
                 }
                 window, tokens, last_t = [], 0, now
                 append_metric(args.out_dir, row)
@@ -392,8 +433,11 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
         epoch, cursor = epoch + 1, 0
 
     load_checkpoint(args.out_dir / "checkpoint-best", model, map_location="cpu")
-    del opt, sched
+    opt.state.clear()
+    ema.shadow.clear()
     model.cpu()
+    if hip:
+        torch.cuda.empty_cache()
     if args.lora_r > 0:
         merge_lora(model)
     summary = {

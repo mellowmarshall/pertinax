@@ -95,6 +95,7 @@ def dev_metrics(rows: list[dict[str, Any]], rel: list[list[float]]) -> dict[str,
 def evaluate_dev(
     model: SetRerankerPicker, rows: list[dict[str, Any]], lens: list[list[int]], tok: Any, specials: tuple[str, ...], device: torch.device,
     amp: Any, max_tokens: int, pairs_per_chunk: int,
+    use_triton: bool = False, tight_buckets: bool = False, max_chunk_tokens: int | None = None,
 ) -> dict[str, Any]:
     if any(str(r.get("origin")) in EXCLUDED_DEV_ORIGINS for r in rows):
         raise ValueError("Dev data contains an origin that must not select checkpoints")
@@ -104,7 +105,7 @@ def evaluate_dev(
     for part in pack_by_tokens(list(range(len(rows))), lens, max_tokens, pairs_per_chunk):
         items = [(rows[i]["query"], row_cands(rows[i]), rows[i].get("within"), rows[i].get("verb")) for i in part]
         with amp():
-            logits, _, sizes, _ = forward_rows(model, items, tok, specials, device, pairs_per_chunk)
+            logits, _, sizes, _ = forward_rows(model, items, tok, specials, device, pairs_per_chunk, use_triton, tight_buckets, max_chunk_tokens)
         out = logits.float().cpu()
         if not torch.isfinite(out).all():
             raise RuntimeError("non-finite logits during dev evaluation")
