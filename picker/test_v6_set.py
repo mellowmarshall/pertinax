@@ -461,6 +461,76 @@ class TestV6Data(unittest.TestCase):
             self.assertLess(abs(audit["length_auroc"] - 0.5), 0.05)
             self.assertEqual(audit["absent_rows_with_role_unseen_for_verb"], 0)
 
+    def test_fp16_safe_modernbert_preserves_padding_and_sliding_masks(self) -> None:
+        from transformers import ModernBertModel
+        from transformers.masking_utils import create_bidirectional_mask, create_bidirectional_sliding_window_mask
+        from rocm_guard import patch_modernbert_fp16_safe
+
+        torch.manual_seed(0)
+        cfg = ModernBertConfig(
+            vocab_size=64, hidden_size=32, intermediate_size=64, num_hidden_layers=2,
+            num_attention_heads=4, local_attention=4, layer_types=["full_attention", "sliding_attention"],
+            pad_token_id=0, attention_dropout=0.0, mlp_dropout=0.0, embedding_dropout=0.0,
+        )
+        ref = ModernBertModel(cfg).eval()
+        ref.config._attn_implementation = "eager"
+        patched = ModernBertModel(cfg).eval()
+        patched.load_state_dict(ref.state_dict())
+        patch_modernbert_fp16_safe(patched)
+
+        ids_a = torch.tensor([[1, 2, 3, 4, 5, 6, 7, 8]])
+        ids_b = torch.tensor([[1, 2, 3, 4, 9, 10, 11, 12]])
+        mask = torch.tensor([[1, 1, 1, 1, 0, 0, 0, 0]])
+        embeds = torch.zeros(1, 8, 32)
+        self.assertIsNotNone(create_bidirectional_mask(config=patched.config, inputs_embeds=embeds, attention_mask=mask))
+        self.assertIsNotNone(create_bidirectional_sliding_window_mask(config=patched.config, inputs_embeds=embeds, attention_mask=mask))
+
+        with torch.no_grad():
+            y_ref = ref(input_ids=ids_a, attention_mask=mask).last_hidden_state[:, :4]
+            y_pa = patched(input_ids=ids_a, attention_mask=mask).last_hidden_state[:, :4]
+            y_pb = patched(input_ids=ids_b, attention_mask=mask).last_hidden_state[:, :4]
+        self.assertLess((y_pa - y_ref).abs().max().item(), 1e-4)
+        self.assertLess((y_pa - y_pb).abs().max().item(), 1e-5)
+
+        # Sliding-window-only layer with local_attention=4 (half-span=2): pos 0 must not see pos 7
+        slid_cfg = ModernBertConfig(
+            vocab_size=64, hidden_size=32, intermediate_size=64, num_hidden_layers=1,
+            num_attention_heads=4, local_attention=4, layer_types=["sliding_attention"],
+            pad_token_id=0, attention_dropout=0.0, mlp_dropout=0.0, embedding_dropout=0.0,
+        )
+        slid = ModernBertModel(slid_cfg).eval()
+        patch_modernbert_fp16_safe(slid)
+        full_mask = torch.ones(1, 8, dtype=torch.long)
+        ids_c = torch.tensor([[1, 2, 3, 4, 5, 6, 7, 13]])
+        with torch.no_grad():
+            s_a = slid(input_ids=ids_a, attention_mask=full_mask).last_hidden_state[:, 0]
+            s_c = slid(input_ids=ids_c, attention_mask=full_mask).last_hidden_state[:, 0]
+        self.assertLess((s_a - s_c).abs().max().item(), 1e-5)
+
+    def test_fp16_safe_qwen3_preserves_causal_mask(self) -> None:
+        from transformers import Qwen3Config, Qwen3Model
+        from rocm_guard import patch_qwen3_fp16_safe
+
+        torch.manual_seed(0)
+        cfg = Qwen3Config(
+            vocab_size=64, hidden_size=32, intermediate_size=64, num_hidden_layers=2,
+            num_attention_heads=4, num_key_value_heads=2, head_dim=8, attention_dropout=0.0,
+        )
+        ref = Qwen3Model(cfg).eval()
+        ref.config._attn_implementation = "eager"
+        patched = Qwen3Model(cfg).eval()
+        patched.load_state_dict(ref.state_dict())
+        patch_qwen3_fp16_safe(patched)
+
+        ids_a = torch.tensor([[1, 2, 3, 4, 5, 6, 7, 8]])
+        ids_b = torch.tensor([[1, 2, 3, 4, 9, 10, 11, 12]])
+        with torch.no_grad():
+            y_ref = ref(input_ids=ids_a).last_hidden_state[:, :4]
+            y_pa = patched(input_ids=ids_a).last_hidden_state[:, :4]
+            y_pb = patched(input_ids=ids_b).last_hidden_state[:, :4]
+        self.assertLess((y_pa - y_ref).abs().max().item(), 1e-4)
+        self.assertLess((y_pa - y_pb).abs().max().item(), 1e-5)
+
 
 if __name__ == "__main__":
     unittest.main()

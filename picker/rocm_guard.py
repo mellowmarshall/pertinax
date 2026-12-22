@@ -141,7 +141,10 @@ def _fp16_safe_eager_attention(
         value = value.repeat_interleave(groups, dim=1)
     attn_weights = torch.matmul(query.float(), key.float().transpose(2, 3)) * scaling
     if attention_mask is not None:
-        attn_weights = attn_weights + attention_mask.float()
+        if attention_mask.dtype == torch.bool:
+            attn_weights = attn_weights.masked_fill(~attention_mask, -1e9)
+        else:
+            attn_weights = attn_weights + attention_mask.float()
     attn_weights = F.softmax(attn_weights, dim=-1, dtype=torch.float32)
     if dropout > 0.0 and module.training:
         attn_weights = F.dropout(attn_weights, p=dropout, training=True)
@@ -155,6 +158,13 @@ def _register_fp16_safe_attention() -> str:
     name = "fp16_safe_eager"
     if name not in ALL_ATTENTION_FUNCTIONS:
         ALL_ATTENTION_FUNCTIONS.register(name, _fp16_safe_eager_attention)
+    try:
+        from transformers.masking_utils import ALL_MASK_ATTENTION_FUNCTIONS
+
+        if name not in ALL_MASK_ATTENTION_FUNCTIONS:
+            ALL_MASK_ATTENTION_FUNCTIONS.register(name, ALL_MASK_ATTENTION_FUNCTIONS["eager"])
+    except ImportError:
+        pass
     return name
 
 
