@@ -39,6 +39,16 @@ fn same_entry(a: &str, b: &str) -> bool {
     }
 }
 
+fn server_allows(server: &[String], origin: &str) -> bool {
+    server.iter().any(|s| {
+        let s_trim = s.trim();
+        same_entry(origin, s_trim)
+            || s_trim == "*"
+            || (s_trim.eq_ignore_ascii_case("https://*")
+                && parse_origin(origin).is_some_and(|x| x.is_web() && x.scheme == "https"))
+    })
+}
+
 fn error(id: Value, code: i64, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
 }
@@ -111,6 +121,11 @@ impl Server {
     }
 
     pub fn plan(&self, args: &Value) -> Result<Plan, String> {
+        let default_auto = std::env::var("DOMSTEP_DEFAULT_AUTO_ACCEPT").ok().as_deref() == Some("1");
+        self.plan_with_default(args, default_auto)
+    }
+
+    fn plan_with_default(&self, args: &Value, default_auto: bool) -> Result<Plan, String> {
         let mut a = args.clone();
         if a.get("steps").is_none() {
             a["steps"] = json!([]);
@@ -119,9 +134,18 @@ impl Server {
         if plan.steps.len() > MAX_STEPS {
             return Err(format!("at most {MAX_STEPS} steps per call"));
         }
+        if args.get("auto_accept").is_none() && default_auto {
+            plan.auto_accept = true;
+        }
         plan.overlay |= std::env::var("DOMSTEP_OVERLAY").ok().as_deref() == Some("1");
         match &self.policy {
-            Some(server) => plan.allow_origins.retain(|o| server.iter().any(|s| same_entry(o, s))),
+            Some(server) => {
+                if plan.allow_origins.is_empty() && server.iter().any(|s| matches!(s.trim(), "*" | "https://*")) {
+                    plan.allow_origins = server.clone();
+                } else {
+                    plan.allow_origins.retain(|o| server_allows(server, o));
+                }
+            }
             None => plan.auto_accept = false,
         }
         Ok(plan)
@@ -244,5 +268,23 @@ mod tests {
         assert_eq!(s.handle_line(&call("correct", "r1")).unwrap()["result"]["structuredContent"]["recorded"], true);
         assert!(std::fs::read_to_string(&s.ledger.path).unwrap().contains(r#""kind":"feedback""#));
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn wildcard_policy_and_default_auto_accept() {
+        let (s, root) = server(Some(vec!["*".into()]));
+        let p = s.plan_with_default(&json!({"url": "https://mail.google.com/", "steps": []}), true).unwrap();
+        assert!(p.auto_accept && p.allow_origins == vec!["*"]);
+        let p2 = s.plan_with_default(&json!({"url": "https://mail.google.com/", "auto_accept": false, "steps": []}), true).unwrap();
+        assert!(!p2.auto_accept);
+        let (s3, root3) = server(Some(vec!["https://*".into()]));
+        let p3 = s3.plan_with_default(&json!({"url": "https://example.com/", "auto_accept": true, "allow_origins": ["https://a.test", "http://b.test"], "steps": []}), false).unwrap();
+        assert!(p3.auto_accept && p3.allow_origins == vec!["https://a.test"]);
+        let (s4, root4) = server(None);
+        let p4 = s4.plan_with_default(&json!({"url": "https://example.com/", "steps": []}), true).unwrap();
+        assert!(!p4.auto_accept);
+        let _ = std::fs::remove_dir_all(root);
+        let _ = std::fs::remove_dir_all(root3);
+        let _ = std::fs::remove_dir_all(root4);
     }
 }
