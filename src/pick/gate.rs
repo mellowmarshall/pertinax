@@ -234,7 +234,11 @@ pub fn origin_allowed(url: &str, allow: &[String]) -> bool {
     };
     allow.iter().any(|entry| {
         let entry = entry.trim().to_ascii_lowercase();
-        if entry.contains("://") {
+        if entry == "*" {
+            true
+        } else if entry == "https://*" {
+            o.scheme == "https"
+        } else if entry.contains("://") {
             parse_origin(&entry).is_some_and(|e| e.is_web() && e == o)
         } else if let Some(sfx) = entry.strip_prefix("*.") {
             o.scheme == "https" && !sfx.is_empty() && o.host.ends_with(&format!(".{sfx}"))
@@ -342,5 +346,19 @@ mod tests {
         saved.lexical = 0.2;
         let v = super::decide(&[saved, save_item], &resp("gte", vec![], vec![4.5, 4.0], None), false, &pol);
         assert_eq!(v.would_pick.as_ref().map(|p| p.id.as_str()), Some("e2"), "{v:?}");
+    }
+
+    #[test]
+    fn wildcard_allowlist_stays_web_only() {
+        let any = vec!["*".to_string()];
+        assert_eq!(mode_for(true, Some("https://colab.research.google.com/"), &any), Mode::AutoAccept);
+        assert_eq!(mode_for(true, Some("http://127.0.0.1:8080/"), &any), Mode::AutoAccept);
+        assert_eq!(mode_for(true, Some("file:///etc/passwd"), &any), Mode::Shadow);
+        assert_eq!(mode_for(true, Some("chrome://settings"), &any), Mode::Shadow);
+        assert_eq!(mode_for(true, Some("about:blank"), &any), Mode::Shadow);
+        let tls = vec!["https://*".to_string()];
+        assert_eq!(mode_for(true, Some("https://mail.google.com/"), &tls), Mode::AutoAccept);
+        assert_eq!(mode_for(true, Some("http://example.com/"), &tls), Mode::Shadow);
+        assert_eq!(mode_for(true, Some("file:///tmp/a"), &tls), Mode::Shadow);
     }
 }
