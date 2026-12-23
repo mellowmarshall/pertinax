@@ -23,6 +23,7 @@ from transformers import AutoModel, AutoModelForSequenceClassification, AutoToke
 from bundle_full import load_bundle
 from listwise_serve import ListwiseRunner, is_listwise_bundle
 from lora_bundle import resolve_bundle_dir
+from pick_batch import register_batch_route
 from pointwise_serve import PointwiseRunner, is_pointwise_bundle
 from rocm_guard import assert_rocm_blas_safe, patch_modernbert_triton, preserve_rope_fp32, rocm_preflight
 from set_serve import SetRunner, is_set_bundle
@@ -494,4 +495,5 @@ def create_picker_app(engine: PickerEngine) -> FastAPI:
     def pick(req: PickRequest) -> dict:
         return engine.pick(req)
 
+    register_batch_route(app, engine)
     return app

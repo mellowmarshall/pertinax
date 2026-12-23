@@ -349,7 +349,9 @@ impl Engine<'_> {
         }
         let mut trail_idx = self.trail.as_ref().map_or(0, |t| t.prior_count);
         let mut carried_poll: Option<ControlPoll> = None;
-        for (i, step) in plan.steps.iter().enumerate() {
+        let mut i = 0usize;
+        while i < plan.steps.len() {
+            let step = &plan.steps[i];
             if self.overlay && !self.tab.is_empty() {
                 let init_poll = carried_poll.take().or_else(|| self.pending_poll.take());
                 match self.check_controls(&mut trail_idx, init_poll) {
@@ -374,6 +376,54 @@ impl Engine<'_> {
             if let Some(t) = self.trail.as_mut() {
                 t.status = "running".into();
                 t.set_active(trail_idx, TrailState::Active);
+            }
+            let batch_reps = if !step.verb.is_surface_switch() {
+                match super::surface::resolve_step_surface(step, &self.active_surface, !self.tab.is_empty(), plan.surface) {
+                    crate::grammar::step::Surface::Desktop | crate::grammar::step::Surface::Visual => {
+                        let k = crate::desktop::batch::batchable_desktop_len(&plan.steps[i..]);
+                        if k >= 2 && matches!(self.active_surface, super::surface::ActiveSurface::Desktop(_)) {
+                            Some(self.run_desktop_batch_step(i, &plan.steps[i..i + k]))
+                        } else {
+                            None
+                        }
+                    }
+                    _ => {
+                        let k = super::batch::batchable_web_len(&plan.steps[i..], self.mode());
+                        if k >= 2 && !matches!(self.active_surface, super::surface::ActiveSurface::Desktop(_)) {
+                            Some(self.run_web_batch(i, trail_idx, &plan.steps[i..i + k]))
+                        } else {
+                            None
+                        }
+                    }
+                }
+            } else {
+                None
+            };
+            if let Some(reps) = batch_reps {
+                let mut halted = false;
+                for s in reps {
+                    let s_idx = s.index;
+                    let esc = s.escalation.is_some();
+                    report.steps.push(s);
+                    if esc {
+                        report.halted_at = Some(s_idx);
+                        halted = true;
+                        break;
+                    }
+                    report.completed += 1;
+                    if let Some(t) = self.trail.as_mut() {
+                        t.set_active(trail_idx, TrailState::Done);
+                    }
+                    trail_idx += 1;
+                    i += 1;
+                }
+                if halted {
+                    break;
+                }
+                if i < plan.steps.len() && self.overlay_hold_ms > 0 && self.overlay && !self.tab.is_empty() {
+                    carried_poll = self.hold_with_controls(self.overlay_hold_ms);
+                }
+                continue;
             }
             let s = if step.verb.is_surface_switch() {
                 self.run_surface_switch(i, step)
@@ -410,6 +460,7 @@ impl Engine<'_> {
             if i + 1 < plan.steps.len() && self.overlay_hold_ms > 0 && self.overlay && !self.tab.is_empty() {
                 carried_poll = self.hold_with_controls(self.overlay_hold_ms);
             }
+            i += 1;
         }
         if report.halted_at.is_none() && self.overlay && !self.tab.is_empty() {
             if let Some(t) = self.trail.as_mut() {

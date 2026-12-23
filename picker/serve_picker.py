@@ -21,6 +21,7 @@ apply_rocm_gpu_safety_env()
 import torch  # noqa: E402
 import uvicorn  # noqa: E402
 
+from pick_batch import BatchPickRequest, BatchQuery, pick_batch  # noqa: E402
 from pick_service import Candidate, PickRequest, PickerEngine, create_picker_app  # noqa: E402
 from unix_socket import bind_unix_socket, cleanup_unix_socket  # noqa: E402
 
@@ -62,6 +63,13 @@ def main() -> int:
                     candidates=[Candidate(id=f"c{i}", text=f"button 'Item {i}' region='Main'") for i in range(count)],
                 )
             )
+        pick_batch(
+            picker,
+            BatchPickRequest(
+                candidates=[{"id": f"c{i}", "text": f"button 'Item {i}' region='Main'"} for i in range(32)],
+                queries=[BatchQuery(query=f"Click Item {j}", verb="click") for j in range(3)],
+            ),
+        )
         if picker.use_gpu:
             torch.cuda.synchronize()
             torch.cuda.empty_cache()
