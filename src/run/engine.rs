@@ -1,12 +1,11 @@
+use super::deliver::{self, Delivery};
 use super::escalate::{self, Reason};
 use super::report::{self, ResolveReport, RunReport, StepCtx, StepReport};
 use super::resolve::{self, Halt};
-use super::deliver::{self, Delivery};
 use super::retry;
-use crate::browse::act::{self, Driver, Readback, Scope};
+use crate::browse::act::{self, Driver, Readback};
 use crate::browse::activate::Activation;
-use crate::browse::overlay;
-use crate::browse::snapshot::Snapshot;
+use crate::browse::overlay::TrailState;
 use crate::dom::diff::{self, Outcome, SnapshotDiff};
 use crate::grammar::step::{Plan, Step, TargetSpec, Verb};
 use crate::handoff::packet::{self, HintEncoder, Packet, PacketInput};
@@ -17,6 +16,7 @@ use crate::pick::gate::{self, Mode};
 use crate::pick::policy::Policy;
 use crate::pick::wire::Picker;
 use crate::visual::VisualTier;
+use control::TrailSession;
 use std::time::Instant;
 
 pub struct Engine<'a> {
@@ -39,6 +39,9 @@ pub struct Engine<'a> {
     url: Option<String>,
     opened: bool,
     truncated: bool,
+    has_collapsed: bool,
+    last_filled_search: bool,
+    trail: Option<TrailSession>,
 }
 
 type StepOk = (Outcome, Option<String>, Option<Readback>, Option<SnapshotDiff>);
@@ -59,7 +62,30 @@ pub fn new_run_id() -> String {
 
 impl<'a> Engine<'a> {
     pub fn new(driver: &'a mut dyn Driver, picker: &'a mut dyn Picker, hints: &'a dyn HintEncoder, ledger: Option<&'a mut Ledger>, policy: Policy) -> Engine<'a> {
-        Engine { driver, picker, hints, ledger, run_id: new_run_id(), allow_origins: Vec::new(), auto_accept: false, policy, visual: None, max_retries: 0, retry_settle_ms: retry::SETTLE_MS, overlay: false, foreground: false, brain_summary: None, overlay_hold_ms: 250, tab: String::new(), url: None, opened: false, truncated: false }
+        Engine {
+            driver,
+            picker,
+            hints,
+            ledger,
+            run_id: new_run_id(),
+            allow_origins: Vec::new(),
+            auto_accept: false,
+            policy,
+            visual: None,
+            max_retries: 0,
+            retry_settle_ms: retry::SETTLE_MS,
+            overlay: false,
+            foreground: false,
+            brain_summary: None,
+            overlay_hold_ms: 250,
+            tab: String::new(),
+            url: None,
+            opened: false,
+            truncated: false,
+            has_collapsed: false,
+            last_filled_search: false,
+            trail: None,
+        }
     }
 
     pub fn opened_tab(&self) -> Option<&str> {
@@ -107,21 +133,12 @@ impl<'a> Engine<'a> {
         }
         report.tab = Some(self.tab.clone());
         report.mode = self.mode();
-        for (i, step) in plan.steps.iter().enumerate() {
-            let s = self.step(i, step);
-            let halted = s.escalation.is_some();
-            report.steps.push(s);
-            if halted {
-                report.halted_at = Some(i);
-                break;
-            }
-            report.completed += 1;
-        }
+        self.run_steps(plan, &mut report);
         report.ledger = self.ledger.as_ref().map(|l| l.path.display().to_string());
         report
     }
 
-    pub fn step(&mut self, index: usize, step: &Step) -> StepReport {
+    pub(super) fn step_at(&mut self, index: usize, trail_idx: usize, step: &Step) -> StepReport {
         let t0 = Instant::now();
         let mut attempt = 0u8;
         let (mut ctx, result) = loop {
@@ -166,7 +183,12 @@ impl<'a> Engine<'a> {
                 rep.readback = rb;
                 rep.diff = d;
                 if self.overlay && ctx.visual.is_some() {
-                    overlay::paint_step(self.driver, &self.tab, step, &ctx, "visual", None, None, self.brain_summary.as_deref(), secret.as_deref(), self.overlay_hold_ms);
+                    if let Some(t) = self.trail.as_mut() {
+                        t.status = "visual".into();
+                        t.llm_text = Some("handled by Dexter visual tier".into());
+                        t.set_active(trail_idx, TrailState::Done);
+                    }
+                    self.paint_current_trail(None, None);
                 }
                 None
             }
@@ -191,14 +213,7 @@ impl<'a> Engine<'a> {
                 ctx.top_p = h.would_pick.as_ref().map(|p| p.p);
                 ctx.margin = h.would_pick.as_ref().map(|p| p.margin);
                 ctx.would_pick = h.would_pick.as_ref().map(|p| p.id.clone());
-                if self.overlay {
-                    let st = match h.reason {
-                        Reason::ConfirmRequired => "confirm",
-                        Reason::ShadowHold => "held",
-                        _ => "escalated",
-                    };
-                    overlay::paint_step(self.driver, &self.tab, step, &ctx, st, h.would_pick.as_ref().map(|p| p.id.as_str()), h.detail.as_deref(), self.brain_summary.as_deref(), secret.as_deref(), self.overlay_hold_ms);
-                }
+                self.paint_escalation(trail_idx, h.reason, h.detail.as_deref(), ctx.would_pick.as_deref(), ctx.top_p, secret.as_deref());
                 rep.escalation = Some(self.packet(index, step, &h, &ctx));
                 Some(h.reason)
             }
@@ -221,7 +236,7 @@ impl<'a> Engine<'a> {
         rep
     }
 
-    fn packet(&self, index: usize, step: &Step, h: &Halt, ctx: &StepCtx) -> Packet {
+    pub(super) fn packet(&self, index: usize, step: &Step, h: &Halt, ctx: &StepCtx) -> Packet {
         let target = step.target.as_ref();
         packet::build(
             PacketInput {
@@ -244,57 +259,12 @@ impl<'a> Engine<'a> {
         )
     }
 
-    fn snapshot(&mut self) -> Result<Snapshot, Box<Halt>> {
-        let res = match act::snapshot(self.driver, &self.tab) {
-            Ok(ok) => Ok(ok),
-            Err(e) if is_transient_snapshot_err(&e) => {
-                if self.retry_settle_ms > 0 {
-                    std::thread::sleep(std::time::Duration::from_millis(self.retry_settle_ms));
-                }
-                act::snapshot(self.driver, &self.tab)
-            }
-            Err(e) => Err(e),
-        };
-        let (s, raw) = res.map_err(|e| Box::new(Halt { page_text: Some(e), ..Halt::new(Reason::ToolError, "snapshot failed".to_string()) }))?;
-        self.truncated = act::truncated(&raw);
-        Ok(s)
-    }
-
-    fn scope_for<'s>(&self, step: &'s Step, full: &Snapshot) -> Option<Scope<'s>> {
-        let has_within = |w: &str| full.elements.iter().any(|e| e.ancestor.to_lowercase().contains(&w.to_lowercase()));
-        match step.target.as_ref()? {
-            TargetSpec::Ref(r) if full.by_ref(r).is_none() => Some(Scope::Ref(r)),
-            TargetSpec::Query { within: Some(w), .. } if self.truncated && !has_within(w) => Some(Scope::Find(w)),
-            TargetSpec::Query { text, .. } if !full.contains_text(text) => Some(Scope::Find(text)),
-            _ => None,
-        }
-    }
-
-    fn scoped<'s>(&mut self, step: &'s Step, full: &Snapshot) -> Option<(Scope<'s>, Snapshot)> {
-        let scope = self.scope_for(step, full)?;
-        act::scoped_snapshot(self.driver, &self.tab, &scope).filter(|s| !s.elements.is_empty()).map(|s| (scope, s))
-    }
-
-    fn observe(&mut self, before: &Snapshot, scoped: Option<&(Scope<'_>, Snapshot)>, truncated: bool, urls: (Option<&str>, Option<&str>)) -> Result<(Snapshot, SnapshotDiff), Box<Halt>> {
-        let mut after = self.snapshot()?;
-        let mut d = diff::diff(before, &after, urls.0, urls.1);
-        if d.is_empty()
-            && truncated
-            && let Some((scope, sb)) = scoped
-            && let Some(sa) = act::scoped_snapshot(self.driver, &self.tab, scope)
-        {
-            let sd = diff::diff(sb, &sa, urls.0, urls.1);
-            if !sd.is_empty() {
-                d = sd;
-                after.lines.extend(sa.lines);
-            }
-        }
-        Ok((after, d))
-    }
-
     fn execute(&mut self, step: &Step, ctx: &mut StepCtx) -> Result<StepOk, StepErr> {
         let bare = |h: Box<Halt>| Box::new((h, None, None));
-        if let Some(h) = resolve::pre_snapshot_confirm(step) {
+        let allow_targetless_search = resolve::resolve_targetless_search_enter(self.driver, &self.tab, step, self.last_filled_search);
+        if !allow_targetless_search
+            && let Some(h) = resolve::pre_snapshot_confirm(step)
+        {
             return Err(bare(h));
         }
         let value = step.value.as_ref().and_then(|v| v.resolve());
@@ -311,9 +281,21 @@ impl<'a> Engine<'a> {
         }
         let before = self.snapshot().map_err(bare)?;
         let truncated = self.truncated;
+        let has_collapsed = self.has_collapsed;
         let mode = self.mode();
         let scoped = self.scoped(step, &before);
-        let resolved = resolve::resolve(self.driver, &self.tab, scoped.as_ref().map_or(&before, |s| &s.1), step, self.picker, mode, &self.policy).map_err(bare)?;
+        let initial_snap = scoped.as_ref().map_or(&before, |s| &s.1);
+        let resolved = match resolve::resolve(self.driver, &self.tab, initial_snap, step, self.picker, mode, &self.policy) {
+            Ok(r) => r,
+            Err(h) if has_collapsed && h.reason == Reason::NoCandidate => {
+                if let Some(full_uncollapsed) = act::uncollapsed_snapshot(self.driver, &self.tab) {
+                    resolve::resolve(self.driver, &self.tab, &full_uncollapsed, step, self.picker, mode, &self.policy).map_err(bare)?
+                } else {
+                    return Err(bare(h));
+                }
+            }
+            Err(h) => return Err(bare(h)),
+        };
         ctx.candidates = resolved.candidates;
         ctx.picker = resolved.picker;
         ctx.timing = resolved.timing;
@@ -326,8 +308,10 @@ impl<'a> Engine<'a> {
             ctx.would_pick = v.would_pick.as_ref().map(|p| p.id.clone());
         }
         if self.overlay {
-            let secret = report::sensitive_value(step);
-            overlay::paint_step(self.driver, &self.tab, step, ctx, "picked", resolved.ref_id.as_deref(), None, self.brain_summary.as_deref(), secret.as_deref(), self.overlay_hold_ms);
+            self.paint_current_trail(resolved.ref_id.as_deref(), ctx.top_p);
+            if self.overlay_hold_ms > 0 {
+                let _ = self.hold_with_controls(self.overlay_hold_ms);
+            }
         }
         let before_url = self.url.clone();
         let role = resolved.ref_id.as_deref().and_then(|r| ctx.candidates.iter().find(|c| c.id == r)).map(|c| c.role.clone()).unwrap_or_default();
@@ -335,6 +319,7 @@ impl<'a> Engine<'a> {
         let job = Delivery { verb: step.verb, ref_id: resolved.ref_id.as_deref(), value: value.as_deref(), role: &role, probe, timeout_ms: step.timeout(), expect_url: expect.url.as_deref() };
         let mut rb = deliver::send(self.driver, &self.tab, &job, before_url.as_deref());
         if let Some(r) = escalate::from_readback(&rb) {
+            self.last_filled_search = false;
             let page = rb.error.clone().or(rb.dialog.clone()).or(rb.challenge.clone());
             let h = Halt { page_text: page, ..Halt::new(r, format!("browse readback: {}", r.as_str())) };
             return Err(Box::new((Box::new(h), Some(rb), None)));
@@ -350,6 +335,7 @@ impl<'a> Engine<'a> {
         let mut after_url = self.url.clone();
         let cross_origin = before_url.as_deref().and_then(origin) != after_url.as_deref().and_then(origin);
         if rb.url_changed && expect.url.is_none() && (step.verb != Verb::Click || cross_origin) {
+            self.last_filled_search = false;
             let to = after_url.as_deref().map(strip_url).unwrap_or_default();
             return Err(Box::new((Box::new(Halt::new(Reason::UnexpectedNav, format!("navigated to {to}"))), Some(rb), None)));
         }
@@ -367,6 +353,7 @@ impl<'a> Engine<'a> {
             rb.url = Some(now.clone());
             self.url = Some(now.clone());
             if expect.url.is_none() && before_url.as_deref().and_then(origin) != origin(&now) {
+                self.last_filled_search = false;
                 return Err(Box::new((halt(Reason::UnexpectedNav, &format!("navigated to {}", strip_url(&now))), Some(rb), Some(d))));
             }
             after_url = Some(now);
@@ -396,6 +383,7 @@ impl<'a> Engine<'a> {
                     self.refresh_url();
                     let now = self.url.clone();
                     if expect.url.is_none() && before_url.as_deref().and_then(origin) != now.as_deref().and_then(origin) {
+                        self.last_filled_search = false;
                         let to = now.as_deref().map(strip_url).unwrap_or_default();
                         return Err(Box::new((halt(Reason::UnexpectedNav, &format!("navigated to {to}")), Some(rb), None)));
                     }
@@ -406,9 +394,20 @@ impl<'a> Engine<'a> {
             }
         }
         match outcome {
-            Outcome::NoEffect => Err(Box::new((halt(Reason::NoEffect, "no dom, url or readback change"), Some(rb), Some(d)))),
-            Outcome::Contradicted => Err(Box::new((halt(Reason::Contradicted, "page changed but expectation failed"), Some(rb), Some(d)))),
-            o => Ok((o, resolved.ref_id, Some(rb), Some(d))),
+            Outcome::NoEffect => {
+                self.last_filled_search = false;
+                Err(Box::new((halt(Reason::NoEffect, "no dom, url or readback change"), Some(rb), Some(d))))
+            }
+            Outcome::Contradicted => {
+                self.last_filled_search = false;
+                Err(Box::new((halt(Reason::Contradicted, "page changed but expectation failed"), Some(rb), Some(d))))
+            }
+            o => {
+                self.last_filled_search = step.verb == Verb::Fill
+                    && !rb.url_changed
+                    && resolve::is_search_fill(self.driver, &self.tab, step, resolved.ref_id.as_deref(), &ctx.candidates);
+                Ok((o, resolved.ref_id, Some(rb), Some(d)))
+            }
         }
     }
 
@@ -439,43 +438,10 @@ impl<'a> Engine<'a> {
         rep.escalation = Some(self.packet(0, step, &h, &ctx));
         rep
     }
-
-    fn assert(&mut self, step: &Step, value: Option<&str>) -> Result<Outcome, Box<Halt>> {
-        let expect = step.expect();
-        match step.verb {
-            Verb::Wait => {
-                let text = expect.text.as_deref().or(value);
-                let rb = act::wait_for(self.driver, &self.tab, text, expect.url.as_deref(), step.timeout());
-                if rb.timed_out || !rb.ok {
-                    let r = if rb.timed_out { Reason::Timeout } else { Reason::ToolError };
-                    return Err(Box::new(Halt { page_text: rb.error, ..Halt::new(r, "wait failed".to_string()) }));
-                }
-                if let Some(u) = rb.url {
-                    self.url = Some(u);
-                }
-                Ok(Outcome::Confirmed)
-            }
-            Verb::AssertUrl => {
-                let want = expect.url.as_deref().or(value).unwrap_or_default().to_string();
-                let now = self.url.clone().ok_or_else(|| halt(Reason::ToolError, "could not read url"))?;
-                if diff::url_matches(&now, &want) {
-                    Ok(Outcome::Confirmed)
-                } else {
-                    Err(Box::new(Halt::new(Reason::Contradicted, format!("url is {}", strip_url(&now)))))
-                }
-            }
-            _ => {
-                let snap = self.snapshot()?;
-                let holds = match value {
-                    Some(v) if expect.is_empty() => snap.contains_text(v),
-                    _ => diff::expect_holds(&expect, &snap, self.url.as_deref()).unwrap_or(false),
-                };
-                if holds { Ok(Outcome::Confirmed) } else { Err(halt(Reason::Contradicted, "dom assertion failed")) }
-            }
-        }
-    }
 }
 
+mod control;
+mod scope;
 mod visual_step;
 
 #[cfg(test)]

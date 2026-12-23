@@ -1,7 +1,7 @@
 const VALUED: &[&str] = &[
     "query", "verb", "within", "allow", "iterations", "ledger", "import", "out", "window", "max-delta", "bundle", "bundles", "platt", "tau-abs",
     "tau-margin", "tau-none", "suite-report", "holdout", "reason", "max-upper", "from-dir", "min-samples", "dir", "retries", "brain-summary",
-    "overlay-hold", "select",
+    "overlay-hold", "select", "state", "text", "step",
 ];
 
 pub struct Args {
@@ -60,5 +60,10 @@ mod tests {
         assert_eq!((a.get("ledger"), a.all("import").len(), a.has("auto-accept"), a.get("retries")), (Some("/l"), 2, true, Some("2")));
         assert!(a.num("window").is_err());
         assert_eq!(a.num("tau-abs").unwrap(), None);
+
+        let ov: Vec<String> = ["123", "--state", "thinking", "--text", "checking options", "--step", "Click"].iter().map(|s| s.to_string()).collect();
+        let b = Args::parse(&ov);
+        assert_eq!(b.positional, vec!["123"]);
+        assert_eq!((b.get("state"), b.get("text"), b.get("step")), (Some("thinking"), Some("checking options"), Some("Click")));
     }
 }

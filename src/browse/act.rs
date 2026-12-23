@@ -104,6 +104,17 @@ pub fn truncated(raw: &str) -> bool {
     raw.lines().any(|l| l.trim_start().starts_with("- ... truncated after"))
 }
 
+pub fn has_collapsed(raw: &str) -> bool {
+    raw.lines().any(|l| l.contains("collapsed]"))
+}
+
+pub fn uncollapsed_snapshot(d: &mut dyn Driver, tab: &str) -> Option<Snapshot> {
+    let out = d
+        .call("snapshot", json!({"tab": tab, "within": "body", "compact": false, "maxItems": 200}), 10_000)
+        .ok()?;
+    (!out.is_error).then(|| Snapshot::parse(&out.text))
+}
+
 pub fn current_url(d: &mut dyn Driver, tab: &str) -> Option<String> {
     let out = d.call("eval", json!({"tab": tab, "expression": "location.href"}), 5_000).ok()?;
     out.structured?.get("value")?.as_str().map(String::from)
@@ -265,7 +276,9 @@ fn first_line(s: &str) -> String {
     crate::ledger::redact::scrub_urls(&s.lines().next().unwrap_or_default().chars().take(200).collect::<String>())
 }
 
-const FIELD_PROBE: &str = "(e)=>({type:String(e.type||''),autocomplete:String(e.autocomplete||e.getAttribute('autocomplete')||''),name:String(e.name||e.getAttribute('name')||''),id:String(e.id||''),label:String(e.getAttribute('aria-label')||(e.labels&&e.labels[0]?e.labels[0].textContent:'')||'').slice(0,120)})";
+const FIELD_PROBE: &str = "(e)=>({type:String(e.type||''),autocomplete:String(e.autocomplete||e.getAttribute('autocomplete')||''),name:String(e.name||e.getAttribute('name')||''),id:String(e.id||''),label:String(e.getAttribute('aria-label')||(e.labels&&e.labels[0]?e.labels[0].textContent:'')||'').slice(0,120),role:String(e.getAttribute('role')||''),form_method:String((e.form&&e.form.method)||''),form_action:String((e.form&&e.form.getAttribute('action'))||'').slice(0,160)})";
+
+const ACTIVE_FIELD_PROBE: &str = "(()=>{const e=document.activeElement;if(!e)return null;const t=(e.tagName||'').toLowerCase();const r=String(e.getAttribute('role')||'').toLowerCase();if(t!=='input'&&t!=='textarea'&&r!=='searchbox'&&r!=='textbox'&&r!=='combobox')return null;return {type:String(e.type||''),autocomplete:String(e.autocomplete||e.getAttribute('autocomplete')||''),name:String(e.name||e.getAttribute('name')||''),id:String(e.id||''),label:String(e.getAttribute('aria-label')||(e.labels&&e.labels[0]?e.labels[0].textContent:'')||'').slice(0,120),role:r,form_method:String((e.form&&e.form.method)||''),form_action:String((e.form&&e.form.getAttribute('action'))||'').slice(0,160)};})()";
 
 pub fn field_meta(d: &mut dyn Driver, tab: &str, ref_id: &str) -> Option<FieldMeta> {
     let out = d.call("eval", json!({"tab": tab, "ref": ref_id, "expression": FIELD_PROBE}), 5_000).ok()?;
@@ -273,6 +286,18 @@ pub fn field_meta(d: &mut dyn Driver, tab: &str, ref_id: &str) -> Option<FieldMe
         return None;
     }
     serde_json::from_value(out.structured?.get("value")?.clone()).ok()
+}
+
+pub fn active_field_meta(d: &mut dyn Driver, tab: &str) -> Option<FieldMeta> {
+    let out = d.call("eval", json!({"tab": tab, "expression": ACTIVE_FIELD_PROBE}), 2_000).ok()?;
+    if out.is_error {
+        return None;
+    }
+    let val = out.structured?.get("value")?.clone();
+    if val.is_null() {
+        return None;
+    }
+    serde_json::from_value(val).ok()
 }
 
 #[cfg(test)]

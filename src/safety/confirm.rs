@@ -90,6 +90,63 @@ pub struct FieldMeta {
     pub id: String,
     #[serde(default)]
     pub label: String,
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub form_method: String,
+    #[serde(default)]
+    pub form_action: String,
+}
+
+const SEARCH_TERMS: &[&str] = &["search", "searchbox", "quicksearch", "lookup", "filter"];
+
+fn is_search_label(text: &str) -> bool {
+    confirm_tokens(text).iter().any(|t| SEARCH_TERMS.contains(&t.as_str()))
+}
+
+pub fn is_input_role(role: &str) -> bool {
+    INPUT_ROLES.iter().any(|r| r.eq_ignore_ascii_case(role))
+}
+
+pub fn is_safe_search_target(ask: Ask<'_>, t: Target<'_>) -> bool {
+    let any_risky = [t.name, t.ancestor, t.state]
+        .into_iter()
+        .chain(ask.query)
+        .chain(ask.within)
+        .any(|s| detect_text(s).is_some() || detect_sensitive(s).is_some());
+    if any_risky || !is_input_role(t.role) {
+        return false;
+    }
+    t.role.eq_ignore_ascii_case("searchbox")
+        || is_search_label(t.name)
+        || is_search_label(t.ancestor)
+        || ask.query.is_some_and(is_search_label)
+}
+
+pub fn is_safe_search_meta(meta: &FieldMeta) -> bool {
+    if check_field(Ask::default(), meta).is_some() {
+        return false;
+    }
+    let any_destructive = [&meta.label, &meta.name, &meta.id, &meta.form_action]
+        .into_iter()
+        .any(|s| detect_text(s).is_some());
+    if any_destructive {
+        return false;
+    }
+    meta.kind.eq_ignore_ascii_case("search")
+        || meta.role.eq_ignore_ascii_case("searchbox")
+        || is_search_label(&meta.label)
+        || is_search_label(&meta.name)
+        || is_search_label(&meta.id)
+        || (meta.form_method.eq_ignore_ascii_case("get")
+            && (meta.name.eq_ignore_ascii_case("q")
+                || meta.form_action.to_ascii_lowercase().contains("search")
+                || meta.form_action.to_ascii_lowercase().contains("algolia")))
+}
+
+pub fn is_enter_key(key: &str) -> bool {
+    let last = key.rsplit('+').next().unwrap_or(key).trim();
+    ["enter", "return", "numpadenter"].iter().any(|k| k.eq_ignore_ascii_case(last))
 }
 
 fn find(toks: &[String], words: &[&str], stems: &[&str], phrases: &[&[&str]]) -> Option<String> {
@@ -195,11 +252,13 @@ pub fn check(verb: Verb, ask: Ask<'_>, target: Option<Target<'_>>) -> Option<Con
         }
         Verb::Press if ask.key.is_some_and(is_activation_key) => match target {
             None => hit(ask.key.unwrap_or_default().to_string(), "targetless_activation"),
-            Some(t) if INPUT_ROLES.iter().any(|r| r.eq_ignore_ascii_case(t.role)) => {
-                if t.ancestor.trim().is_empty() {
+            Some(t) if is_input_role(t.role) => {
+                if let Some(s) = detect_sensitive(t.ancestor).or_else(|| detect_sensitive(t.name)) {
+                    hit(s, "activation_in_input")
+                } else if t.ancestor.trim().is_empty() && !is_safe_search_target(ask, t) {
                     hit("unknown form".into(), "activation_in_input")
                 } else {
-                    detect_sensitive(t.ancestor).or_else(|| detect_sensitive(t.name)).and_then(|s| hit(s, "activation_in_input"))
+                    None
                 }
             }
             Some(_) => None,
@@ -301,10 +360,17 @@ mod tests {
         assert!(check(Verb::Press, Ask { key: Some("Control+Enter"), ..Ask::default() }, None).is_some());
         assert!(check(Verb::Press, Ask { key: Some(" "), ..Ask::default() }, None).is_some());
         assert!(check(Verb::Press, Ask { key: Some("Escape"), ..Ask::default() }, None).is_none());
-        assert!(check(Verb::Press, enter, t("Search", "searchbox", "")).is_some());
+        assert!(check(Verb::Press, enter, t("Search", "searchbox", "")).is_none());
+        assert!(check(Verb::Press, enter, t("Search Wikipedia", "textbox", "")).is_none());
+        assert_eq!(check(Verb::Press, enter, t("Username", "textbox", "")).unwrap().source, "activation_in_input");
+        assert!(check(Verb::Press, enter, t("Password search", "searchbox", "")).is_some());
         assert!(check(Verb::Press, enter, t("Card holder", "textbox", "Card details")).is_some());
         assert!(check(Verb::Press, enter, t("Street", "textbox", "Shipping")).is_none());
         assert!(check(Verb::Press, enter, t("Refresh", "button", "Danger zone")).is_none());
+        let hn_meta = FieldMeta { kind: "text".into(), name: "q".into(), form_method: "get".into(), form_action: "//hn.algolia.com/".into(), ..FieldMeta::default() };
+        assert!(is_safe_search_meta(&hn_meta));
+        let post_q = FieldMeta { kind: "text".into(), name: "q".into(), form_method: "post".into(), form_action: "/submit".into(), ..FieldMeta::default() };
+        assert!(!is_safe_search_meta(&post_q));
     }
 
     #[test]

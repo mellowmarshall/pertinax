@@ -102,6 +102,7 @@ impl Server {
             "web_run" => self.web_run(args),
             "web_resolve" => self.web_resolve(args),
             "web_feedback" => self.web_feedback(args),
+            "web_overlay" => self.web_overlay(args),
             _ => Err(format!("unknown tool {name}")),
         };
         if self.browse.as_ref().is_some_and(BrowseClient::is_dead) {
@@ -185,6 +186,18 @@ impl Server {
         serde_json::to_value(report).map_err(|e| e.to_string())
     }
 
+    fn web_overlay(&mut self, args: &Value) -> Result<Value, String> {
+        let tab = args["tab"].as_str().filter(|t| !t.trim().is_empty()).ok_or("tab required")?;
+        let state = args["state"].as_str().unwrap_or("thinking");
+        if !["thinking", "active", "paused", "done", "confirm", "stopped", "visual", "clear"].contains(&state) {
+            return Err(format!("invalid state `{state}`"));
+        }
+        self.ensure_client()?;
+        let client = self.browse.as_mut().ok_or("browse unavailable")?;
+        crate::browse::overlay::set_status(client, tab, state, args["text"].as_str(), args["step"].as_str())?;
+        Ok(json!({"ok": true, "tab": tab, "state": state}))
+    }
+
     fn web_feedback(&mut self, args: &Value) -> Result<Value, String> {
         let label = args["label"].as_str().unwrap_or_default();
         if !LABELS.contains(&label) {
@@ -226,7 +239,7 @@ mod tests {
         assert_eq!(init["result"]["serverInfo"]["name"], "domstep");
         assert!(s.handle_line(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).is_none());
         let list = s.handle_line(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#).unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 3);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 4);
         assert_eq!(s.handle_line(r#"{"jsonrpc":"2.0","id":3,"method":"nope"}"#).unwrap()["error"]["code"], -32601);
         assert_eq!(s.handle_line(r#"{"jsonrpc":"2.0","id":4}"#).unwrap()["error"]["code"], -32600);
         let _ = std::fs::remove_dir_all(root);

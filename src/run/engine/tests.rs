@@ -1,5 +1,7 @@
 use super::*;
+use crate::browse::act::Scope;
 use crate::browse::client::{ClientError, ToolOutput};
+use crate::browse::snapshot::Snapshot;
 use crate::bundle::manifest::sample;
 use crate::bundle::store::{Store, scratch};
 use crate::dom::candidates::Candidate;
@@ -439,4 +441,118 @@ fn transient_snapshot_error_retries_once_without_duplicating_actions() {
     e2.retry_settle_ms = 0;
     let r2 = e2.run(&steps);
     assert_eq!((reason(&r2), tab2.snaps, tab2.clicks), (Some(Reason::ToolError), 2, 0), "{r2:?}");
+}
+
+#[test]
+fn collapsed_nav_merges_find_results_and_retries_uncollapsed_on_no_candidate() {
+    struct CollapsedBooksTab {
+        find_calls: usize,
+        uncollapsed_calls: usize,
+        clicked: Option<String>,
+        url: &'static str,
+        synonym_mode: bool,
+    }
+    const COLLAPSED: &str = "- navigation \"Categories\" [51 links, collapsed]\n- link \"Mesaerion: The Best Science Fiction Stories 1800-1849\" [ref=e10]\n- status \"Idle\"\n";
+    impl Driver for CollapsedBooksTab {
+        fn call(&mut self, tool: &str, args: Value, _timeout_ms: u64) -> Result<ToolOutput, ClientError> {
+            let ok = |v: Value| Ok(ToolOutput { text: String::new(), structured: Some(json!({"value": v})), is_error: false });
+            match tool {
+                "snapshot" if args.get("find").is_some() => {
+                    self.find_calls += 1;
+                    let text = if self.synonym_mode {
+                        ""
+                    } else {
+                        "- link \"Science Fiction\" [ref=e99]\n"
+                    };
+                    Ok(ToolOutput { text: text.into(), structured: None, is_error: false })
+                }
+                "snapshot" if args.get("compact") == Some(&json!(false)) => {
+                    self.uncollapsed_calls += 1;
+                    Ok(ToolOutput { text: "- link \"Sci-Fi\" [ref=e101]\n- link \"Mesaerion\" [ref=e10]\n".into(), structured: None, is_error: false })
+                }
+                "snapshot" => Ok(ToolOutput { text: COLLAPSED.into(), structured: None, is_error: false }),
+                "eval" if args["expression"].as_str().unwrap_or_default().contains("requestAnimationFrame") => {
+                    ok(json!({"connected": true, "visible": true, "enabled": true, "uncovered": true, "stable": true, "frames": false}))
+                }
+                "eval" if args["expression"].as_str().unwrap_or_default().contains("e.click()") => {
+                    self.clicked = args["ref"].as_str().map(String::from);
+                    self.url = "https://books.toscrape.com/catalogue/category/books/science-fiction_16/index.html";
+                    ok(json!("done"))
+                }
+                "eval" => ok(json!(self.url)),
+                other => Err(ClientError::Protocol(format!("unexpected {other}"))),
+            }
+        }
+    }
+    struct ExactPicker;
+    impl Picker for ExactPicker {
+        fn pick(&mut self, q: &str, cands: &[Candidate]) -> Result<PickResponse, String> {
+            let logits = cands.iter().map(|c| if c.name.eq_ignore_ascii_case(q) { 5.0 } else { -3.0 }).collect();
+            Ok(PickResponse { scores: Vec::new(), logits, abstention: None, model: "ettin-400m-set".into(), latency_ms: Some(1.0) })
+        }
+        fn name(&self) -> String { "socket:exact".into() }
+    }
+    let mut tab = CollapsedBooksTab { find_calls: 0, uncollapsed_calls: 0, clicked: None, url: "https://books.toscrape.com/", synonym_mode: false };
+    let mut picker = ExactPicker;
+    let plan: Plan = serde_json::from_value(json!({
+        "tab": "1", "auto_accept": true, "allow_origins": ["https://books.toscrape.com"],
+        "steps": [{"verb": "click", "target": {"text": "Science Fiction", "role": "link"}, "expect": {"url": "catalogue/"}}]
+    })).unwrap();
+    let r = Engine::new(&mut tab, &mut picker, &NoHint, None, Policy::builtin()).run(&plan);
+    assert_eq!(tab.find_calls, 1);
+    assert_eq!(tab.uncollapsed_calls, 0);
+    assert_eq!(tab.clicked.as_deref(), Some("e99"), "{r:?}");
+    assert_eq!(r.steps[0].accepted_ref.as_deref(), Some("e99"), "{r:?}");
+    assert_eq!(r.steps[0].outcome, Some(Outcome::Confirmed), "{r:?}");
+
+    let mut tab2 = CollapsedBooksTab { find_calls: 0, uncollapsed_calls: 0, clicked: None, url: "https://books.toscrape.com/", synonym_mode: true };
+    let mut picker2 = ExactPicker;
+    let plan2: Plan = serde_json::from_value(json!({
+        "tab": "1", "auto_accept": true, "allow_origins": ["https://books.toscrape.com"],
+        "steps": [{"verb": "click", "target": {"text": "Sci-Fi", "role": "link"}}]
+    })).unwrap();
+    let _r2 = Engine::new(&mut tab2, &mut picker2, &NoHint, None, Policy::builtin()).run(&plan2);
+    assert_eq!(tab2.find_calls, 1);
+    assert_eq!(tab2.uncollapsed_calls, 1);
+}
+
+#[test]
+fn targetless_enter_allowed_only_on_safe_search_focus() {
+    struct SearchTab {
+        meta: Value,
+        pressed: usize,
+        url: &'static str,
+    }
+    impl Driver for SearchTab {
+        fn call(&mut self, tool: &str, args: Value, _timeout_ms: u64) -> Result<ToolOutput, ClientError> {
+            let ok = |v: Value| Ok(ToolOutput { text: String::new(), structured: Some(json!({"value": v})), is_error: false });
+            let expr = args["expression"].as_str().unwrap_or_default();
+            match tool {
+                "eval" if expr.contains("activeElement") => ok(self.meta.clone()),
+                "eval" => ok(json!(self.url)),
+                "snapshot" => Ok(ToolOutput { text: "- searchbox \"Search\" [ref=e1]\n".into(), structured: None, is_error: false }),
+                "press" => {
+                    self.pressed += 1;
+                    self.url = "https://pypi.org/search/?q=httpx";
+                    Ok(ToolOutput { text: String::new(), structured: Some(json!({"url": self.url})), is_error: false })
+                }
+                other => Err(ClientError::Protocol(format!("unexpected {other}"))),
+            }
+        }
+    }
+    let search_meta = json!({"type": "search", "autocomplete": "", "name": "q", "id": "search", "label": "Search PyPI", "role": "searchbox", "form_method": "get", "form_action": "/search/"});
+    let mut tab = SearchTab { meta: search_meta, pressed: 0, url: "https://pypi.org/" };
+    let mut picker = FakePicker;
+    let plan: Plan = serde_json::from_value(json!({
+        "tab": "1", "auto_accept": true, "allow_origins": ["https://pypi.org"],
+        "steps": [{"verb": "press", "value": "Enter", "expect": {"url": "search"}}]
+    })).unwrap();
+    let r = Engine::new(&mut tab, &mut picker, &NoHint, None, Policy::builtin()).run(&plan);
+    assert_eq!((r.completed, r.halted_at, tab.pressed), (1, None, 1), "{r:?}");
+
+    let pw_meta = json!({"type": "password", "autocomplete": "current-password", "name": "pw", "id": "pw", "label": "Password", "role": "textbox", "form_method": "post", "form_action": "/login"});
+    let mut tab2 = SearchTab { meta: pw_meta, pressed: 0, url: "https://pypi.org/" };
+    let mut picker2 = FakePicker;
+    let r2 = Engine::new(&mut tab2, &mut picker2, &NoHint, None, Policy::builtin()).run(&plan);
+    assert_eq!((reason(&r2), tab2.pressed), (Some(Reason::ConfirmRequired), 0), "{r2:?}");
 }
