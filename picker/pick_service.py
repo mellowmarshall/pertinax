@@ -24,7 +24,7 @@ from bundle_full import load_bundle
 from listwise_serve import ListwiseRunner, is_listwise_bundle
 from lora_bundle import resolve_bundle_dir
 from pointwise_serve import PointwiseRunner, is_pointwise_bundle
-from rocm_guard import patch_modernbert_triton, preserve_rope_fp32, rocm_preflight
+from rocm_guard import assert_rocm_blas_safe, patch_modernbert_triton, preserve_rope_fp32, rocm_preflight
 from set_serve import SetRunner, is_set_bundle
 
 GTE_BATCH_SIZE = 64
@@ -128,8 +128,12 @@ class PickerEngine:
             elif is_pointwise_bundle(active_bundle):
                 self.listwise = PointwiseRunner(active_bundle, model_root, device, self.use_gpu)
             else:
-                rocm_preflight(torch.device(device))
-                self.listwise = SetRunner(active_bundle, model_root, device, self.use_gpu)
+                dev = torch.device(device)
+                if self.use_gpu and torch.cuda.is_initialized():
+                    assert_rocm_blas_safe(dev)
+                else:
+                    rocm_preflight(dev)
+                self.listwise = SetRunner(active_bundle, model_root, device, self.use_gpu, tight_buckets=True)
             self.bundle_id = self.listwise.bundle_id
             self.bundle_mode = self.listwise.bundle_mode
             self.primary_name = self.listwise.model_name
