@@ -67,40 +67,44 @@ pub fn scrub_text(s: &str, secret: Option<&str>, max_chars: usize) -> String {
 }
 
 pub fn format_step_label(step: &Step, secret: Option<&str>) -> String {
-    let target = step.target.as_ref().map(|t| match t {
+    let raw_target = step.target.as_ref().map(|t| match t {
+        TargetSpec::Ref(r) => scrub_text(r, secret, 24),
+        TargetSpec::Query { text, .. } => scrub_text(text, secret, 36),
+    });
+    let quoted_target = step.target.as_ref().map(|t| match t {
         TargetSpec::Ref(r) => scrub_text(r, secret, 24),
         TargetSpec::Query { text, .. } => format!("\"{}\"", scrub_text(text, secret, 36)),
     });
-    match (step.verb, target) {
-        (Verb::Click, Some(t)) => format!("Click {t}"),
-        (Verb::Click, None) => "Click".into(),
-        (Verb::Fill, Some(t)) => format!("Fill {t}"),
-        (Verb::Fill, None) => "Fill field".into(),
-        (Verb::Select, Some(t)) => format!("Select {t}"),
-        (Verb::Select, None) => "Select option".into(),
-        (Verb::Press, Some(t)) => {
+    match (step.verb, raw_target, quoted_target) {
+        (Verb::Click, _, Some(t)) => format!("Click {t}"),
+        (Verb::Click, _, None) => "Click".into(),
+        (Verb::Fill, Some(t), _) => format!("Fill {t}"),
+        (Verb::Fill, None, _) => "Fill field".into(),
+        (Verb::Select, _, Some(t)) => format!("Select {t}"),
+        (Verb::Select, _, None) => "Select option".into(),
+        (Verb::Press, Some(t), _) => {
             let k = match &step.value {
                 Some(ValueSpec::Literal(k)) => scrub_text(k, secret, 16),
                 _ => "key".into(),
             };
             format!("Press {k} on {t}")
         }
-        (Verb::Press, None) => {
+        (Verb::Press, None, _) => {
             let k = match &step.value {
                 Some(ValueSpec::Literal(k)) => scrub_text(k, secret, 16),
                 _ => "key".into(),
             };
             format!("Press {k}")
         }
-        (Verb::Scroll, Some(t)) => format!("Scroll to {t}"),
-        (Verb::Scroll, None) => match &step.value {
+        (Verb::Scroll, Some(t), _) => format!("Scroll to {t}"),
+        (Verb::Scroll, None, _) => match &step.value {
             Some(ValueSpec::Literal(v)) if v.starts_with('-') => "Scroll up".into(),
             Some(ValueSpec::Literal(v)) if v == "top" || v == "bottom" => format!("Scroll {v}"),
             _ => "Scroll down".into(),
         },
-        (Verb::Wait, _) => "Wait".into(),
-        (Verb::AssertUrl, _) => "Check URL".into(),
-        (Verb::AssertDom, _) => "Check page".into(),
+        (Verb::Wait, _, _) => "Wait".into(),
+        (Verb::AssertUrl, _, _) => "Check URL".into(),
+        (Verb::AssertDom, _, _) => "Check page".into(),
     }
 }
 
@@ -165,7 +169,7 @@ mod tests {
             timeout_ms: None,
         };
         let label = format_step_label(&fill, Some("secret@example.com"));
-        assert_eq!(label, "Fill \"Email\"");
+        assert_eq!(label, "Fill Email");
         assert!(!label.contains("secret@example.com"));
 
         let click = Step {
