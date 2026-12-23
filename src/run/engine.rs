@@ -7,7 +7,7 @@ use crate::browse::act::{self, Driver, Readback};
 use crate::browse::activate::Activation;
 use crate::browse::overlay::{self, TrailState};
 use crate::browse::snapshot::Snapshot;
-use crate::desktop::cua::CuaDesktop;
+use crate::desktop::gnome::GnomeDesktop;
 use crate::dom::diff::{self, Outcome, SnapshotDiff};
 use crate::grammar::step::{Plan, Step, TargetSpec, Verb};
 use crate::handoff::packet::{self, HintEncoder, Packet, PacketInput};
@@ -31,7 +31,8 @@ pub struct Engine<'a> {
     pub auto_accept: bool,
     pub policy: Policy,
     pub visual: Option<&'a mut dyn VisualTier>,
-    pub desktop: Option<CuaDesktop>,
+    pub desktop: Option<GnomeDesktop>,
+    pub web_window_id: Option<u64>,
     pub max_retries: u8,
     pub retry_settle_ms: u64,
     pub overlay: bool,
@@ -79,6 +80,7 @@ impl<'a> Engine<'a> {
             policy,
             visual: None,
             desktop: None,
+            web_window_id: None,
             max_retries: 0,
             retry_settle_ms: retry::SETTLE_MS,
             overlay: false,
@@ -118,7 +120,7 @@ impl<'a> Engine<'a> {
                 Ok(())
             }
             (None, Some(u), _) => {
-                let (tab, url) = act::open_tab_opts(self.driver, u, &self.allow_origins, self.foreground)?;
+                let (tab, url) = self.open_and_raise_web(u)?;
                 self.tab = tab;
                 self.opened = true;
                 self.url = Some(url);
@@ -156,12 +158,8 @@ impl<'a> Engine<'a> {
         report.tab = (!self.tab.is_empty()).then(|| self.tab.clone());
         report.mode = self.mode();
         self.run_steps(plan, &mut report);
-        if !self.tab.is_empty() {
-            report.tab = Some(self.tab.clone());
-        }
-        if report.mode == Mode::Shadow {
-            report.mode = self.mode();
-        }
+        if !self.tab.is_empty() { report.tab = Some(self.tab.clone()); }
+        if report.mode == Mode::Shadow { report.mode = self.mode(); }
         report.ledger = self.ledger.as_ref().map(|l| l.path.display().to_string());
         report
     }

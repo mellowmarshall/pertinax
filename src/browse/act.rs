@@ -54,6 +54,7 @@ pub fn open_tab_opts(d: &mut dyn Driver, url: &str, allow: &[String], keep_visib
     let mut args = json!({"url": url, "group": "domstep", "waitUntil": "settle"});
     if keep_visible {
         args["keepVisible"] = json!(true);
+        args["newWindow"] = json!(true);
     }
     let web_allow: Vec<&str> = if allow.iter().any(|s| s.trim() == "*") {
         Vec::new()
@@ -361,7 +362,10 @@ mod tests {
         open_tab_opts(&mut d, "https://httpbin.org/", &["https://httpbin.org".into(), "app://org.gnome.calculator".into()], false).unwrap();
         assert_eq!(d.0.unwrap()["allowedOrigins"], json!(["https://httpbin.org"]));
         let mut d2 = CaptureDriver(None);
-        open_tab_opts(&mut d2, "https://httpbin.org/", &["*".into(), "app://gnome-calculator".into()], false).unwrap();
-        assert!(d2.0.unwrap().get("allowedOrigins").is_none());
+        open_tab_opts(&mut d2, "https://httpbin.org/", &["*".into(), "app://gnome-calculator".into()], true).unwrap();
+        let captured = d2.0.unwrap();
+        assert!(captured.get("allowedOrigins").is_none());
+        assert_eq!(captured["keepVisible"], json!(true));
+        assert_eq!(captured["newWindow"], json!(true));
     }
 }

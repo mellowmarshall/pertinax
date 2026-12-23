@@ -1,7 +1,7 @@
 use super::{Engine, StepReport};
 use crate::browse::act::{self, Driver};
 use crate::browse::client::{ClientError, ToolOutput};
-use crate::desktop::cua::DesktopWindow;
+use crate::desktop::gnome::DesktopWindow;
 use crate::desktop::step::{DesktopExec, app_url, desktop_mode, run_desktop_step};
 use crate::dom::diff::Outcome;
 use crate::grammar::step::{Plan, Step, Surface, Verb};
@@ -10,7 +10,8 @@ use crate::pick::gate::Mode;
 use crate::run::escalate::Reason;
 use crate::run::report::{self, StepCtx};
 use serde_json::Value;
-use std::time::Instant;
+use std::collections::HashSet;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone)]
 pub enum ActiveSurface {
@@ -135,6 +136,49 @@ fn switch_report(
 }
 
 impl Engine<'_> {
+    pub(super) fn open_and_raise_web(&mut self, url: &str) -> Result<(String, String), String> {
+        let before_chrome: HashSet<u64> = if self.foreground {
+            self.desktop
+                .as_ref()
+                .and_then(|d| d.list_windows().ok())
+                .map(|ws| {
+                    ws.into_iter()
+                        .filter(|w| w.app_name.to_ascii_lowercase().contains("chrome") || w.wm_class.to_ascii_lowercase().contains("chrome"))
+                        .map(|w| w.window_id)
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            HashSet::new()
+        };
+        let (tab, final_url) = act::open_tab_opts(self.driver, url, &self.allow_origins, self.foreground)?;
+        if self.foreground && let Some(d) = self.desktop.clone() {
+            let deadline = Instant::now() + Duration::from_millis(800);
+            while Instant::now() < deadline {
+                if let Ok(ws) = d.list_windows()
+                    && let Some(w) = ws.into_iter().find(|w| {
+                        !before_chrome.contains(&w.window_id)
+                            && (w.app_name.to_ascii_lowercase().contains("chrome") || w.wm_class.to_ascii_lowercase().contains("chrome"))
+                    })
+                {
+                    self.web_window_id = Some(w.window_id);
+                    let _ = d.activate_window(w.window_id);
+                    std::thread::sleep(Duration::from_millis(120));
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(40));
+            }
+        }
+        Ok((tab, final_url))
+    }
+
+    pub(super) fn raise_web_window(&mut self) {
+        if self.foreground && let Some(wid) = self.web_window_id && let Some(d) = self.desktop.as_ref() {
+            let _ = d.activate_window(wid);
+            std::thread::sleep(Duration::from_millis(60));
+        }
+    }
+
     pub(super) fn run_surface_switch(&mut self, index: usize, step: &Step) -> StepReport {
         let t0 = Instant::now();
         let Some(val) = step.value.as_ref().and_then(|v| v.resolve()).filter(|s| !s.trim().is_empty()) else {
@@ -151,7 +195,7 @@ impl Engine<'_> {
         };
         match step.verb {
             Verb::OpenUrl => {
-                let res = act::open_tab_opts(self.driver, &val, &self.allow_origins, self.foreground);
+                let res = self.open_and_raise_web(&val);
                 match res {
                     Ok((tab, url)) => {
                         self.tab = tab.clone();
@@ -168,12 +212,15 @@ impl Engine<'_> {
                 let origin = app_url(&val);
                 let mode = desktop_mode(self.auto_accept, &origin, &self.allow_origins);
                 let Some(desktop) = self.desktop.as_ref() else {
-                    return switch_report(self, index, step, "desktop_atspi", Some(origin), mode, Err((Reason::ToolError, "desktop AT-SPI socket unavailable".into())), t0.elapsed().as_millis() as u64);
+                    return switch_report(self, index, step, "desktop_atspi", Some(origin), mode, Err((Reason::ToolError, "desktop backend unavailable".into())), t0.elapsed().as_millis() as u64);
                 };
                 let found = if step.verb == Verb::LaunchApp {
                     desktop.launch_app(&val, step.timeout())
                 } else {
-                    desktop.find_window(&val).and_then(|o| o.ok_or_else(|| format!("window not found for `{val}`")))
+                    desktop.find_window(&val).and_then(|o| o.ok_or_else(|| format!("window not found for `{val}`"))).map(|w| {
+                        let _ = desktop.activate_window(w.window_id);
+                        w
+                    })
                 };
                 match found {
                     Ok(win) => {

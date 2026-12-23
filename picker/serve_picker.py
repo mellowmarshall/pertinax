@@ -21,7 +21,7 @@ apply_rocm_gpu_safety_env()
 import torch  # noqa: E402
 import uvicorn  # noqa: E402
 
-from pick_service import PickerEngine, create_picker_app  # noqa: E402
+from pick_service import Candidate, PickRequest, PickerEngine, create_picker_app  # noqa: E402
 from unix_socket import bind_unix_socket, cleanup_unix_socket  # noqa: E402
 
 
@@ -55,6 +55,16 @@ def main() -> int:
     picker = PickerEngine(Lock(), device=args.device)
     if not args.no_warmup:
         picker.warm()
+        for count in (16, 40):
+            picker.pick(
+                PickRequest(
+                    query="Click Save in dialog",
+                    candidates=[Candidate(id=f"c{i}", text=f"button 'Item {i}' region='Main'") for i in range(count)],
+                )
+            )
+        if picker.use_gpu:
+            torch.cuda.synchronize()
+            torch.cuda.empty_cache()
     if picker.use_gpu:
         alloc = torch.cuda.memory_allocated()
         resv = torch.cuda.memory_reserved()
