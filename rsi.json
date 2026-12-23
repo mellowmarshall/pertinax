@@ -1,0 +1,135 @@
+{
+  "schema": "mrp-rsi/v1",
+  "tier": 2,
+  "regime": "small-model",
+  "rsiDir": "rsi",
+  "entrypoint": "rsi/domstep_rsi_cycle.py",
+  "layers": {
+    "l0_execution": {
+      "runnerModule": "rsi/domstep_rsi_cycle.py",
+      "promoteModule": "rsi/domstep_rsi_promote.py",
+      "atomicPromote": true,
+      "timeoutHandling": true,
+      "contentHashing": true,
+      "pinnedBackend": "rocm-triton-flash"
+    },
+    "l1_data": {
+      "curationModule": "rsi/domstep_rsi_curate.py",
+      "groupSplitKey": "origin",
+      "dataAccumulation": true
+    },
+    "l2_eval": {
+      "gateModule": "rsi/domstep_rsi_gate.py",
+      "statsModule": "rsi/domstep_rsi_stats.py",
+      "holdoutLedger": "holdout_ledger.json",
+      "maxHoldoutCandidates": 2,
+      "fixedAnchorSuites": [
+        "certify_v2_clean",
+        "mind2web_test_website",
+        "webchain_test",
+        "ubuntu_atspi_test"
+      ],
+      "statMethod": "mcnemar",
+      "minPositives": 10,
+      "cumulativeAnchorFloor": true,
+      "untunedFallback": true
+    },
+    "l3_router": {
+      "calibrationFastPath": "rsi/domstep_rsi_promote.py",
+      "configModule": "rsi/domstep_rsi_config.py",
+      "biasAnchorMode": "gen0-clamped",
+      "calibrationReplayMin": 200,
+      "sufficiencyGated": true
+    },
+    "l4_adaptation": {
+      "trainModule": "rsi/domstep_rsi_train.py",
+      "mergeStrategy": "best_val_checkpoint",
+      "interferenceControl": "v6b_replay_mix_with_real_takeover_accumulation",
+      "sharedBackboneMultiSeed": false
+    },
+    "l5_memory": {
+      "memoryModule": "rsi/domstep_rsi_memory.py",
+      "attemptLedger": "sim_memory.json",
+      "recordsRejects": true,
+      "compactTopK": 5
+    },
+    "l6_search": {
+      "singleExplorerDefault": true,
+      "continuousSweeps": true,
+      "failureTaxonomy": true
+    },
+    "l7_governance": {
+      "readOnlyLockedPaths": [
+        "rsi/domstep_rsi_gate.py",
+        "rsi/domstep_rsi_stats.py",
+        "rsi/domstep_rsi_promote.py"
+      ],
+      "editableMetaPaths": [
+        "rsi/domstep_rsi_config.py",
+        "rsi/domstep_rsi_train.py"
+      ]
+    }
+  },
+  "antiPlaybook": {
+    "noDeadRegularizers": true,
+    "noUnboundedBiasRatchet": true,
+    "noMtimeOrSizeHash": true,
+    "noSameFamilyJudge": true,
+    "noSyntheticReplacement": true,
+    "noCoarseBitmaskGrid": true
+  },
+  "proofs": {
+    "failFastPreflight": {
+      "mode": "required",
+      "requires": [
+        "rsi/test_domstep_rsi.py::TestDomstepRsiHardening.test_missing_domstep_bin_fails_before_any_cycle_work",
+        "rsi/test_domstep_rsi.py::TestDomstepRsiHardening.test_missing_domstep_bin_does_not_block_status_mode"
+      ]
+    },
+    "lockSafety": {
+      "mode": "required",
+      "requires": [
+        "rsi/test_domstep_rsi.py::TestDomstepRsiHardening.test_rsi_lock_rejects_symlinks_and_does_not_truncate"
+      ]
+    },
+    "fallbackHygiene": {
+      "mode": "required",
+      "requires": [
+        "rsi/test_domstep_rsi.py::TestDomstepRsiHardening.test_empty_candidate_abstains_do_not_raise_fallback_alert"
+      ]
+    },
+    "holdoutBudget": {
+      "mode": "required",
+      "requires": [
+        "rsi/test_domstep_rsi.py::TestDomstepRsiPipeline.test_holdout_budget_enforces_cap_and_resets_on_promotion"
+      ]
+    },
+    "curationIsolation": {
+      "mode": "required",
+      "requires": [
+        "rsi/test_domstep_rsi.py::TestDomstepRsiPipeline.test_curate_blocks_holdout_origin_leaks_and_keeps_human_takeover"
+      ]
+    },
+    "gen0Anchors": {
+      "mode": "required",
+      "requires": [
+        "rsi/test_domstep_rsi.py::TestDomstepRsiPipeline.test_gen0_anchor_floor_and_bias_clamp_block_drift"
+      ]
+    },
+    "calibrationFastPath": {
+      "mode": "required",
+      "requires": [
+        "rsi/test_domstep_rsi.py::TestDomstepRsiPipeline.test_calibration_fastpath_continuous_sweep_and_rollback"
+      ]
+    },
+    "simMemoryRejects": {
+      "mode": "required",
+      "requires": [
+        "rsi/test_domstep_rsi.py::TestDomstepRsiPipeline.test_sim_memory_records_rejects_with_required_keys"
+      ]
+    }
+  },
+  "tests": [
+    "rsi/test_domstep_rsi.py"
+  ]
+}
