@@ -620,3 +620,65 @@ fn human_takeover_logs_and_mines_auto_handback_and_empty_resume() {
     let rep2 = Engine::new(&mut tab2, &mut picker2, &NoHint, None, Policy::builtin()).run(&p_wait);
     assert_eq!((rep2.completed, rep2.halted_at), (1, None), "{rep2:?}");
 }
+
+#[test]
+fn unrelated_risky_sibling_does_not_block_safe_pick() {
+    struct SiblingTab {
+        clicked: Option<String>,
+    }
+    impl Driver for SiblingTab {
+        fn call(&mut self, tool: &str, args: serde_json::Value, _timeout_ms: u64) -> Result<ToolOutput, ClientError> {
+            let v = match tool {
+                "snapshot" => return Ok(ToolOutput {
+                    text: "- link \"fastapi 0.168\" [ref=e1]\n- link \"microauth-fastapi: user sign in\" [ref=e2]\n".into(),
+                    structured: None,
+                    is_error: false,
+                }),
+                "click" => {
+                    self.clicked = args["ref"].as_str().map(String::from);
+                    json!({"clicked": "link", "url": "https://pypi.org/project/fastapi/", "urlChanged": true})
+                }
+                "eval" => {
+                    let expr = args["expression"].as_str().unwrap_or("");
+                    if expr.contains("location.href") {
+                        json!({"value": if self.clicked.is_some() { "https://pypi.org/project/fastapi/" } else { "https://pypi.org/search/" }})
+                    } else {
+                        json!({"value": {"connected": true, "visible": true, "enabled": true, "uncovered": true, "stable": true, "frames": true}})
+                    }
+                }
+                _ => json!({"ok": true}),
+            };
+            Ok(ToolOutput { text: String::new(), structured: Some(v), is_error: false })
+        }
+    }
+    struct FixedPicker {
+        want: &'static str,
+        logit: f64,
+    }
+    impl Picker for FixedPicker {
+        fn name(&self) -> String { "fixed-test".into() }
+        fn pick(&mut self, _q: &str, cands: &[crate::dom::candidates::Candidate]) -> Result<crate::pick::wire::PickResponse, String> {
+            let logits = cands.iter().map(|c| if c.id == self.want { self.logit } else { -4.0 }).collect();
+            Ok(crate::pick::wire::PickResponse { scores: Vec::new(), logits, abstention: None, model: "ettin-400m-set".into(), latency_ms: Some(10.0) })
+        }
+    }
+    let plan: Plan = serde_json::from_value(json!({
+        "tab": "1", "auto_accept": true, "allow_origins": ["https://pypi.org"],
+        "steps": [{"verb": "click", "target": {"text": "fastapi", "role": "link"}}]
+    })).unwrap();
+
+    let mut safe_tab = SiblingTab { clicked: None };
+    let mut safe_picker = FixedPicker { want: "e1", logit: 4.0 };
+    let r_safe = Engine::new(&mut safe_tab, &mut safe_picker, &NoHint, None, Policy::builtin()).run(&plan);
+    assert_eq!((r_safe.completed, r_safe.halted_at, safe_tab.clicked.as_deref()), (1, None, Some("e1")), "{r_safe:?}");
+
+    let mut risky_tab = SiblingTab { clicked: None };
+    let mut risky_picker = FixedPicker { want: "e2", logit: 4.0 };
+    let r_risky = Engine::new(&mut risky_tab, &mut risky_picker, &NoHint, None, Policy::builtin()).run(&plan);
+    assert_eq!((r_risky.completed, reason(&r_risky), risky_tab.clicked.as_deref()), (0, Some(Reason::ConfirmRequired), None), "{r_risky:?}");
+
+    let mut low_risky_tab = SiblingTab { clicked: None };
+    let mut low_risky_picker = FixedPicker { want: "e2", logit: 0.2 };
+    let r_low = Engine::new(&mut low_risky_tab, &mut low_risky_picker, &NoHint, None, Policy::builtin()).run(&plan);
+    assert_eq!((r_low.completed, reason(&r_low), low_risky_tab.clicked.as_deref()), (0, Some(Reason::ConfirmRequired), None), "{r_low:?}");
+}
