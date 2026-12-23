@@ -167,6 +167,35 @@ raise SystemExit(1)
             args = eval_v6.parse_args()
             self.assertEqual((args.triton, args.vram_frac, args.sealed), (True, 0.65, False))
 
+    def test_picker_engine_set_cohosted_vs_standalone_preflight(self):
+        import threading
+        import pick_service
+
+        runner = mock.Mock(bundle_id="b", bundle_mode="set", model_name="ettin-400m-set")
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(pick_service, "is_listwise_bundle", return_value=False))
+            stack.enter_context(mock.patch.object(pick_service, "is_pointwise_bundle", return_value=False))
+            stack.enter_context(mock.patch.object(pick_service, "is_set_bundle", return_value=True))
+            set_runner = stack.enter_context(mock.patch.object(pick_service, "SetRunner", return_value=runner))
+            preflight = stack.enter_context(mock.patch.object(pick_service, "rocm_preflight"))
+            blas = stack.enter_context(mock.patch.object(pick_service, "assert_rocm_blas_safe"))
+            stack.enter_context(mock.patch.object(torch.cuda, "empty_cache"))
+            inited = stack.enter_context(mock.patch.object(torch.cuda, "is_initialized", return_value=True))
+
+            pick_service.PickerEngine(threading.Lock(), device="cuda:0", bundle_dir=BUNDLE)
+            blas.assert_called_once_with(CUDA)
+            preflight.assert_not_called()
+            self.assertTrue(set_runner.call_args.kwargs["tight_buckets"])
+
+            blas.reset_mock()
+            preflight.reset_mock()
+            set_runner.reset_mock()
+            inited.return_value = False
+            pick_service.PickerEngine(threading.Lock(), device="cuda:0", bundle_dir=BUNDLE)
+            preflight.assert_called_once_with(CUDA)
+            blas.assert_not_called()
+            self.assertTrue(set_runner.call_args.kwargs["tight_buckets"])
+
 
 class TestRocblasReplay(unittest.TestCase):
     def setUp(self):
