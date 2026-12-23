@@ -59,7 +59,7 @@ def forward_rows(
         pairs, tok, model.cfg.max_length, pairs_per_chunk, max_chunk_tokens=max_chunk_tokens, tight_buckets=tight_buckets,
     )
     tokens = sum(ids.numel() for ids, _ in chunks)
-    oversized = max_chunk_tokens is not None and tokens > max_chunk_tokens
+    oversized = max_chunk_tokens is not None and tokens > max_chunk_tokens and not getattr(model.encoder, "is_gradient_checkpointing", False)
     moved = [(ids.to(device), mask if use_triton else mask.to(device)) for ids, mask in chunks]
     logits, _, base = model(moved, restore.to(device), sizes, use_triton=use_triton, checkpoint_chunks=oversized)
     return logits, base, sizes, tokens

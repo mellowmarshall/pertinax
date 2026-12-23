@@ -90,15 +90,19 @@ def set_loss(
 
 
 class Ema:
-    def __init__(self, model: torch.nn.Module, decay: float) -> None:
-        self.decay, self.updates = decay, 0
-        self.shadow = {n: p.detach().clone() for n, p in model.named_parameters() if p.requires_grad}
+    def __init__(self, model: torch.nn.Module, decay: float, *, offload_cpu: bool = False) -> None:
+        self.decay, self.updates, self.offload_cpu = decay, 0, offload_cpu
+        self.shadow = {
+            n: p.detach().cpu().clone() if offload_cpu else p.detach().clone()
+            for n, p in model.named_parameters() if p.requires_grad
+        }
 
     def update(self, model: torch.nn.Module) -> None:
         self.updates += 1
         d = min(self.decay, (1.0 + self.updates) / (10.0 + self.updates))
         params = dict(model.named_parameters())
-        torch._foreach_lerp_(list(self.shadow.values()), [params[n].detach() for n in self.shadow], 1.0 - d)
+        src = [params[n].detach().cpu() if self.offload_cpu else params[n].detach() for n in self.shadow]
+        torch._foreach_lerp_(list(self.shadow.values()), src, 1.0 - d)
 
     @contextlib.contextmanager
     def swapped(self, model: torch.nn.Module) -> Iterator[None]:
@@ -294,9 +298,9 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
     best_metrics: dict[str, Any] = {}
     if args.resume_from is None:
         none_init = init_none_logit(model, rows, run, args.seed, args.none_init_rows)
-        ema = Ema(model, args.ema)
+        ema = Ema(model, args.ema, offload_cpu=hip)
     else:
-        ema = Ema(model, args.ema)
+        ema = Ema(model, args.ema, offload_cpu=hip)
         info = load_checkpoint(args.resume_from, model, opt, sched, scaler, map_location="cpu")
         if any(bool(g.get("fused")) != bool(opt.defaults.get("fused")) for g in opt.param_groups):
             raise ValueError("Resume with the same fused AdamW mode as the checkpoint")

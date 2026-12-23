@@ -263,6 +263,29 @@ class TestPairBoundaries(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_adamw([{"params": [p]}], CPU, "fused")
 
+    def test_ema_cpu_offload_matches_default(self):
+        m_a = torch.nn.Linear(4, 2)
+        m_b = copy.deepcopy(m_a)
+        ema_a = trainer.Ema(m_a, 0.9)
+        ema_b = trainer.Ema(m_b, 0.9, offload_cpu=True)
+        self.assertTrue(all(t.device.type == "cpu" for t in ema_b.shadow.values()))
+        with torch.no_grad():
+            for m in (m_a, m_b):
+                m.weight.add_(0.5)
+        ema_a.update(m_a)
+        ema_b.update(m_b)
+        for k in ema_a.shadow:
+            torch.testing.assert_close(ema_b.shadow[k], ema_a.shadow[k])
+        with ema_b.swapped(m_b), ema_a.swapped(m_a):
+            torch.testing.assert_close(m_b.weight, m_a.weight)
+        torch.testing.assert_close(m_b.weight, m_a.weight)
+        state = ema_b.state()
+        ema_c = trainer.Ema(copy.deepcopy(m_b), 0.9, offload_cpu=True)
+        ema_c.load(state)
+        self.assertEqual(ema_c.updates, ema_a.updates)
+        for k in ema_a.shadow:
+            torch.testing.assert_close(ema_c.shadow[k], ema_a.shadow[k])
+
 
 @unittest.skipUnless((BUNDLE / "set_config.json").is_file() and (TRAIN / "normalized" / "v6b_train_mix.jsonl").is_file(), "local v6b data and GTE bundle required")
 class TestRealSetBundle(unittest.TestCase):
