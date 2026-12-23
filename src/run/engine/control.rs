@@ -381,6 +381,9 @@ impl Engine<'_> {
                 match super::surface::resolve_step_surface(step, &self.active_surface, !self.tab.is_empty(), plan.surface) {
                     crate::grammar::step::Surface::Desktop | crate::grammar::step::Surface::Visual => self.run_desktop_step(i, step),
                     _ => {
+                        if matches!(self.active_surface, super::surface::ActiveSurface::Desktop(_)) {
+                            self.raise_web_window();
+                        }
                         self.active_surface = super::surface::ActiveSurface::Web;
                         self.step_at(i, trail_idx, step)
                     }

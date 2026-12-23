@@ -1,7 +1,7 @@
 use super::schema::{PROTOCOL_VERSION, tools};
 use crate::browse::act::{self, Driver};
 use crate::browse::client::BrowseClient;
-use crate::desktop::cua::CuaDesktop;
+use crate::desktop::gnome::GnomeDesktop;
 use crate::framing::{Line, read_line_bounded};
 use crate::grammar::step::{Plan, Step};
 use crate::handoff::packet::NoHint;
@@ -26,7 +26,7 @@ pub struct Server {
     browse: Option<BrowseClient>,
     policy: Option<Vec<String>>,
     visual: Option<DeskDiveVisual>,
-    desktop: Option<CuaDesktop>,
+    desktop: Option<GnomeDesktop>,
 }
 
 pub fn policy_from_env() -> Option<Vec<String>> {
@@ -63,7 +63,7 @@ impl Server {
             browse: None,
             policy,
             visual: crate::visual::tier_from_env(),
-            desktop: CuaDesktop::from_env(),
+            desktop: GnomeDesktop::from_env(),
         }
     }
 
@@ -179,7 +179,7 @@ impl Server {
         };
         let mut engine = Engine::new(driver, picker.as_mut(), &NoHint, Some(&mut self.ledger), policy);
         engine.visual = self.visual.as_mut().map(|v| v as &mut dyn VisualTier);
-        engine.desktop = self.desktop.clone().or_else(CuaDesktop::from_env);
+        engine.desktop = self.desktop.clone().or_else(GnomeDesktop::from_env);
         let report = engine.run(&plan);
         if close && plan.tab.is_none() && let Some(t) = &report.tab && let Some(client) = self.browse.as_mut() {
             act::close_tab(client, t);
@@ -188,7 +188,7 @@ impl Server {
     }
 
     fn computer_observe(&mut self, args: &Value) -> Result<Value, String> {
-        let desktop = self.desktop.clone().or_else(CuaDesktop::from_env).ok_or("desktop AT-SPI socket unavailable")?;
+        let desktop = self.desktop.clone().or_else(GnomeDesktop::from_env).ok_or("desktop backend unavailable")?;
         let windows = desktop.list_windows()?;
         let snapshot = if let Some(app) = args["app"].as_str().filter(|s| !s.trim().is_empty()) {
             let win = desktop.find_window(app)?.ok_or_else(|| format!("no window matching `{app}`"))?;

@@ -1,2 +1,2 @@
-pub mod cua;
+pub mod gnome;
 pub mod step;

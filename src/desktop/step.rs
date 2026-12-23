@@ -1,4 +1,4 @@
-use super::cua::{CuaDesktop, DesktopSnapshot, DesktopWindow};
+use super::gnome::{DesktopSnapshot, DesktopWindow, GnomeDesktop};
 use crate::dom::candidates::{Candidate, picker_query};
 use crate::dom::diff::Outcome;
 use crate::grammar::step::{Step, TargetSpec, Verb};
@@ -128,7 +128,7 @@ fn try_visual_fallback<'v, 't>(
 pub struct DesktopExec<'a> {
     pub run_id: &'a str,
     pub index: usize,
-    pub desktop: &'a CuaDesktop,
+    pub desktop: &'a GnomeDesktop,
     pub win: &'a DesktopWindow,
     pub picker: &'a mut dyn Picker,
     pub hints: &'a dyn HintEncoder,
@@ -325,8 +325,12 @@ pub fn run_desktop_step<'v, 't>(
         return finish_step(exec, step, t0, &origin, &tab_label, mode, rep, ctx, Some(Reason::ToolError), Some(e), would_pick);
     }
     rep.accepted_ref = Some(cand.id);
-    std::thread::sleep(std::time::Duration::from_millis(80));
-    let changed = exec.desktop.snapshot_window(exec.win).map(|after| snapshot_changed(&before, &after)).unwrap_or(true);
-    rep.outcome = Some(if changed { Outcome::Confirmed } else { Outcome::Changed });
+    if !step.expect().is_empty() {
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        let changed = exec.desktop.snapshot_window(exec.win).map(|after| snapshot_changed(&before, &after)).unwrap_or(true);
+        rep.outcome = Some(if changed { Outcome::Confirmed } else { Outcome::Changed });
+    } else {
+        rep.outcome = Some(Outcome::Changed);
+    }
     finish_step(exec, step, t0, &origin, &tab_label, mode, rep, ctx, None, None, None)
 }

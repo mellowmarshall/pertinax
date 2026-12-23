@@ -114,7 +114,7 @@ fn cmd_run(a: &Args) -> Result<ExitCode, String> {
     let policy = Policy::active();
     let mut picker = connect_picker(&policy.picker_mode);
     let mut visual = visual::tier_from_env();
-    let desktop = desktop::cua::CuaDesktop::from_env();
+    let desktop = desktop::gnome::GnomeDesktop::from_env();
     let report = {
         let driver: &mut dyn act::Driver = match client.as_mut() {
             Some(c) => c,
