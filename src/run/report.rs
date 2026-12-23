@@ -74,6 +74,7 @@ pub struct StepCtx {
     pub bundle_id: Option<String>,
     pub confirm_source: Option<&'static str>,
     pub visual: Option<VisualOutcome>,
+    pub surface: Option<&'static str>,
 }
 
 pub fn sensitive_value(step: &Step) -> Option<String> {
@@ -181,6 +182,7 @@ pub fn record(run_id: &str, step: &Step, rep: &StepReport, reason: Option<Reason
         activation: rep.readback.as_ref().and_then(|r| r.activation),
         visual_ms: ctx.visual.as_ref().map(|v| v.ms),
         visual_status: ctx.visual.as_ref().map(|v| v.status.as_str()),
+        surface: ctx.surface,
     }
 }
 

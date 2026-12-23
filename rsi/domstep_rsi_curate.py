@@ -36,6 +36,10 @@ def canonicalize_origin(raw: Any) -> str:
     text = str(raw if raw is not None else "").strip().lower()
     if not text:
         return ""
+    if text.startswith("app://"):
+        parsed = urlsplit(text)
+        host = (parsed.hostname or "").strip().lower().rstrip(".")
+        return f"app://{host}" if host else "app://desktop"
     if "://" in text:
         parsed = urlsplit(text)
         host = (parsed.hostname or "").strip().lower().rstrip(".")
@@ -250,6 +254,7 @@ def curate_cycle_data(
         "dev_path": str(dev_path),
         "train_sha256": sha256_file(train_path),
         "replay_counts": replay_counts,
+        "by_surface": (mine_payload.get("report") or {}).get("by_surface") or {},
         "mine_report": mine_payload.get("report") or {},
     }
     atomic_write_json(cycle_dir / "curation_summary.json", summary)

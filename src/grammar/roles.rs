@@ -69,7 +69,7 @@ pub fn allowed_roles(verb: Verb) -> Option<&'static [&'static str]> {
         Verb::Fill => Some(FILLABLE),
         Verb::Select => Some(SELECTABLE),
         Verb::Press => Some(PRESSABLE),
-        Verb::Scroll | Verb::Wait | Verb::AssertUrl | Verb::AssertDom => None,
+        Verb::Scroll | Verb::Wait | Verb::AssertUrl | Verb::AssertDom | Verb::LaunchApp | Verb::FocusApp | Verb::OpenUrl => None,
     }
 }
 

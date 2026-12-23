@@ -60,6 +60,7 @@ pub struct FailureReport {
     pub malformed_lines: usize,
     pub failures: usize,
     pub by_reason: BTreeMap<String, usize>,
+    pub by_surface: BTreeMap<String, usize>,
     pub by_origin: BTreeMap<String, BTreeMap<String, usize>>,
     pub by_role: BTreeMap<String, BTreeMap<String, usize>>,
     pub labels: LabelStats,
@@ -301,6 +302,8 @@ pub fn mine(log: &LedgerLog, demos: &[Demo]) -> Mined {
     let idx = Confirmations::index(log);
     for s in &log.steps {
         let f = fb.get(&s.key()).copied();
+        let surf = s.surface.as_deref().unwrap_or("web_dom").to_string();
+        *m.report.by_surface.entry(surf).or_default() += 1;
         if let Some(r) = &s.reason {
             m.failure(r, s);
         }

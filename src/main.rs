@@ -3,6 +3,7 @@ mod bench;
 mod bench_suite;
 mod browse;
 mod bundle;
+mod desktop;
 mod dom;
 mod framing;
 mod grammar;
@@ -107,15 +108,25 @@ fn cmd_run(a: &Args) -> Result<ExitCode, String> {
         Ok(l) => l,
         Err(code) => return Ok(code),
     };
-    let mut client = BrowseClient::spawn().map_err(|e| e.to_string())?;
+    let needs_web = run::engine::surface::plan_needs_web(&plan);
+    let mut client = if needs_web { Some(BrowseClient::spawn().map_err(|e| e.to_string())?) } else { None };
+    let mut null_driver = run::engine::surface::NullDriver;
     let policy = Policy::active();
     let mut picker = connect_picker(&policy.picker_mode);
     let mut visual = visual::tier_from_env();
-    let mut engine = Engine::new(&mut client, picker.as_mut(), &NoHint, Some(&mut ledger), policy);
-    engine.visual = visual.as_mut().map(|v| v as &mut dyn visual::VisualTier);
-    let report = engine.run(&plan);
-    if !a.has("keep-tab") && plan.tab.is_none() && let Some(t) = &report.tab {
-        act::close_tab(&mut client, t);
+    let desktop = desktop::cua::CuaDesktop::from_env();
+    let report = {
+        let driver: &mut dyn act::Driver = match client.as_mut() {
+            Some(c) => c,
+            None => &mut null_driver,
+        };
+        let mut engine = Engine::new(driver, picker.as_mut(), &NoHint, Some(&mut ledger), policy);
+        engine.visual = visual.as_mut().map(|v| v as &mut dyn visual::VisualTier);
+        engine.desktop = desktop;
+        engine.run(&plan)
+    };
+    if !a.has("keep-tab") && plan.tab.is_none() && let Some(t) = &report.tab && let Some(c) = client.as_mut() {
+        act::close_tab(c, t);
     }
     print_json(&report);
     Ok(match (&report.error, report.halted_at) {

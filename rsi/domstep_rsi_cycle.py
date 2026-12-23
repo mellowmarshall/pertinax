@@ -201,6 +201,7 @@ def run_cycle(
                     out_path=cycle_dir / "gate_verdict.json",
                 )
                 summary["gate"] = gate
+                summary["anchor_suites"] = list(gate.get("suite_names") or [])
                 status = str(gate["status"])
                 reasons = list(gate.get("reasons") or [])
                 metrics = gate.get("metrics")
@@ -219,6 +220,8 @@ def run_cycle(
                     if mode == "dry-run":
                         status = "dry_run"
                     elif mode == "calibrate" or action == "calibrate_only":
+                        summary["anchor_suites"] = list(cfg.anchor_suite_files.keys())
+                        summary["calibration_mode"] = "read_only_recommendation"
                         status = "calibrate_only"
                     elif mode == "train" or action == "retrain":
                         train_res = run_training_stage(
@@ -298,6 +301,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         cfg.bundle_dir = args.bundle_dir
     if args.holdout_jsonl is not None:
         cfg.holdout_eval_jsonl = args.holdout_jsonl
+        cfg.anchor_suite_files = {"certify_v2_clean": args.holdout_jsonl}
     if args.domstep_bin is not None:
         cfg.domstep_bin = args.domstep_bin
     try:

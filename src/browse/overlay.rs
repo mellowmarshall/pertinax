@@ -103,6 +103,9 @@ pub fn format_step_label(step: &Step, secret: Option<&str>) -> String {
         (Verb::Wait, _, _) => "Wait".into(),
         (Verb::AssertUrl, _, _) => "Check URL".into(),
         (Verb::AssertDom, _, _) => "Check page".into(),
+        (Verb::LaunchApp, _, _) => format!("Open {}", match &step.value { Some(ValueSpec::Literal(v)) => v.as_str(), _ => "app" }),
+        (Verb::FocusApp, _, _) => format!("Focus {}", match &step.value { Some(ValueSpec::Literal(v)) => v.as_str(), _ => "app" }),
+        (Verb::OpenUrl, _, _) => "Open URL".into(),
     }
 }
 
@@ -161,6 +164,8 @@ mod tests {
     fn format_step_label_hides_fill_values_and_secrets() {
         let fill = Step {
             verb: Verb::Fill,
+            surface: crate::grammar::step::Surface::Auto,
+            app: None,
             target: Some(TargetSpec::Query { text: "Email".into(), role: None, within: None }),
             value: Some(ValueSpec::Literal("secret@example.com".into())),
             expect: None,
@@ -172,6 +177,8 @@ mod tests {
 
         let click = Step {
             verb: Verb::Click,
+            surface: crate::grammar::step::Surface::Auto,
+            app: None,
             target: Some(TargetSpec::Query { text: "Submit".into(), role: None, within: None }),
             value: None,
             expect: None,

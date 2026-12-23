@@ -1,6 +1,16 @@
 use serde::Deserialize;
 use std::fmt;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Surface {
+    #[default]
+    Auto,
+    Web,
+    Desktop,
+    Visual,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Verb {
@@ -12,6 +22,9 @@ pub enum Verb {
     Wait,
     AssertUrl,
     AssertDom,
+    LaunchApp,
+    FocusApp,
+    OpenUrl,
 }
 
 impl Verb {
@@ -25,11 +38,14 @@ impl Verb {
             Verb::Wait => "wait",
             Verb::AssertUrl => "assert_url",
             Verb::AssertDom => "assert_dom",
+            Verb::LaunchApp => "launch_app",
+            Verb::FocusApp => "focus_app",
+            Verb::OpenUrl => "open_url",
         }
     }
 
     pub fn needs_value(self) -> bool {
-        matches!(self, Verb::Fill | Verb::Select | Verb::Press)
+        matches!(self, Verb::Fill | Verb::Select | Verb::Press | Verb::LaunchApp | Verb::FocusApp | Verb::OpenUrl)
     }
 
     pub fn needs_target(self) -> bool {
@@ -38,6 +54,10 @@ impl Verb {
 
     pub fn is_assertion(self) -> bool {
         matches!(self, Verb::Wait | Verb::AssertUrl | Verb::AssertDom)
+    }
+
+    pub fn is_surface_switch(self) -> bool {
+        matches!(self, Verb::LaunchApp | Verb::FocusApp | Verb::OpenUrl)
     }
 }
 
@@ -126,6 +146,10 @@ impl Expect {
 pub struct Step {
     pub verb: Verb,
     #[serde(default)]
+    pub surface: Surface,
+    #[serde(default)]
+    pub app: Option<String>,
+    #[serde(default)]
     pub target: Option<TargetSpec>,
     #[serde(default)]
     pub value: Option<ValueSpec>,
@@ -151,6 +175,10 @@ pub struct Plan {
     pub url: Option<String>,
     #[serde(default)]
     pub tab: Option<String>,
+    #[serde(default)]
+    pub app: Option<String>,
+    #[serde(default)]
+    pub surface: Surface,
     #[serde(default)]
     pub auto_accept: bool,
     #[serde(default)]

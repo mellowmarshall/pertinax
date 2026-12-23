@@ -343,37 +343,52 @@ impl Engine<'_> {
     }
 
     pub(super) fn run_steps(&mut self, plan: &Plan, report: &mut super::RunReport) {
-        if self.overlay {
+        if self.overlay && !self.tab.is_empty() {
             self.trail = Some(TrailSession::init(self.driver, &self.tab, plan));
             self.paint_current_trail(None, None);
         }
         let mut trail_idx = self.trail.as_ref().map_or(0, |t| t.prior_count);
         let mut carried_poll: Option<ControlPoll> = None;
         for (i, step) in plan.steps.iter().enumerate() {
-            let init_poll = carried_poll.take().or_else(|| self.pending_poll.take());
-            match self.check_controls(&mut trail_idx, init_poll) {
-                ControlAction::Continue => {}
-                ControlAction::Halt(r, detail) => {
-                    report.steps.push(self.synthetic_halt_report(i, trail_idx, step, r, detail));
-                    report.halted_at = Some(i);
-                    break;
-                }
-                ControlAction::Takeover(actions, after_url) => {
-                    self.record_takeover(i, step, &actions, after_url.as_deref());
-                    if let Some(u) = &after_url {
-                        self.url = Some(u.clone());
+            if self.overlay && !self.tab.is_empty() {
+                let init_poll = carried_poll.take().or_else(|| self.pending_poll.take());
+                match self.check_controls(&mut trail_idx, init_poll) {
+                    ControlAction::Continue => {}
+                    ControlAction::Halt(r, detail) => {
+                        report.steps.push(self.synthetic_halt_report(i, trail_idx, step, r, detail));
+                        report.halted_at = Some(i);
+                        break;
                     }
-                    let detail = format_takeover_detail(&actions, after_url.as_deref());
-                    report.steps.push(self.synthetic_halt_report(i, trail_idx, step, Reason::UserTakeover, detail));
-                    report.halted_at = Some(i);
-                    break;
+                    ControlAction::Takeover(actions, after_url) => {
+                        self.record_takeover(i, step, &actions, after_url.as_deref());
+                        if let Some(u) = &after_url {
+                            self.url = Some(u.clone());
+                        }
+                        let detail = format_takeover_detail(&actions, after_url.as_deref());
+                        report.steps.push(self.synthetic_halt_report(i, trail_idx, step, Reason::UserTakeover, detail));
+                        report.halted_at = Some(i);
+                        break;
+                    }
                 }
             }
             if let Some(t) = self.trail.as_mut() {
                 t.status = "running".into();
                 t.set_active(trail_idx, TrailState::Active);
             }
-            let s = self.step_at(i, trail_idx, step);
+            let s = if step.verb.is_surface_switch() {
+                self.run_surface_switch(i, step)
+            } else {
+                match super::surface::resolve_step_surface(step, &self.active_surface, !self.tab.is_empty(), plan.surface) {
+                    crate::grammar::step::Surface::Desktop | crate::grammar::step::Surface::Visual => self.run_desktop_step(i, step),
+                    _ => {
+                        self.active_surface = super::surface::ActiveSurface::Web;
+                        self.step_at(i, trail_idx, step)
+                    }
+                }
+            };
+            if report.tab.is_none() && !self.tab.is_empty() {
+                report.tab = Some(self.tab.clone());
+            }
             let halted = s.escalation.is_some();
             report.steps.push(s);
             if halted {
@@ -384,14 +399,16 @@ impl Engine<'_> {
             if let Some(t) = self.trail.as_mut() {
                 t.set_active(trail_idx, TrailState::Done);
             }
-            self.persist_trail();
-            self.paint_current_trail(None, None);
+            if self.overlay && !self.tab.is_empty() {
+                self.persist_trail();
+                self.paint_current_trail(None, None);
+            }
             trail_idx += 1;
-            if i + 1 < plan.steps.len() && self.overlay_hold_ms > 0 {
+            if i + 1 < plan.steps.len() && self.overlay_hold_ms > 0 && self.overlay && !self.tab.is_empty() {
                 carried_poll = self.hold_with_controls(self.overlay_hold_ms);
             }
         }
-        if report.halted_at.is_none() && self.overlay {
+        if report.halted_at.is_none() && self.overlay && !self.tab.is_empty() {
             if let Some(t) = self.trail.as_mut() {
                 t.status = "done".into();
                 t.llm_text = self.brain_summary.as_deref().map(|b| overlay::scrub_text(b, None, 280));
