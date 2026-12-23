@@ -99,7 +99,7 @@ pub fn default_socket() -> Option<PathBuf> {
 
 impl SocketPicker {
     pub fn new(path: PathBuf, mode: &str) -> SocketPicker {
-        SocketPicker { path, timeout: Duration::from_millis(1500), mode: mode.to_string() }
+        SocketPicker { path, timeout: Duration::from_millis(5000), mode: mode.to_string() }
     }
 }
 

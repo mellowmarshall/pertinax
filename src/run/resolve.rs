@@ -50,8 +50,6 @@ impl Halt {
     }
 }
 
-const CONFIRM_LEXICAL_FLOOR: f64 = 0.5;
-
 fn ask(step: &Step, with_key: bool) -> Ask<'_> {
     let target = step.target.as_ref();
     Ask {
@@ -175,24 +173,6 @@ pub fn resolve(d: &mut dyn Driver, tab: &str, snap: &Snapshot, step: &Step, pick
         return Ok(Resolved { ref_id: Some(r.clone()), candidates: cands, verdict: None, picker: "explicit-ref".into(), timing: None, response: None });
     }
     let query = target.query_text().unwrap_or_default();
-    let a = ask(step, true);
-    if let Some(h) = cands
-        .iter()
-        .filter(|c| c.lexical >= CONFIRM_LEXICAL_FLOOR)
-        .find_map(|c| {
-            let hit = confirm::check(step.verb, a, Some(as_target(c)))?;
-            if step.verb == Verb::Press
-                && hit.source == "activation_in_input"
-                && hit.term == "unknown form"
-                && act::field_meta(d, tab, &c.id).is_some_and(|m| confirm::is_safe_search_meta(&m))
-            {
-                return None;
-            }
-            Some(hit)
-        })
-    {
-        return Err(Halt::confirm(h, &cands));
-    }
     if cands.is_empty() || cands.iter().all(|c| c.lexical == 0.0) {
         let h = opaque_or_none(d, tab, snap, step, query);
         if cands.is_empty() || h.reason != Reason::NoCandidate {
@@ -229,6 +209,17 @@ pub fn resolve(d: &mut dyn Driver, tab: &str, snap: &Snapshot, step: &Step, pick
         ..Halt::new(reason, detail)
     };
     if !verdict.accept {
+        if let Some(ref pick) = verdict.would_pick
+            && let Some(c) = cands.iter().find(|c| c.id == pick.id)
+            && let Some(mut h) = post_pick_confirm(d, tab, step, c, &cands)
+        {
+            h.probs = verdict.probs.clone();
+            h.would_pick = verdict.would_pick.clone();
+            h.picker = picker_name.clone();
+            h.timing = timing.clone();
+            h.response = Some(resp.clone());
+            return Err(h);
+        }
         return Err(Box::new(halt_with(verdict.reason.unwrap_or(Reason::NoCandidate), verdict.detail.clone())));
     }
     let chosen = verdict.would_pick.as_ref().map(|p| p.id.clone()).unwrap_or_default();
