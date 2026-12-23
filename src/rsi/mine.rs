@@ -2,9 +2,10 @@ use super::replay::{ReplayCand, ReplayItem};
 use crate::dom::candidates::Candidate;
 use crate::grammar::step::Verb;
 use crate::ledger::fsguard::read_private;
-use crate::ledger::read::{LedgerFeedback, LedgerLog, LedgerStep, LoggedCandidate};
+use crate::ledger::read::{LedgerFeedback, LedgerLog, LedgerStep, LedgerTakeover, LoggedCandidate};
 use crate::ledger::redact::{looks_secret, origin};
 use crate::pick::gate::raw_values;
+use crate::safety::confirm;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
@@ -36,6 +37,7 @@ pub struct Demo {
 pub struct LabelStats {
     pub confirmed: usize,
     pub brain_override: usize,
+    pub human_takeover: usize,
     pub demonstrate: usize,
     pub replay_items: usize,
     pub confirm_cases: usize,
@@ -47,6 +49,7 @@ pub struct LabelStats {
     pub skipped_no_query: usize,
     pub skipped_no_candidates: usize,
     pub skipped_no_negatives: usize,
+    pub skipped_takeover_mismatch: usize,
 }
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
@@ -129,6 +132,7 @@ impl Mined {
         match source {
             "confirmed" => self.report.labels.confirmed += 1,
             "brain_override" => self.report.labels.brain_override += 1,
+            "human_takeover" => self.report.labels.human_takeover += 1,
             _ => self.report.labels.demonstrate += 1,
         }
         self.rows.push(row);
@@ -257,6 +261,36 @@ fn label_step(m: &mut Mined, idx: &Confirmations<'_>, s: &LedgerStep, fb: Option
     }
 }
 
+fn label_takeover(m: &mut Mined, t: &LedgerTakeover) {
+    if t.actions_count != 1 || t.human_verb != t.planned_verb {
+        m.report.labels.skipped_takeover_mismatch += 1;
+        return;
+    }
+    let Some(query) = t.planned_query.as_deref().map(str::trim).filter(|q| !q.is_empty()) else {
+        m.report.labels.skipped_no_query += 1;
+        return;
+    };
+    let risky = [Some(query), t.planned_within.as_deref(), t.target_name.as_deref(), t.target_ancestor.as_deref()]
+        .into_iter()
+        .flatten()
+        .any(|s| looks_secret(s) || confirm::detect_sensitive(s).is_some());
+    if risky {
+        m.report.labels.rejected_secret += 1;
+        return;
+    }
+    let Some(target_ref) = t.target_ref.as_deref().filter(|r| !r.is_empty()) else {
+        m.report.labels.skipped_no_candidates += 1;
+        return;
+    };
+    let cands: Vec<ReplayCand> = t.candidates().map(|cs| cs.into_iter().map(to_replay).collect()).unwrap_or_default();
+    if cands.is_empty() {
+        m.report.labels.skipped_no_candidates += 1;
+        return;
+    }
+    let train_query = crate::dom::candidates::picker_query(query, t.planned_within.as_deref());
+    m.emit(Example { query: &train_query, cands: &cands, pos: target_ref, hard: None }, t.origin(), "human_takeover", t.bundle_id.clone());
+}
+
 pub fn mine(log: &LedgerLog, demos: &[Demo]) -> Mined {
     let mut m = Mined::default();
     m.report.files = log.files;
@@ -274,6 +308,9 @@ pub fn mine(log: &LedgerLog, demos: &[Demo]) -> Mined {
             m.failure(&f.label, s);
         }
         label_step(&mut m, &idx, s, f);
+    }
+    for t in &log.takeovers {
+        label_takeover(&mut m, t);
     }
     for d in demos {
         let o = d.origin.clone().or_else(|| d.url.as_deref().and_then(origin)).unwrap_or_else(|| "unknown".into());

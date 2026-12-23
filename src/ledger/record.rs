@@ -58,6 +58,27 @@ pub struct FeedbackRecord {
     pub correct_ref: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct HumanTakeoverRecord {
+    pub kind: &'static str,
+    pub ts_ms: u128,
+    pub run_id: String,
+    pub step_index: usize,
+    pub planned_verb: &'static str,
+    pub planned_query: Option<String>,
+    pub planned_within: Option<String>,
+    pub human_verb: String,
+    pub actions_count: usize,
+    pub url: Option<String>,
+    pub after_url: Option<String>,
+    pub target_ref: Option<String>,
+    pub target_role: String,
+    pub target_name: Option<String>,
+    pub target_ancestor: Option<String>,
+    pub candidates: CandidateLog,
+    pub bundle_id: Option<String>,
+}
+
 const ANCESTOR_MAX: usize = 200;
 
 pub fn now_ms() -> u128 {

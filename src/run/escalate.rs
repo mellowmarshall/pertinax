@@ -20,6 +20,7 @@ pub enum Reason {
     ShadowHold,
     UserStopped,
     UserSteer,
+    UserTakeover,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -50,6 +51,7 @@ impl Reason {
             Reason::ShadowHold => "shadow_hold",
             Reason::UserStopped => "user_stopped",
             Reason::UserSteer => "user_steer",
+            Reason::UserTakeover => "user_takeover",
         }
     }
 
@@ -81,6 +83,7 @@ impl Reason {
             Reason::ShadowHold,
             Reason::UserStopped,
             Reason::UserSteer,
+            Reason::UserTakeover,
         ]
     }
 }

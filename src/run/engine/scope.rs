@@ -21,6 +21,7 @@ impl Engine<'_> {
         let (s, raw) = res.map_err(|e| Box::new(Halt { page_text: Some(e), ..Halt::new(Reason::ToolError, "snapshot failed".to_string()) }))?;
         self.truncated = act::truncated(&raw);
         self.has_collapsed = act::has_collapsed(&raw);
+        self.last_snap = Some(s.clone());
         Ok(s)
     }
 

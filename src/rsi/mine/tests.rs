@@ -192,3 +192,47 @@ fn mined_train_row_combines_query_and_within_while_replay_keeps_raw_query() {
     assert_eq!(m.replay[0].query, "Save");
     assert_eq!(m.replay[0].within.as_deref(), Some("Billing"));
 }
+
+#[test]
+fn human_takeover_mines_only_clean_single_matching_non_secret_actions() {
+    let mut l = LedgerLog::default();
+    let lines = [
+        json!({
+            "kind": "human_takeover", "ts_ms": 10, "run_id": "r1", "step_index": 0,
+            "planned_verb": "click", "planned_query": "Default checkbox", "planned_within": "Options",
+            "human_verb": "click", "actions_count": 1, "url": "https://app.test/form",
+            "target_ref": "e2", "target_role": "checkbox", "target_name": "Default checkbox", "target_ancestor": "Options",
+            "candidates": ["e1 checkbox | Checked checkbox | Options | ", "e2 checkbox | Default checkbox | Options | "]
+        }),
+        json!({
+            "kind": "human_takeover", "ts_ms": 11, "run_id": "r2", "step_index": 0,
+            "planned_verb": "fill", "planned_query": "Email", "human_verb": "click", "actions_count": 1,
+            "url": "https://app.test/form", "target_ref": "e9", "target_role": "button", "target_name": "Accept cookies",
+            "candidates": ["e9 button | Accept cookies |  | ", "e8 button | Decline |  | "]
+        }),
+        json!({
+            "kind": "human_takeover", "ts_ms": 12, "run_id": "r3", "step_index": 0,
+            "planned_verb": "click", "planned_query": "Next", "human_verb": "click", "actions_count": 2,
+            "url": "https://app.test/form", "target_ref": "e2", "target_role": "button", "target_name": "Next",
+            "candidates": ["e2 button | Next |  | ", "e1 button | Back |  | "]
+        }),
+        json!({
+            "kind": "human_takeover", "ts_ms": 13, "run_id": "r4", "step_index": 0,
+            "planned_verb": "fill", "planned_query": "Password", "human_verb": "fill", "actions_count": 1,
+            "url": "https://app.test/login", "target_ref": "e3", "target_role": "textbox", "target_name": "Password",
+            "candidates": ["e3 textbox | Password |  | ", "e4 textbox | User |  | "]
+        }),
+    ];
+    let text = lines.iter().map(Value::to_string).collect::<Vec<_>>().join("\n");
+    l.parse_into(&text);
+    l.finish();
+    let m = mine(&l, &[]);
+    assert_eq!(m.rows.len(), 1);
+    assert_eq!(m.rows[0].label_source, "human_takeover");
+    assert_eq!(m.rows[0].query, "Default checkbox | Options");
+    assert!(m.rows[0].pos.contains("Default checkbox"));
+    assert_eq!(m.rows[0].negs.len(), 1);
+    assert_eq!(m.report.labels.human_takeover, 1);
+    assert_eq!(m.report.labels.skipped_takeover_mismatch, 2);
+    assert_eq!(m.report.labels.rejected_secret, 1);
+}

@@ -5,7 +5,8 @@ use super::resolve::{self, Halt};
 use super::retry;
 use crate::browse::act::{self, Driver, Readback};
 use crate::browse::activate::Activation;
-use crate::browse::overlay::TrailState;
+use crate::browse::overlay::{self, TrailState};
+use crate::browse::snapshot::Snapshot;
 use crate::dom::diff::{self, Outcome, SnapshotDiff};
 use crate::grammar::step::{Plan, Step, TargetSpec, Verb};
 use crate::handoff::packet::{self, HintEncoder, Packet, PacketInput};
@@ -41,6 +42,8 @@ pub struct Engine<'a> {
     truncated: bool,
     has_collapsed: bool,
     last_filled_search: bool,
+    last_snap: Option<Snapshot>,
+    pending_poll: Option<overlay::ControlPoll>,
     trail: Option<TrailSession>,
 }
 
@@ -84,6 +87,8 @@ impl<'a> Engine<'a> {
             truncated: false,
             has_collapsed: false,
             last_filled_search: false,
+            last_snap: None,
+            pending_poll: None,
             trail: None,
         }
     }
@@ -309,16 +314,24 @@ impl<'a> Engine<'a> {
         }
         if self.overlay {
             self.paint_current_trail(resolved.ref_id.as_deref(), ctx.top_p);
-            if self.overlay_hold_ms > 0 {
-                let _ = self.hold_with_controls(self.overlay_hold_ms);
+            if self.overlay_hold_ms > 0
+                && let Some(p) = self.hold_with_controls(self.overlay_hold_ms)
+            {
+                self.pending_poll = Some(p);
             }
         }
         let before_url = self.url.clone();
         let role = resolved.ref_id.as_deref().and_then(|r| ctx.candidates.iter().find(|c| c.id == r)).map(|c| c.role.clone()).unwrap_or_default();
         let probe = deliver::probe_for(self.driver, &self.tab, step.verb, resolved.ref_id.as_deref(), &role);
         let job = Delivery { verb: step.verb, ref_id: resolved.ref_id.as_deref(), value: value.as_deref(), role: &role, probe, timeout_ms: step.timeout(), expect_url: expect.url.as_deref() };
+        if self.overlay {
+            overlay::set_acting(self.driver, &self.tab, true);
+        }
         let mut rb = deliver::send(self.driver, &self.tab, &job, before_url.as_deref());
         if let Some(r) = escalate::from_readback(&rb) {
+            if self.overlay {
+                overlay::set_acting(self.driver, &self.tab, false);
+            }
             self.last_filled_search = false;
             let page = rb.error.clone().or(rb.dialog.clone()).or(rb.challenge.clone());
             let h = Halt { page_text: page, ..Halt::new(r, format!("browse readback: {}", r.as_str())) };
@@ -332,6 +345,9 @@ impl<'a> Engine<'a> {
             self.url = Some(u.clone());
         }
         deliver::check_fill(self.driver, &self.tab, &job, &mut rb);
+        if self.overlay {
+            overlay::set_acting(self.driver, &self.tab, false);
+        }
         let mut after_url = self.url.clone();
         let cross_origin = before_url.as_deref().and_then(origin) != after_url.as_deref().and_then(origin);
         if rb.url_changed && expect.url.is_none() && (step.verb != Verb::Click || cross_origin) {
@@ -363,8 +379,15 @@ impl<'a> Engine<'a> {
         if outcome == Outcome::NoEffect
             && d.is_empty()
             && !rb.url_changed
-            && let Some(act) = deliver::redeliver(self.driver, &self.tab, &job, &rb)
         {
+            if self.overlay {
+                overlay::set_acting(self.driver, &self.tab, true);
+            }
+            let redel = deliver::redeliver(self.driver, &self.tab, &job, &rb);
+            if self.overlay {
+                overlay::set_acting(self.driver, &self.tab, false);
+            }
+            if let Some(act) = redel {
             match act {
                 Activation::NotActionable => {}
                 Activation::Error(e) => {
@@ -392,6 +415,7 @@ impl<'a> Engine<'a> {
                     outcome = diff::classify_with_before(step.verb, &expect, before_held, &d, &rb, &after, now.as_deref());
                 }
             }
+        }
         }
         match outcome {
             Outcome::NoEffect => {

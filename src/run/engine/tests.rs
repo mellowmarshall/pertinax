@@ -556,3 +556,67 @@ fn targetless_enter_allowed_only_on_safe_search_focus() {
     let r2 = Engine::new(&mut tab2, &mut picker2, &NoHint, None, Policy::builtin()).run(&plan);
     assert_eq!((reason(&r2), tab2.pressed), (Some(Reason::ConfirmRequired), 0), "{r2:?}");
 }
+
+#[test]
+fn human_takeover_logs_and_mines_auto_handback_and_empty_resume() {
+    struct PollTab {
+        polls: std::collections::VecDeque<Value>,
+        url: &'static str,
+    }
+    impl Driver for PollTab {
+        fn call(&mut self, tool: &str, args: Value, _timeout_ms: u64) -> Result<ToolOutput, ClientError> {
+            let ok = |v: Value| Ok(ToolOutput { text: String::new(), structured: Some(json!({"value": v})), is_error: false });
+            let expr = args["expression"].as_str().unwrap_or_default();
+            match tool {
+                "eval" if expr.contains("human_actions") => {
+                    let v = self.polls.pop_front().unwrap_or(json!({"paused": false, "auto_paused": false, "stopped": false, "steer": null, "human_actions": [], "idle_ms": null}));
+                    ok(v)
+                }
+                "eval" if expr.contains("location.href") => ok(json!(self.url)),
+                "snapshot" => Ok(ToolOutput { text: "- button \"Save\" [ref=e2]\n- button \"Cancel\" [ref=e3]\n".into(), structured: None, is_error: false }),
+                _ => ok(json!(true)),
+            }
+        }
+    }
+    let root = scratch("takeover-ledger");
+    let mut ledger = Ledger::open(&root.join("ledger")).unwrap();
+    let mut tab = PollTab {
+        url: "https://app.test/form",
+        polls: std::collections::VecDeque::from([
+            json!({"paused": true, "auto_paused": true, "stopped": false, "steer": null, "idle_ms": 2500, "human_actions": [
+                {"verb": "click", "role": "button", "name": "Save", "ancestor": "", "ts_ms": 100}
+            ]}),
+        ]),
+    };
+    let mut picker = FakePicker;
+    let plan: Plan = serde_json::from_value(json!({
+        "tab": "1", "auto_accept": true, "overlay": true, "overlay_hold_ms": 0, "allow_origins": ["https://app.test"],
+        "steps": [{"verb": "click", "target": {"text": "Save"}}]
+    })).unwrap();
+    let mut eng = Engine::new(&mut tab, &mut picker, &NoHint, Some(&mut ledger), Policy::builtin());
+    eng.last_snap = Some(Snapshot::parse("- button \"Save\" [ref=e2]\n- button \"Cancel\" [ref=e3]\n"));
+    let rep = eng.run(&plan);
+    assert_eq!((rep.completed, rep.halted_at, reason(&rep)), (0, Some(0), Some(Reason::UserTakeover)), "{rep:?}");
+    let log = crate::ledger::read::load(&root.join("ledger")).unwrap();
+    assert_eq!(log.takeovers.len(), 1);
+    assert_eq!(log.takeovers[0].target_ref.as_deref(), Some("e2"));
+    let mined = crate::rsi::mine::mine(&log, &[]);
+    assert_eq!(mined.rows.len(), 1);
+    assert_eq!(mined.rows[0].label_source, "human_takeover");
+    let _ = std::fs::remove_dir_all(&root);
+
+    let mut tab2 = PollTab {
+        url: "https://app.test/form",
+        polls: std::collections::VecDeque::from([
+            json!({"paused": true, "auto_paused": false, "stopped": false, "steer": null, "human_actions": [], "idle_ms": null}),
+            json!({"paused": false, "auto_paused": false, "stopped": false, "steer": null, "human_actions": [], "idle_ms": null}),
+        ]),
+    };
+    let mut picker2 = FakePicker;
+    let p_wait: Plan = serde_json::from_value(json!({
+        "tab": "1", "overlay": true, "overlay_hold_ms": 0,
+        "steps": [{"verb": "assert_url", "value": "app.test/form"}]
+    })).unwrap();
+    let rep2 = Engine::new(&mut tab2, &mut picker2, &NoHint, None, Policy::builtin()).run(&p_wait);
+    assert_eq!((rep2.completed, rep2.halted_at), (1, None), "{rep2:?}");
+}

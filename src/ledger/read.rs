@@ -119,10 +119,43 @@ pub struct LedgerFeedback {
     pub correct_ref: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct LedgerTakeover {
+    pub ts_ms: u64,
+    pub run_id: String,
+    pub step_index: usize,
+    pub planned_verb: String,
+    pub planned_query: Option<String>,
+    pub planned_within: Option<String>,
+    pub human_verb: String,
+    pub actions_count: usize,
+    pub url: Option<String>,
+    pub after_url: Option<String>,
+    pub target_ref: Option<String>,
+    pub target_role: String,
+    pub target_name: Option<String>,
+    pub target_ancestor: Option<String>,
+    pub candidates: Value,
+    pub bundle_id: Option<String>,
+}
+
+impl LedgerTakeover {
+    pub fn origin(&self) -> String {
+        self.url.as_deref().and_then(origin).unwrap_or_else(|| "unknown".into())
+    }
+
+    pub fn candidates(&self) -> Option<Vec<LoggedCandidate>> {
+        let lines = self.candidates.as_array()?;
+        lines.iter().map(|l| l.as_str().and_then(LoggedCandidate::parse)).collect()
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct LedgerLog {
     pub steps: Vec<LedgerStep>,
     pub feedback: Vec<LedgerFeedback>,
+    pub takeovers: Vec<LedgerTakeover>,
     pub files: usize,
     pub malformed: usize,
 }
@@ -137,6 +170,7 @@ impl LedgerLog {
             let ok = match v.get("kind").and_then(Value::as_str) {
                 Some("step") => serde_json::from_value(v).map(|s| self.steps.push(s)).is_ok(),
                 Some("feedback") => serde_json::from_value(v).map(|f| self.feedback.push(f)).is_ok(),
+                Some("human_takeover") => serde_json::from_value(v).map(|t| self.takeovers.push(t)).is_ok(),
                 _ => false,
             };
             if !ok {
@@ -148,6 +182,7 @@ impl LedgerLog {
     pub fn finish(&mut self) {
         self.steps.sort_by(|a, b| a.ts_ms.cmp(&b.ts_ms).then(a.run_id.cmp(&b.run_id)).then(a.step_index.cmp(&b.step_index)));
         self.feedback.sort_by_key(|f| f.ts_ms);
+        self.takeovers.sort_by(|a, b| a.ts_ms.cmp(&b.ts_ms).then(a.run_id.cmp(&b.run_id)).then(a.step_index.cmp(&b.step_index)));
     }
 
     pub fn latest_feedback(&self) -> HashMap<(String, usize), &LedgerFeedback> {
@@ -191,10 +226,14 @@ mod tests {
             r#"{"kind":"step","ts_ms":2,"run_id":"r","step_index":0,"verb":"click","mode":"auto_accept","picker":"socket:/x","outcome":"changed","accepted_ref":"e5","candidates":["e5 button | Save | Billing | "]}"#,
             "\n{bad\n",
             r#"{"kind":"feedback","ts_ms":3,"run_id":"r","step_index":0,"label":"wrong_target","correct_ref":"e2"}"#,
+            "\n",
+            r#"{"kind":"human_takeover","ts_ms":4,"run_id":"r","step_index":1,"planned_verb":"click","planned_query":"Next","human_verb":"click","actions_count":1,"url":"https://app.test/a","target_ref":"e9","target_role":"button","target_name":"Next step","candidates":["e9 button | Next step |  | ","e8 button | Cancel |  | "]}"#,
             "\n"
         ));
         log.finish();
-        assert_eq!((log.steps.len(), log.feedback.len(), log.malformed), (1, 1, 1));
+        assert_eq!((log.steps.len(), log.feedback.len(), log.takeovers.len(), log.malformed), (1, 1, 1, 1));
+        assert_eq!(log.takeovers[0].origin(), "https://app.test");
+        assert_eq!(log.takeovers[0].candidates().unwrap().len(), 2);
         let s = &log.steps[0];
         assert!(s.is_auto() && s.model_picked());
         assert_eq!(s.picked_role(), "button");

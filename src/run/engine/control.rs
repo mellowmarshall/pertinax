@@ -1,11 +1,18 @@
 use super::{Engine, Halt};
-use crate::browse::overlay::{self, OverlayState, SteerMode, TrailState, TrailStep};
-use crate::grammar::step::{Plan, Step};
+use crate::browse::act;
+use crate::browse::overlay::{self, ControlPoll, HumanAction, OverlayState, TrailState, TrailStep};
+use crate::dom::candidates;
+use crate::grammar::step::{Plan, Step, TargetSpec, Verb};
+use crate::ledger::record::{self, HumanTakeoverRecord};
+use crate::ledger::redact::{looks_secret, strip_url};
+use crate::pick::gate;
 use crate::run::escalate::Reason;
 use crate::run::report::{self, StepCtx, StepReport};
+use crate::safety::confirm;
 use std::time::{Duration, Instant};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(150);
+const AUTO_HANDBACK_IDLE_MS: u64 = 2_000;
 const MAX_PAUSE_WAIT: Duration = Duration::from_secs(600);
 
 pub struct TrailSession {
@@ -18,7 +25,7 @@ pub struct TrailSession {
 }
 
 impl TrailSession {
-    pub fn init(d: &mut dyn crate::browse::act::Driver, tab: &str, plan: &Plan) -> TrailSession {
+    pub fn init(d: &mut dyn act::Driver, tab: &str, plan: &Plan) -> TrailSession {
         let prior = if plan.tab.is_some() {
             overlay::read_prior_trail(d, tab)
         } else {
@@ -38,14 +45,7 @@ impl TrailSession {
             });
         }
         let llm_text = plan.brain_summary.as_deref().map(|b| overlay::scrub_text(b, None, 280));
-        TrailSession {
-            steps,
-            prior_count,
-            active_index: prior_count,
-            status: "running".into(),
-            llm_text,
-            steer_error: None,
-        }
+        TrailSession { steps, prior_count, active_index: prior_count, status: "running".into(), llm_text, steer_error: None }
     }
 
     pub fn set_active(&mut self, idx: usize, state: TrailState) {
@@ -55,18 +55,14 @@ impl TrailSession {
         }
     }
 
-    pub fn insert_manual(&mut self, idx: usize, label: String) {
+    pub fn insert_done(&mut self, idx: usize, label: String) {
         let pos = idx.min(self.steps.len());
-        self.steps.insert(pos, TrailStep { label, state: TrailState::Active });
-        self.active_index = pos;
+        self.steps.insert(pos, TrailStep { label, state: TrailState::Done });
+        self.active_index = (pos + 1).min(self.steps.len().saturating_sub(1));
     }
 
     pub fn done_labels(&self) -> Vec<String> {
-        self.steps
-            .iter()
-            .filter(|s| s.state == TrailState::Done)
-            .map(|s| s.label.clone())
-            .collect()
+        self.steps.iter().filter(|s| s.state == TrailState::Done).map(|s| s.label.clone()).collect()
     }
 
     pub fn to_state(&self, target_rect: Option<overlay::Rect>, target_ref: Option<String>, target_prob: Option<f64>) -> OverlayState {
@@ -85,8 +81,48 @@ impl TrailSession {
 
 pub enum ControlAction {
     Continue,
-    ManualStep(Step),
+    Takeover(Vec<HumanAction>, Option<String>),
     Halt(Reason, String),
+}
+
+fn safe_text(s: Option<&str>, text_ok: bool) -> Option<String> {
+    s.filter(|t| text_ok && !t.trim().is_empty() && !looks_secret(t) && confirm::detect_sensitive(t).is_none())
+        .map(|t| overlay::scrub_text(t, None, 160))
+}
+
+fn verb_from_str(s: &str) -> Verb {
+    match s {
+        "fill" => Verb::Fill,
+        "select" => Verb::Select,
+        "press" => Verb::Press,
+        "scroll" => Verb::Scroll,
+        _ => Verb::Click,
+    }
+}
+
+fn format_takeover_detail(actions: &[HumanAction], after_url: Option<&str>) -> String {
+    let mut parts: Vec<String> = actions
+        .iter()
+        .map(|a| {
+            let safe_name = (!a.name.is_empty() && !looks_secret(&a.name) && confirm::detect_sensitive(&a.name).is_none())
+                .then_some(a.name.as_str());
+            match safe_name {
+                Some(n) if a.verb == "click" => format!("clicked \"{n}\""),
+                Some(n) if a.verb == "fill" => format!("filled {n}"),
+                Some(n) if a.verb == "select" => format!("selected \"{n}\""),
+                Some(n) => format!("{} {n}", a.verb),
+                None => format!("{} {}", a.verb, a.role),
+            }
+        })
+        .collect();
+    if let Some(u) = after_url {
+        parts.push(format!("navigated to {}", strip_url(u)));
+    }
+    if parts.is_empty() {
+        "user acted on page — handing back to LLM".into()
+    } else {
+        format!("User {} — handing back to LLM", parts.join(", "))
+    }
 }
 
 impl Engine<'_> {
@@ -94,21 +130,16 @@ impl Engine<'_> {
         if !self.overlay {
             return;
         }
-        let Some(trail) = self.trail.as_ref() else {
-            return;
-        };
-        let state_snapshot = trail.to_state(None, target_ref.map(String::from), target_prob);
-        let rect = target_ref.and_then(|r| overlay::fetch_rect(self.driver, &self.tab, r));
-        let mut final_state = state_snapshot;
-        final_state.target_rect = rect;
+        let Some(trail) = self.trail.as_ref() else { return };
+        let mut final_state = trail.to_state(None, target_ref.map(String::from), target_prob);
+        final_state.target_rect = target_ref.and_then(|r| overlay::fetch_rect(self.driver, &self.tab, r));
         overlay::paint_trail(self.driver, &self.tab, &final_state);
     }
 
     pub(super) fn persist_trail(&mut self) {
-        if !self.overlay {
-            return;
-        }
-        if let Some(trail) = self.trail.as_ref() {
+        if self.overlay
+            && let Some(trail) = self.trail.as_ref()
+        {
             overlay::write_prior_trail(self.driver, &self.tab, &trail.done_labels());
         }
     }
@@ -124,7 +155,7 @@ impl Engine<'_> {
             _ => (TrailState::Thinking, "thinking"),
         };
         let note = match (self.brain_summary.as_deref().map(str::trim).filter(|s| !s.is_empty()), detail) {
-            (Some(b), Some(d)) if reason == Reason::UserSteer => format!("{b} ({d})"),
+            (Some(b), Some(d)) if matches!(reason, Reason::UserSteer | Reason::UserTakeover) => format!("{b} ({d})"),
             (Some(b), _) => b.to_string(),
             (None, Some(d)) => d.to_string(),
             (None, None) => format!("{} — asking LLM", reason.as_str()),
@@ -139,7 +170,7 @@ impl Engine<'_> {
         self.persist_trail();
     }
 
-    pub(super) fn hold_with_controls(&mut self, ms: u64) -> Option<ControlAction> {
+    pub(super) fn hold_with_controls(&mut self, ms: u64) -> Option<ControlPoll> {
         if !self.overlay || ms == 0 {
             return None;
         }
@@ -148,77 +179,78 @@ impl Engine<'_> {
             let chunk = deadline.saturating_duration_since(Instant::now()).min(Duration::from_millis(100));
             std::thread::sleep(chunk);
             if let Ok(poll) = overlay::poll_control(self.driver, &self.tab)
-                && (poll.stopped || poll.paused || poll.steer.is_some())
+                && (poll.stopped || poll.paused || poll.steer.is_some() || !poll.human_actions.is_empty())
             {
-                return Some(self.handle_poll(poll));
+                return Some(poll);
             }
         }
         None
     }
 
-    fn handle_poll(&mut self, poll: overlay::ControlPoll) -> ControlAction {
-        if poll.stopped {
-            return ControlAction::Halt(Reason::UserStopped, "stopped by user".into());
-        }
-        if let Some(cmd) = poll.steer {
-            match cmd.mode {
-                SteerMode::Llm => {
-                    return ControlAction::Halt(Reason::UserSteer, cmd.text);
-                }
-                SteerMode::Step => match overlay::parse_manual_step(&cmd.text) {
-                    Ok(manual) => {
-                        if let Some(trail) = self.trail.as_mut() {
-                            trail.steer_error = None;
-                            trail.status = "running".into();
-                        }
-                        return ControlAction::ManualStep(manual);
-                    }
-                    Err(err) => {
-                        if let Some(trail) = self.trail.as_mut() {
-                            trail.steer_error = Some(err);
-                            trail.status = "paused".into();
-                        }
-                        self.paint_current_trail(None, None);
-                    }
-                },
-            }
-        }
-        ControlAction::Continue
-    }
-
-    pub(super) fn check_controls(&mut self, trail_idx: usize) -> ControlAction {
+    pub(super) fn check_controls(&mut self, trail_idx: &mut usize, initial: Option<ControlPoll>) -> ControlAction {
         if !self.overlay {
             return ControlAction::Continue;
         }
+        let start_url = self.url.clone();
         let pause_start = Instant::now();
         let mut painted_paused = false;
+        let mut collected: Vec<HumanAction> = Vec::new();
+        let mut pending_poll = initial;
         loop {
-            let Ok(poll) = overlay::poll_control(self.driver, &self.tab) else {
-                return ControlAction::Continue;
+            let poll = match pending_poll.take() {
+                Some(p) => p,
+                None => match overlay::poll_control(self.driver, &self.tab) {
+                    Ok(p) => p,
+                    Err(_) => return ControlAction::Continue,
+                },
             };
             if poll.stopped {
                 return ControlAction::Halt(Reason::UserStopped, "stopped by user".into());
             }
-            if let Some(cmd) = poll.steer {
-                let act = self.handle_poll(overlay::ControlPoll { paused: poll.paused, stopped: false, steer: Some(cmd) });
-                if !matches!(act, ControlAction::Continue) {
-                    return act;
-                }
-                painted_paused = true;
+            if let Some(text) = poll.steer {
+                return ControlAction::Halt(Reason::UserSteer, text);
             }
+            if !poll.human_actions.is_empty() {
+                for a in poll.human_actions {
+                    if let Some(t) = self.trail.as_mut() {
+                        t.insert_done(*trail_idx, a.display_label());
+                    }
+                    *trail_idx += 1;
+                    collected.push(a);
+                }
+                self.persist_trail();
+            }
+            let live_url = act::current_url(self.driver, &self.tab);
+            let url_changed = matches!((start_url.as_deref(), live_url.as_deref()), (Some(a), Some(b)) if a != b);
+            let moved_url = url_changed.then_some(live_url).flatten();
             if !poll.paused {
+                if !collected.is_empty() || moved_url.is_some() {
+                    return ControlAction::Takeover(collected, moved_url);
+                }
                 if painted_paused && let Some(trail) = self.trail.as_mut() {
                     trail.status = "running".into();
                     trail.steer_error = None;
-                    trail.set_active(trail_idx, TrailState::Active);
+                    trail.set_active(*trail_idx, TrailState::Active);
                 }
                 return ControlAction::Continue;
+            }
+            let auto_handback = poll.auto_paused
+                && (!collected.is_empty() || moved_url.is_some())
+                && poll.idle_ms.is_some_and(|ms| ms >= AUTO_HANDBACK_IDLE_MS);
+            if auto_handback {
+                let _ = self.driver.call("eval", serde_json::json!({"tab": self.tab, "expression": "(()=>{if(window.__domstepCtrl){window.__domstepCtrl.paused=false;window.__domstepCtrl.autoPaused=false;}return true;})()"}), 2_000);
+                return ControlAction::Takeover(collected, moved_url);
             }
             if !painted_paused {
                 if let Some(trail) = self.trail.as_mut() {
                     trail.status = "paused".into();
-                    trail.llm_text = Some("Paused by user — click Resume or Steer".into());
-                    trail.set_active(trail_idx, TrailState::Paused);
+                    let note = if !collected.is_empty() {
+                        format!("Recorded {} action(s) — act more, wait 2s, or click Resume", collected.len())
+                    } else {
+                        "Paused — act on the page, steer, or click Resume".into()
+                    };
+                    trail.llm_text = Some(note);
+                    trail.set_active(*trail_idx, TrailState::Paused);
                 }
                 self.paint_current_trail(None, None);
                 painted_paused = true;
@@ -227,6 +259,54 @@ impl Engine<'_> {
                 return ControlAction::Halt(Reason::Timeout, "pause timed out".into());
             }
             std::thread::sleep(POLL_INTERVAL);
+        }
+    }
+
+    fn record_takeover(&mut self, step_idx: usize, step: &Step, actions: &[HumanAction], after_url: Option<&str>) {
+        let Some(first) = actions.first() else { return };
+        let pre_url = self.url.clone();
+        let text_ok = pre_url.as_deref().is_some_and(|u| gate::origin_allowed(u, &self.allow_origins));
+        let (target_ref, cands) = if actions.len() == 1
+            && let Some(snap) = self.last_snap.as_ref()
+        {
+            let matched = snap
+                .elements
+                .iter()
+                .find(|e| e.role.eq_ignore_ascii_case(&first.role) && !first.name.is_empty() && e.name.eq_ignore_ascii_case(&first.name) && (first.ancestor.is_empty() || e.ancestor.eq_ignore_ascii_case(&first.ancestor)))
+                .or_else(|| snap.elements.iter().find(|e| e.role.eq_ignore_ascii_case(&first.role) && !first.name.is_empty() && e.name.eq_ignore_ascii_case(&first.name)))
+                .or_else(|| (!first.name.is_empty()).then(|| snap.elements.iter().find(|e| e.name.eq_ignore_ascii_case(&first.name))).flatten())
+                .map(|e| e.ref_id.clone());
+            let spec = TargetSpec::Query {
+                text: step.target.as_ref().and_then(TargetSpec::query_text).unwrap_or(&first.name).to_string(),
+                role: None,
+                within: step.target.as_ref().and_then(TargetSpec::within).map(String::from),
+            };
+            (matched, candidates::prune(snap, verb_from_str(&first.verb), &spec))
+        } else {
+            (None, Vec::new())
+        };
+        let target = step.target.as_ref();
+        let rec = HumanTakeoverRecord {
+            kind: "human_takeover",
+            ts_ms: record::now_ms(),
+            run_id: self.run_id.clone(),
+            step_index: step_idx,
+            planned_verb: step.verb.as_str(),
+            planned_query: safe_text(target.and_then(TargetSpec::query_text), text_ok),
+            planned_within: safe_text(target.and_then(TargetSpec::within), text_ok),
+            human_verb: first.verb.clone(),
+            actions_count: actions.len(),
+            url: record::clean_url(pre_url.as_deref()),
+            after_url: record::clean_url(after_url),
+            target_ref,
+            target_role: first.role.clone(),
+            target_name: safe_text(Some(&first.name), text_ok),
+            target_ancestor: safe_text(Some(&first.ancestor), text_ok),
+            candidates: record::candidate_log(&cands, None, text_ok),
+            bundle_id: self.policy.bundle_id.clone(),
+        };
+        if let Some(l) = self.ledger.as_deref_mut() {
+            let _ = l.append(&rec);
         }
     }
 
@@ -252,7 +332,7 @@ impl Engine<'_> {
             visual: None,
             attempts: None,
         };
-        let text_ok = ctx.pre_url.as_deref().is_some_and(|u| crate::pick::gate::origin_allowed(u, &self.allow_origins));
+        let text_ok = ctx.pre_url.as_deref().is_some_and(|u| gate::origin_allowed(u, &self.allow_origins));
         let rec = report::record(&self.run_id, step, &rep, Some(reason), &ctx, text_ok);
         if let Some(l) = self.ledger.as_deref_mut()
             && let Err(e) = l.append(&rec)
@@ -268,38 +348,25 @@ impl Engine<'_> {
             self.paint_current_trail(None, None);
         }
         let mut trail_idx = self.trail.as_ref().map_or(0, |t| t.prior_count);
-        'run: for (i, step) in plan.steps.iter().enumerate() {
-            loop {
-                match self.check_controls(trail_idx) {
-                    ControlAction::Continue => break,
-                    ControlAction::Halt(r, detail) => {
-                        report.steps.push(self.synthetic_halt_report(i, trail_idx, step, r, detail));
-                        report.halted_at = Some(i);
-                        break 'run;
+        let mut carried_poll: Option<ControlPoll> = None;
+        for (i, step) in plan.steps.iter().enumerate() {
+            let init_poll = carried_poll.take().or_else(|| self.pending_poll.take());
+            match self.check_controls(&mut trail_idx, init_poll) {
+                ControlAction::Continue => {}
+                ControlAction::Halt(r, detail) => {
+                    report.steps.push(self.synthetic_halt_report(i, trail_idx, step, r, detail));
+                    report.halted_at = Some(i);
+                    break;
+                }
+                ControlAction::Takeover(actions, after_url) => {
+                    self.record_takeover(i, step, &actions, after_url.as_deref());
+                    if let Some(u) = &after_url {
+                        self.url = Some(u.clone());
                     }
-                    ControlAction::ManualStep(manual) => {
-                        let secret = report::sensitive_value(&manual);
-                        let label = overlay::format_step_label(&manual, secret.as_deref());
-                        if let Some(t) = self.trail.as_mut() {
-                            t.insert_manual(trail_idx, label);
-                            t.status = "running".into();
-                            t.llm_text = Some("Running manual step".into());
-                        }
-                        self.paint_current_trail(None, None);
-                        let ms = self.step_at(i, trail_idx, &manual);
-                        let halted = ms.escalation.is_some();
-                        report.steps.push(ms);
-                        if halted {
-                            report.halted_at = Some(i);
-                            break 'run;
-                        }
-                        if let Some(t) = self.trail.as_mut() {
-                            t.set_active(trail_idx, TrailState::Done);
-                        }
-                        self.persist_trail();
-                        self.paint_current_trail(None, None);
-                        trail_idx += 1;
-                    }
+                    let detail = format_takeover_detail(&actions, after_url.as_deref());
+                    report.steps.push(self.synthetic_halt_report(i, trail_idx, step, Reason::UserTakeover, detail));
+                    report.halted_at = Some(i);
+                    break;
                 }
             }
             if let Some(t) = self.trail.as_mut() {
@@ -321,7 +388,7 @@ impl Engine<'_> {
             self.paint_current_trail(None, None);
             trail_idx += 1;
             if i + 1 < plan.steps.len() && self.overlay_hold_ms > 0 {
-                let _ = self.hold_with_controls(self.overlay_hold_ms);
+                carried_poll = self.hold_with_controls(self.overlay_hold_ms);
             }
         }
         if report.halted_at.is_none() && self.overlay {
