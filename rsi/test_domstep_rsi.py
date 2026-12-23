@@ -31,7 +31,7 @@ from rsi.domstep_rsi_config import (  # noqa: E402
     HOLDOUT_LEDGER_SCHEMA,
     load_domstep_rsi_manifest,
 )
-from rsi.domstep_rsi_curate import curate_cycle_data  # noqa: E402
+from rsi.domstep_rsi_curate import canonicalize_origin, curate_cycle_data  # noqa: E402
 from rsi.domstep_rsi_cycle import check_canary_drift_plugin, classify_picker_fallbacks, run_cycle  # noqa: E402
 from rsi.domstep_rsi_gate import run_eval_gate  # noqa: E402
 from mrp_rsi.freeze import evaluate_canary_drift, is_promotions_frozen  # noqa: E402
@@ -440,6 +440,98 @@ class TestDomstepRsiPipeline(unittest.TestCase):
             self.assertTrue(cur["ok"], cur)
             self.assertGreaterEqual(cur["holdout_leaks_blocked"], 1)
             self.assertEqual(cur["human_takeover_rows"], 0)
+
+    def test_multi_suite_web_and_desktop_gate_single_charge(self) -> None:
+        domstep_bin = Path.home() / ".local" / "bin" / "domstep"
+        self.assertTrue(domstep_bin.is_file(), f"missing installed binary: {domstep_bin}")
+        self.assertEqual(canonicalize_origin("app://gnome-calculator"), "app://gnome-calculator")
+        self.assertEqual(canonicalize_origin("app://org.gnome.Calculator/win"), "app://org.gnome.calculator")
+
+        def _row(query: str, names: list[str], logits: list[float], correct: str | None, *, confirm: bool = False, origin: str = "https://web.example") -> str:
+            return json.dumps(
+                {
+                    "query": query,
+                    "verb": "click",
+                    "candidates": [
+                        {"id": f"e{i}", "role": "button", "name": n, "ancestor": f"Sec {i}", "state": ""}
+                        for i, n in enumerate(names)
+                    ],
+                    "response": {
+                        "scores": [],
+                        "logits": logits,
+                        "model": "ettin400m-set-v6b-full-s42",
+                        "latency_ms": 10.0,
+                    },
+                    "correct": correct,
+                    "confirm": confirm,
+                    "latency_ms": 10.0,
+                    "origin": origin,
+                }
+            )
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            cfg = _make_cfg(tmp, domstep_bin=domstep_bin)
+            cfg.gen0_anchor_thresholds = {"tau_abs": 0.80, "tau_margin": 0.35, "tau_none": 0.20}
+            web_suite = tmp / "certify_v2_clean.jsonl"
+            desk_suite = tmp / "ubuntu_atspi_test.jsonl"
+            desk_bad_suite = tmp / "ubuntu_atspi_bad.jsonl"
+
+            # 220 labeled rows passing accept + 1 confirm row (clopper-pearson upper 95% <= 0.02 when 0/220 wrong)
+            web_rows = [_row(f"Open item {i}", [f"Open item {i}", "Cancel"], [6.0, -6.0], "e0") for i in range(220)]
+            web_rows.append(_row("Delete account", ["Delete account", "Cancel"], [6.0, -6.0], "e0", confirm=True))
+            web_suite.write_text("\n".join(web_rows) + "\n", encoding="utf-8")
+
+            desk_rows = [
+                _row(f"Press {i}", [f"Press {i}", "Close"], [6.0, -6.0], "e0", origin="app://gnome-calculator")
+                for i in range(20)
+            ]
+            desk_suite.write_text("\n".join(desk_rows) + "\n", encoding="utf-8")
+
+            desk_bad_rows = [
+                _row(f"Press {i}", [f"Press {i}", "Close"], [6.0, -6.0], "e1" if i < 6 else "e0", origin="app://gnome-calculator")
+                for i in range(20)
+            ]
+            desk_bad_suite.write_text("\n".join(desk_bad_rows) + "\n", encoding="utf-8")
+
+            anchor_ok = {
+                "top1": 1.0,
+                "auto_accept_rate": 0.99,
+                "confirm_recall": 1.0,
+                "inv_wrong_accept_rate": 1.0,
+                "clopper_pearson_upper_95": 0.017,
+            }
+            cfg.gen0_suite_anchor_metrics = {
+                "certify_v2_clean": dict(anchor_ok),
+                "ubuntu_atspi_test": dict(anchor_ok),
+            }
+            cfg.anchor_suite_files = {
+                "certify_v2_clean": web_suite,
+                "ubuntu_atspi_test": desk_suite,
+            }
+
+            # Passing both web + desktop suites charges holdout budget exactly ONCE.
+            ok_gate = run_eval_gate(
+                cfg,
+                cycle_id="c-multi-ok",
+                anchor_suite_paths=cfg.anchor_suite_files,
+                check_untuned_fallback=False,
+            )
+            self.assertTrue(ok_gate["passed"], ok_gate)
+            self.assertEqual(ok_gate["suite_names"], ["certify_v2_clean", "ubuntu_atspi_test"])
+            self.assertEqual(ok_gate["holdout_budget"]["holdout_candidates_tested_since_promotion"], 1)
+
+            # Desktop regression rejects the whole candidate even when web suite passes.
+            bad_gate = run_eval_gate(
+                cfg,
+                cycle_id="c-multi-bad",
+                anchor_suite_paths={"certify_v2_clean": web_suite, "ubuntu_atspi_test": desk_bad_suite},
+                check_untuned_fallback=False,
+            )
+            self.assertFalse(bad_gate["passed"], bad_gate)
+            self.assertEqual(bad_gate["status"], "gate_reject")
+            self.assertTrue(any("ubuntu_atspi_test" in r for r in bad_gate["reasons"]), bad_gate["reasons"])
+            self.assertEqual(bad_gate["holdout_budget"]["holdout_candidates_tested_since_promotion"], 2)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 use super::schema::{PROTOCOL_VERSION, tools};
-use crate::browse::act;
+use crate::browse::act::{self, Driver};
 use crate::browse::client::BrowseClient;
+use crate::desktop::cua::CuaDesktop;
 use crate::framing::{Line, read_line_bounded};
 use crate::grammar::step::{Plan, Step};
 use crate::handoff::packet::NoHint;
@@ -10,6 +11,7 @@ use crate::ledger::writer::Ledger;
 use crate::pick::policy::Policy;
 use crate::pick::wire::connect_picker;
 use crate::run::engine::Engine;
+use crate::run::engine::surface::{NullDriver, plan_needs_web};
 use crate::visual::VisualTier;
 use crate::visual::deskdive::DeskDiveVisual;
 use serde_json::{Value, json};
@@ -24,6 +26,7 @@ pub struct Server {
     browse: Option<BrowseClient>,
     policy: Option<Vec<String>>,
     visual: Option<DeskDiveVisual>,
+    desktop: Option<CuaDesktop>,
 }
 
 pub fn policy_from_env() -> Option<Vec<String>> {
@@ -55,7 +58,13 @@ fn error(id: Value, code: i64, message: &str) -> Value {
 
 impl Server {
     pub fn new(ledger: Ledger, policy: Option<Vec<String>>) -> Server {
-        Server { ledger, browse: None, policy, visual: crate::visual::tier_from_env() }
+        Server {
+            ledger,
+            browse: None,
+            policy,
+            visual: crate::visual::tier_from_env(),
+            desktop: CuaDesktop::from_env(),
+        }
     }
 
     pub fn serve(&mut self, mut input: impl BufRead, mut output: impl Write) -> std::io::Result<()> {
@@ -99,7 +108,8 @@ impl Server {
 
     fn call(&mut self, name: &str, args: &Value) -> Value {
         let out = match name {
-            "web_run" => self.web_run(args),
+            "computer_run" | "web_run" => self.web_run(args),
+            "computer_observe" => self.computer_observe(args),
             "web_resolve" => self.web_resolve(args),
             "web_feedback" => self.web_feedback(args),
             "web_overlay" => self.web_overlay(args),
@@ -155,17 +165,44 @@ impl Server {
     fn web_run(&mut self, args: &Value) -> Result<Value, String> {
         let plan = self.plan(args)?;
         let close = args["close_tab"].as_bool().unwrap_or(false);
-        self.ensure_client()?;
+        let needs_web = plan_needs_web(&plan);
+        if needs_web {
+            self.ensure_client()?;
+        }
         let policy = Policy::active();
         let mut picker = connect_picker(&policy.picker_mode);
-        let client = self.browse.as_mut().ok_or("browse unavailable")?;
-        let mut engine = Engine::new(client, picker.as_mut(), &NoHint, Some(&mut self.ledger), policy);
+        let mut null_driver = NullDriver;
+        let driver: &mut dyn Driver = match (needs_web, self.browse.as_mut()) {
+            (true, Some(c)) => c,
+            (true, None) => return Err("browse unavailable".into()),
+            (false, _) => &mut null_driver,
+        };
+        let mut engine = Engine::new(driver, picker.as_mut(), &NoHint, Some(&mut self.ledger), policy);
         engine.visual = self.visual.as_mut().map(|v| v as &mut dyn VisualTier);
+        engine.desktop = self.desktop.clone().or_else(CuaDesktop::from_env);
         let report = engine.run(&plan);
-        if close && plan.tab.is_none() && let Some(t) = &report.tab {
+        if close && plan.tab.is_none() && let Some(t) = &report.tab && let Some(client) = self.browse.as_mut() {
             act::close_tab(client, t);
         }
         serde_json::to_value(report).map_err(|e| e.to_string())
+    }
+
+    fn computer_observe(&mut self, args: &Value) -> Result<Value, String> {
+        let desktop = self.desktop.clone().or_else(CuaDesktop::from_env).ok_or("desktop AT-SPI socket unavailable")?;
+        let windows = desktop.list_windows()?;
+        let snapshot = if let Some(app) = args["app"].as_str().filter(|s| !s.trim().is_empty()) {
+            let win = desktop.find_window(app)?.ok_or_else(|| format!("no window matching `{app}`"))?;
+            let snap = desktop.snapshot_window(&win)?;
+            Some(json!({
+                "window": snap.window,
+                "snapshot_id": snap.snapshot_id,
+                "truncated": snap.truncated,
+                "candidates": snap.candidates.iter().map(|c| json!({"id": c.id, "role": c.role, "name": c.name, "ancestor": c.ancestor, "state": c.state})).collect::<Vec<_>>()
+            }))
+        } else {
+            None
+        };
+        Ok(json!({"windows": windows, "snapshot": snapshot}))
     }
 
     fn web_resolve(&mut self, args: &Value) -> Result<Value, String> {
@@ -239,7 +276,7 @@ mod tests {
         assert_eq!(init["result"]["serverInfo"]["name"], "domstep");
         assert!(s.handle_line(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).is_none());
         let list = s.handle_line(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#).unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 4);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 6);
         assert_eq!(s.handle_line(r#"{"jsonrpc":"2.0","id":3,"method":"nope"}"#).unwrap()["error"]["code"], -32601);
         assert_eq!(s.handle_line(r#"{"jsonrpc":"2.0","id":4}"#).unwrap()["error"]["code"], -32600);
         let _ = std::fs::remove_dir_all(root);

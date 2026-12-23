@@ -133,6 +133,12 @@
       "requires": [
         "rsi/test_domstep_rsi.py::TestDomstepRsiPipeline.test_declared_plugins_dispatch_builtin_and_custom"
       ]
+    },
+    "unifiedWebDesktopGate": {
+      "mode": "required",
+      "requires": [
+        "rsi/test_domstep_rsi.py::TestDomstepRsiPipeline.test_multi_suite_web_and_desktop_gate_single_charge"
+      ]
     }
   },
   "plugins": {

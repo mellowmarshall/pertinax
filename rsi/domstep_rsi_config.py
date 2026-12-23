@@ -48,10 +48,38 @@ DEFAULT_MAX_BIAS_DRIFT = 0.25
 DEFAULT_MAX_WRONG_UPPER_95 = 0.02
 DEFAULT_MIN_POSITIVES = 10
 DEFAULT_RETRAIN_MIN_NEW_ROWS = 100
-DEFAULT_HOLD_OUT_JSONL = Path(
-    "/tmp/pertinax/train/runs-v6/eval-wave2-sealed/"
-    "eval_v6_ettin400m-set-v6b-full-s42_certify_v2_clean.jsonl"
-)
+DEFAULT_EVAL_DIR = Path("/tmp/pertinax/train/runs-v6/eval-wave2-sealed")
+DEFAULT_HOLD_OUT_JSONL = DEFAULT_EVAL_DIR / "eval_v6_ettin400m-set-v6b-full-s42_certify_v2_clean.jsonl"
+ANCHOR_SUITE_FILES: dict[str, Path] = {
+    "certify_v2_clean": DEFAULT_HOLD_OUT_JSONL,
+    "mind2web_test_website": DEFAULT_EVAL_DIR / "eval_v6_ettin400m-set-v6b-full-s42_mind2web_test_website.jsonl",
+    "webchain_test": DEFAULT_EVAL_DIR / "eval_v6_ettin400m-set-v6b-full-s42_webchain_test.jsonl",
+    "ubuntu_atspi_test": DEFAULT_EVAL_DIR / "eval_v6_ettin400m-set-v6b-full-s42_ubuntu_atspi_test.jsonl",
+}
+GEN0_SUITE_ANCHOR_METRICS: dict[str, dict[str, float]] = {
+    "certify_v2_clean": dict(GEN0_ANCHOR_METRICS),
+    "mind2web_test_website": {
+        "top1": 0.6910699919549477,
+        "auto_accept_rate": 0.42719227674979887,
+        "confirm_recall": 1.0,
+        "inv_wrong_accept_rate": 1.0 - 0.09416195856873823,
+        "clopper_pearson_upper_95": 0.12225525237394863,
+    },
+    "webchain_test": {
+        "top1": 0.5812069663831511,
+        "auto_accept_rate": 0.2559740785743216,
+        "confirm_recall": 1.0,
+        "inv_wrong_accept_rate": 1.0 - 0.13765822784810128,
+        "clopper_pearson_upper_95": 0.1670053789859146,
+    },
+    "ubuntu_atspi_test": {
+        "top1": 0.719626168224299,
+        "auto_accept_rate": 0.5514018691588785,
+        "confirm_recall": 1.0,
+        "inv_wrong_accept_rate": 1.0 - 0.1016949152542373,
+        "clopper_pearson_upper_95": 0.20831954917550263,
+    },
+}
 DEFAULT_NORM_DIR = Path("/tmp/pertinax/train/normalized")
 
 
@@ -95,6 +123,10 @@ class DomstepRsiConfig:
     gen0_anchor_bundle_id: str = GEN0_ANCHOR_BUNDLE_ID
     gen0_anchor_thresholds: dict[str, float] = field(default_factory=lambda: dict(GEN0_ANCHOR_THRESHOLDS))
     gen0_anchor_metrics: dict[str, float] = field(default_factory=lambda: dict(GEN0_ANCHOR_METRICS))
+    anchor_suite_files: dict[str, Path] = field(default_factory=lambda: dict(ANCHOR_SUITE_FILES))
+    gen0_suite_anchor_metrics: dict[str, dict[str, float]] = field(
+        default_factory=lambda: {k: dict(v) for k, v in GEN0_SUITE_ANCHOR_METRICS.items()}
+    )
 
     def __post_init__(self) -> None:
         self.repo_root = Path(self.repo_root)
@@ -104,6 +136,7 @@ class DomstepRsiConfig:
         self.runs_root = Path(self.runs_root)
         self.norm_dir = Path(self.norm_dir)
         self.holdout_eval_jsonl = Path(self.holdout_eval_jsonl)
+        self.anchor_suite_files = {str(k): Path(v) for k, v in self.anchor_suite_files.items()}
         self.fit_replay_jsonl = Path(self.fit_replay_jsonl)
         self.select_replay_jsonl = Path(self.select_replay_jsonl)
         self.max_holdout_candidates = validate_max_holdout_candidates(

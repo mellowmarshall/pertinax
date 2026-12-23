@@ -55,8 +55,17 @@ pub fn open_tab_opts(d: &mut dyn Driver, url: &str, allow: &[String], keep_visib
     if keep_visible {
         args["keepVisible"] = json!(true);
     }
-    if !allow.is_empty() {
-        args["allowedOrigins"] = json!(allow);
+    let web_allow: Vec<&str> = if allow.iter().any(|s| s.trim() == "*") {
+        Vec::new()
+    } else {
+        allow
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty() && !s.to_ascii_lowercase().starts_with("app://"))
+            .collect()
+    };
+    if !web_allow.is_empty() {
+        args["allowedOrigins"] = json!(web_allow);
     }
     let out = d.call("navigate", args, 30_000).map_err(|e| e.to_string())?;
     if out.is_error {
@@ -203,7 +212,7 @@ pub fn dispatch(d: &mut dyn Driver, tab: &str, a: Act<'_>, before_url: Option<&s
             }
             "scroll"
         }
-        Verb::Wait | Verb::AssertUrl | Verb::AssertDom => {
+        Verb::Wait | Verb::AssertUrl | Verb::AssertDom | Verb::LaunchApp | Verb::FocusApp | Verb::OpenUrl => {
             return Readback { ok: false, error: Some("not an action verb".into()), ..Readback::default() };
         }
     };
@@ -336,5 +345,23 @@ mod tests {
         assert!(rb.timed_out && !rb.ok);
         let rb = readback(Err(ClientError::Timeout), None);
         assert!(rb.timed_out);
+    }
+
+    struct CaptureDriver(Option<Value>);
+    impl Driver for CaptureDriver {
+        fn call(&mut self, _tool: &str, args: Value, _timeout_ms: u64) -> Result<ToolOutput, ClientError> {
+            self.0 = Some(args);
+            Ok(ToolOutput { text: String::new(), structured: Some(json!({"tab": "7", "url": "https://httpbin.org/"})), is_error: false })
+        }
+    }
+
+    #[test]
+    fn open_tab_filters_desktop_and_star_origins() {
+        let mut d = CaptureDriver(None);
+        open_tab_opts(&mut d, "https://httpbin.org/", &["https://httpbin.org".into(), "app://org.gnome.calculator".into()], false).unwrap();
+        assert_eq!(d.0.unwrap()["allowedOrigins"], json!(["https://httpbin.org"]));
+        let mut d2 = CaptureDriver(None);
+        open_tab_opts(&mut d2, "https://httpbin.org/", &["*".into(), "app://gnome-calculator".into()], false).unwrap();
+        assert!(d2.0.unwrap().get("allowedOrigins").is_none());
     }
 }

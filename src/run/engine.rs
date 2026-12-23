@@ -7,6 +7,7 @@ use crate::browse::act::{self, Driver, Readback};
 use crate::browse::activate::Activation;
 use crate::browse::overlay::{self, TrailState};
 use crate::browse::snapshot::Snapshot;
+use crate::desktop::cua::CuaDesktop;
 use crate::dom::diff::{self, Outcome, SnapshotDiff};
 use crate::grammar::step::{Plan, Step, TargetSpec, Verb};
 use crate::handoff::packet::{self, HintEncoder, Packet, PacketInput};
@@ -30,13 +31,14 @@ pub struct Engine<'a> {
     pub auto_accept: bool,
     pub policy: Policy,
     pub visual: Option<&'a mut dyn VisualTier>,
+    pub desktop: Option<CuaDesktop>,
     pub max_retries: u8,
     pub retry_settle_ms: u64,
     pub overlay: bool,
     pub foreground: bool,
     pub brain_summary: Option<String>,
     pub overlay_hold_ms: u64,
-    tab: String,
+    pub(super) tab: String,
     url: Option<String>,
     opened: bool,
     truncated: bool,
@@ -45,6 +47,7 @@ pub struct Engine<'a> {
     last_snap: Option<Snapshot>,
     pending_poll: Option<overlay::ControlPoll>,
     trail: Option<TrailSession>,
+    pub(super) active_surface: surface::ActiveSurface,
 }
 
 type StepOk = (Outcome, Option<String>, Option<Readback>, Option<SnapshotDiff>);
@@ -75,6 +78,7 @@ impl<'a> Engine<'a> {
             auto_accept: false,
             policy,
             visual: None,
+            desktop: None,
             max_retries: 0,
             retry_settle_ms: retry::SETTLE_MS,
             overlay: false,
@@ -90,6 +94,7 @@ impl<'a> Engine<'a> {
             last_snap: None,
             pending_poll: None,
             trail: None,
+            active_surface: surface::ActiveSurface::None,
         }
     }
 
@@ -105,20 +110,32 @@ impl<'a> Engine<'a> {
         self.foreground = plan.foreground;
         self.brain_summary = plan.brain_summary.clone();
         self.overlay_hold_ms = plan.overlay_hold();
-        match (&plan.tab, &plan.url) {
-            (Some(t), _) => {
+        match (&plan.tab, &plan.url, &plan.app) {
+            (Some(t), _, _) => {
                 self.tab = t.clone();
                 self.url = act::current_url(self.driver, t);
+                self.active_surface = surface::ActiveSurface::Web;
                 Ok(())
             }
-            (None, Some(u)) => {
+            (None, Some(u), _) => {
                 let (tab, url) = act::open_tab_opts(self.driver, u, &self.allow_origins, self.foreground)?;
                 self.tab = tab;
                 self.opened = true;
                 self.url = Some(url);
+                self.active_surface = surface::ActiveSurface::Web;
                 Ok(())
             }
-            (None, None) => Err("plan needs `url` or `tab`".into()),
+            (None, None, Some(app)) => {
+                let d = self.desktop.as_ref().ok_or("desktop AT-SPI socket unavailable")?;
+                let win = match d.find_window(app)? {
+                    Some(w) => w,
+                    None => d.launch_app(app, 8_000)?,
+                };
+                self.active_surface = surface::ActiveSurface::Desktop(win);
+                Ok(())
+            }
+            (None, None, None) if plan.steps.first().is_some_and(|s| s.verb.is_surface_switch()) => Ok(()),
+            (None, None, None) => Err("plan needs `url`, `tab`, `app`, or a leading open_url/launch_app/focus_app step".into()),
         }
     }
 
@@ -136,9 +153,15 @@ impl<'a> Engine<'a> {
             report.error = Some(crate::ledger::redact::scrub_urls(&e));
             return report;
         }
-        report.tab = Some(self.tab.clone());
+        report.tab = (!self.tab.is_empty()).then(|| self.tab.clone());
         report.mode = self.mode();
         self.run_steps(plan, &mut report);
+        if !self.tab.is_empty() {
+            report.tab = Some(self.tab.clone());
+        }
+        if report.mode == Mode::Shadow {
+            report.mode = self.mode();
+        }
         report.ledger = self.ledger.as_ref().map(|l| l.path.display().to_string());
         report
     }
@@ -148,7 +171,7 @@ impl<'a> Engine<'a> {
         let mut attempt = 0u8;
         let (mut ctx, result) = loop {
             self.refresh_url();
-            let mut ctx = StepCtx { pre_url: self.url.clone(), mode: Some(self.mode()), bundle_id: self.policy.bundle_id.clone(), ..StepCtx::default() };
+            let mut ctx = StepCtx { pre_url: self.url.clone(), mode: Some(self.mode()), bundle_id: self.policy.bundle_id.clone(), surface: Some("web_dom"), ..StepCtx::default() };
             let result = self.execute(step, &mut ctx);
             let result = self.visual_fallback(step, result, &mut ctx);
             let retry = match &result {
@@ -466,6 +489,7 @@ impl<'a> Engine<'a> {
 
 mod control;
 mod scope;
+pub mod surface;
 mod visual_step;
 
 #[cfg(test)]
