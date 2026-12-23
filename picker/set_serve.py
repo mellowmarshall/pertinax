@@ -64,3 +64,35 @@ class SetRunner:
         if not torch.isfinite(logits).all():
             raise RuntimeError("non-finite logits from set model")
         return relative_scores([float(x) for x in logits.tolist()])
+
+    @torch.inference_mode()
+    def score_batch(
+        self,
+        items: list[tuple[str, list[str], str | None]],
+        guard: Callable[[], contextlib.AbstractContextManager[Any]],
+    ) -> list[tuple[list[float], list[float], float]]:
+        results: list[tuple[list[float], list[float], float]] = [([], [], 1.0)] * len(items)
+        active = [(idx, q, cands, verb) for idx, (q, cands, verb) in enumerate(items) if cands]
+        if not active:
+            return results
+        pairs: list[list[str]] = []
+        sizes: list[int] = []
+        for _, q, cands, verb in active:
+            pairs.extend(format_pairs(q, cands, self.specials, self.model.cfg, within=None, verb=verb))
+            sizes.append(len(cands))
+        chunks, restore = collate_pairs(
+            pairs,
+            self.tok,
+            self.model.cfg.max_length,
+            self.pairs_per_chunk,
+            tight_buckets=self.tight_buckets,
+        )
+        with guard():
+            moved = [(ids.to(self.device), mask if self.use_gpu else mask.to(self.device)) for ids, mask in chunks]
+            logits = self.model(moved, restore.to(self.device), sizes, use_triton=self.use_gpu)[0].float().cpu()
+        if not torch.isfinite(logits).all():
+            raise RuntimeError("non-finite logits from set model")
+        for row_idx, (orig_idx, _, _, _) in enumerate(active):
+            row = logits[row_idx, : sizes[row_idx] + 1].tolist()
+            results[orig_idx] = relative_scores([float(x) for x in row])
+        return results

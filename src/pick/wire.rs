@@ -37,10 +37,32 @@ pub struct PickResponse {
     pub latency_ms: Option<f64>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct BatchQuery<'a> {
+    pub query: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verb: Option<&'a str>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct BatchPickRequest<'a> {
+    candidates: Vec<WireCandidate<'a>>,
+    queries: Vec<BatchQuery<'a>>,
+    mode: &'a str,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct BatchPickResponse {
+    results: Vec<PickResponse>,
+}
+
 pub trait Picker {
     fn pick(&mut self, query: &str, cands: &[Candidate]) -> Result<PickResponse, String>;
     fn pick_with_verb(&mut self, query: &str, _verb: Option<&str>, cands: &[Candidate]) -> Result<PickResponse, String> {
         self.pick(query, cands)
+    }
+    fn pick_batch(&mut self, queries: &[BatchQuery<'_>], cands: &[Candidate]) -> Result<Vec<PickResponse>, String> {
+        queries.iter().map(|q| self.pick_with_verb(q.query, q.verb, cands)).collect()
     }
     fn name(&self) -> String;
 }
@@ -96,6 +118,24 @@ impl Picker for SocketPicker {
         let body = serde_json::to_vec(&req).map_err(|e| e.to_string())?;
         let raw = post(&self.path, "/v1/pick", &body, self.timeout)?;
         serde_json::from_slice(&raw).map_err(|e| format!("bad picker body: {e}"))
+    }
+
+    fn pick_batch(&mut self, queries: &[BatchQuery<'_>], cands: &[Candidate]) -> Result<Vec<PickResponse>, String> {
+        if queries.is_empty() {
+            return Ok(Vec::new());
+        }
+        let req = BatchPickRequest {
+            candidates: cands.iter().map(|c| WireCandidate { id: &c.id, text: c.serialized() }).collect(),
+            queries: queries.to_vec(),
+            mode: &self.mode,
+        };
+        let body = serde_json::to_vec(&req).map_err(|e| e.to_string())?;
+        let raw = post(&self.path, "/v1/pick_batch", &body, self.timeout)?;
+        let resp: BatchPickResponse = serde_json::from_slice(&raw).map_err(|e| format!("bad batch picker body: {e}"))?;
+        if resp.results.len() != queries.len() {
+            return Err(format!("picker batch size mismatch: expected {}, got {}", queries.len(), resp.results.len()));
+        }
+        Ok(resp.results)
     }
 
     fn name(&self) -> String {

@@ -392,6 +392,40 @@ impl GnomeDesktop {
             _ => Err(format!("verb {} unsupported on native GNOME desktop", verb.as_str())),
         }
     }
+
+    pub fn run_actions(&self, win: &DesktopWindow, actions: &[(Verb, Option<String>, Option<String>)]) -> Result<Value, String> {
+        if actions.is_empty() {
+            return Ok(json!({"ok": true, "completed": 0, "results": []}));
+        }
+        let _ = self.activate_window(win.window_id);
+        let mut steps: Vec<Value> = Vec::with_capacity(actions.len() * 4);
+        for (verb, token, value) in actions {
+            match verb {
+                Verb::Click => {
+                    let idx: u64 = token.as_deref().ok_or("click needs element index")?.parse().map_err(|_| "invalid element index")?;
+                    steps.push(json!({"tool": "click_atspi_element", "args": {"index": idx, "prefer_semantic": false, "button": "left"}}));
+                }
+                Verb::Fill | Verb::Select => {
+                    let idx: u64 = token.as_deref().ok_or("fill needs element index")?.parse().map_err(|_| "invalid element index")?;
+                    let val = value.as_deref().ok_or("fill needs value")?;
+                    steps.push(json!({"tool": "click_atspi_element", "args": {"index": idx, "prefer_semantic": false, "button": "left"}}));
+                    steps.push(json!({"tool": "wait", "args": {"ms": 20}}));
+                    steps.push(json!({"tool": "press_key", "args": {"window_id": win.window_id, "keys": "ctrl+a"}}));
+                    if val.len() <= 80 && val.chars().all(|c| c.is_ascii() && !c.is_control()) {
+                        steps.push(json!({"tool": "type_text", "args": {"window_id": win.window_id, "text": val, "delay_ms": 2}}));
+                    } else {
+                        steps.push(json!({"tool": "paste_text", "args": {"window_id": win.window_id, "text": val, "restore_clipboard": true}}));
+                    }
+                }
+                Verb::Press => {
+                    let key = value.as_deref().ok_or("press needs key")?;
+                    steps.push(json!({"tool": "press_key", "args": {"window_id": win.window_id, "keys": key}}));
+                }
+                _ => return Err(format!("verb {} unsupported in desktop batch", verb.as_str())),
+            }
+        }
+        self.call("run_steps", json!({"steps": steps, "stop_on_error": true}), CALL_TIMEOUT)
+    }
 }
 
 #[cfg(test)]

@@ -485,6 +485,7 @@ impl<'a> Engine<'a> {
     }
 }
 
+mod batch;
 mod control;
 mod scope;
 pub mod surface;
