@@ -76,6 +76,25 @@ impl Snapshot {
         self.lines.iter().any(|l| l.to_lowercase().contains(&n))
     }
 
+    pub fn has_exact_name(&self, needle: &str) -> bool {
+        let n = needle.trim();
+        !n.is_empty() && self.elements.iter().any(|e| e.name.eq_ignore_ascii_case(n))
+    }
+
+    pub fn merge_elements(&mut self, extra: Snapshot) {
+        for mut el in extra.elements {
+            if !self.elements.iter().any(|e| e.ref_id == el.ref_id) {
+                el.order = self.elements.len();
+                self.elements.push(el);
+            }
+        }
+        for line in extra.lines {
+            if !self.lines.iter().any(|l| l == &line) {
+                self.lines.push(line);
+            }
+        }
+    }
+
     pub fn interactive_count(&self) -> usize {
         self.elements.len()
     }

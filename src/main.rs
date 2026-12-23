@@ -31,6 +31,7 @@ const USAGE: &str = "usage:
   domstep mcp
   domstep snapshot <url> [--query TEXT] [--verb VERB] [--within TEXT]
   domstep run <plan.toml|plan.json> [--auto-accept] [--allow ORIGIN]... [--keep-tab] [--retries N] [--overlay] [--foreground] [--brain-summary TEXT] [--overlay-hold MS]
+  domstep overlay <tab> [--state thinking|active|paused|done|confirm|stopped|clear] [--text TEXT] [--step LABEL]
   domstep bench <url> [--iterations N] [--query TEXT]
   domstep bench-suite --dir DIR [--shadow] [--auto-accept] [--lexical]
   domstep visual-check
@@ -124,6 +125,18 @@ fn cmd_run(a: &Args) -> Result<ExitCode, String> {
     })
 }
 
+fn cmd_overlay(a: &Args) -> Result<(), String> {
+    let tab = a.positional.first().ok_or(USAGE)?;
+    let state = a.get("state").unwrap_or("thinking");
+    if !["thinking", "active", "paused", "done", "confirm", "stopped", "clear", "visual"].contains(&state) {
+        return Err(format!("invalid --state `{state}`; use thinking, active, paused, done, confirm, stopped, visual, or clear"));
+    }
+    let mut client = BrowseClient::spawn().map_err(|e| e.to_string())?;
+    browse::overlay::set_status(&mut client, tab, state, a.get("text"), a.get("step"))?;
+    print_json(&serde_json::json!({"ok": true, "tab": tab, "state": state}));
+    Ok(())
+}
+
 fn cmd_bench(a: &Args) -> Result<(), String> {
     let url = a.positional.first().ok_or(USAGE)?;
     let n = a.get("iterations").and_then(|v| v.parse().ok()).unwrap_or(20);
@@ -156,6 +169,7 @@ fn main() -> ExitCode {
         "mcp" => return cmd_mcp(),
         "snapshot" => cmd_snapshot(&a).map(|_| ExitCode::SUCCESS),
         "run" => cmd_run(&a),
+        "overlay" => cmd_overlay(&a).map(|_| ExitCode::SUCCESS),
         "bench" => cmd_bench(&a).map(|_| ExitCode::SUCCESS),
         "bench-suite" => bench_suite::cli(&a),
         "visual-check" => cmd_visual_check(),

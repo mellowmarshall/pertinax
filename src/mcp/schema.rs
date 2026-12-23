@@ -41,9 +41,9 @@ pub fn tools() -> Value {
     run_props["auto_accept"] = json!({"type": "boolean", "description": "Act on picked query targets without escalation, only on allow_origins (default false: shadow mode)"});
     run_props["max_retries"] = json!({"type": "integer", "minimum": 0, "maximum": 3, "default": 0, "description": "Optional retries for no_effect/contradicted in auto_accept mode; transient moving/stale DOM targets always recalc once"});
     run_props["close_tab"] = json!({"type": "boolean"});
-    run_props["overlay"] = json!({"type": "boolean", "description": "Paint closed-Shadow-DOM top-5 HUD, target glow, and brain summary panel"});
+    run_props["overlay"] = json!({"type": "boolean", "description": "Paint subtitle-style bottom scrim step trail, target glow, and Pause/Stop/Steer controls"});
     run_props["foreground"] = json!({"type": "boolean", "description": "Open new tab with keepVisible=true"});
-    run_props["brain_summary"] = json!({"type": "string", "description": "Summary text shown in the overlay brain section"});
+    run_props["brain_summary"] = json!({"type": "string", "description": "Summary/thinking text shown in the overlay scrim"});
     run_props["overlay_hold_ms"] = json!({"type": "integer", "minimum": 0, "maximum": 10000, "default": 250});
     let mut resolve_props = page;
     resolve_props["verb"] = json!({"type": "string", "enum": ["click", "fill", "select", "press"]});
@@ -69,6 +69,16 @@ pub fn tools() -> Value {
                 "label": {"type": "string", "enum": ["correct", "wrong_target", "should_escalate", "should_not_escalate"]},
                 "correct_ref": {"type": "string"}
             }, "required": ["run_id", "step_index", "label"]}
+        },
+        {
+            "name": "web_overlay",
+            "description": "Update the bottom subtitle scrim status and live thinking text on a browse tab.",
+            "inputSchema": {"type": "object", "properties": {
+                "tab": {"type": "string"},
+                "state": {"type": "string", "enum": ["thinking", "active", "paused", "done", "confirm", "stopped", "visual", "clear"], "default": "thinking"},
+                "text": {"type": "string", "description": "Live LLM thinking/output text shown in the scrim"},
+                "step": {"type": "string", "description": "Optional active step label"}
+            }, "required": ["tab"]}
         }
     ])
 }
@@ -86,8 +96,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn exposes_three_tools_with_schemas() {
-        assert_eq!(tool_names(), vec!["web_run", "web_resolve", "web_feedback"]);
+    fn exposes_four_tools_with_schemas() {
+        assert_eq!(tool_names(), vec!["web_run", "web_resolve", "web_feedback", "web_overlay"]);
         for t in tools().as_array().unwrap() {
             assert_eq!(t["inputSchema"]["type"], "object");
         }

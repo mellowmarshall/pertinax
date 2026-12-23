@@ -18,6 +18,8 @@ pub enum Reason {
     Timeout,
     ToolError,
     ShadowHold,
+    UserStopped,
+    UserSteer,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -46,13 +48,15 @@ impl Reason {
             Reason::Timeout => "timeout",
             Reason::ToolError => "tool_error",
             Reason::ShadowHold => "shadow_hold",
+            Reason::UserStopped => "user_stopped",
+            Reason::UserSteer => "user_steer",
         }
     }
 
     pub fn route(self) -> Route {
         match self {
             Reason::OpaqueSurface => Route::Visual,
-            Reason::Challenge | Reason::ConfirmRequired => Route::Human,
+            Reason::Challenge | Reason::ConfirmRequired | Reason::UserStopped => Route::Human,
             _ => Route::Brain,
         }
     }
@@ -75,6 +79,8 @@ impl Reason {
             Reason::Timeout,
             Reason::ToolError,
             Reason::ShadowHold,
+            Reason::UserStopped,
+            Reason::UserSteer,
         ]
     }
 }

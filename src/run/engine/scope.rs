@@ -1,0 +1,102 @@
+use super::{Engine, Halt, halt};
+use crate::browse::act::{self, Scope};
+use crate::browse::snapshot::Snapshot;
+use crate::dom::diff::{self, Outcome, SnapshotDiff};
+use crate::grammar::step::{Step, TargetSpec, Verb};
+use crate::ledger::redact::strip_url;
+use crate::run::escalate::Reason;
+
+impl Engine<'_> {
+    pub(super) fn snapshot(&mut self) -> Result<Snapshot, Box<Halt>> {
+        let res = match act::snapshot(self.driver, &self.tab) {
+            Ok(ok) => Ok(ok),
+            Err(e) if super::is_transient_snapshot_err(&e) => {
+                if self.retry_settle_ms > 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(self.retry_settle_ms));
+                }
+                act::snapshot(self.driver, &self.tab)
+            }
+            Err(e) => Err(e),
+        };
+        let (s, raw) = res.map_err(|e| Box::new(Halt { page_text: Some(e), ..Halt::new(Reason::ToolError, "snapshot failed".to_string()) }))?;
+        self.truncated = act::truncated(&raw);
+        self.has_collapsed = act::has_collapsed(&raw);
+        Ok(s)
+    }
+
+    pub(super) fn scope_for<'s>(&self, step: &'s Step, full: &Snapshot) -> Option<Scope<'s>> {
+        let has_within = |w: &str| full.elements.iter().any(|e| e.ancestor.to_lowercase().contains(&w.to_lowercase()));
+        match step.target.as_ref()? {
+            TargetSpec::Ref(r) if full.by_ref(r).is_none() => Some(Scope::Ref(r)),
+            TargetSpec::Query { within: Some(w), .. } if self.truncated && !has_within(w) => Some(Scope::Find(w)),
+            TargetSpec::Query { text, .. } if !full.contains_text(text) => Some(Scope::Find(text)),
+            TargetSpec::Query { text, .. } if self.has_collapsed && !full.has_exact_name(text) => Some(Scope::Find(text)),
+            _ => None,
+        }
+    }
+
+    pub(super) fn scoped<'s>(&mut self, step: &'s Step, full: &Snapshot) -> Option<(Scope<'s>, Snapshot)> {
+        let scope = self.scope_for(step, full)?;
+        let merge_needed = matches!((&scope, step.target.as_ref()), (Scope::Find(t), Some(TargetSpec::Query { text, .. })) if t == text && full.contains_text(text) && self.has_collapsed);
+        let found = act::scoped_snapshot(self.driver, &self.tab, &scope).filter(|s| !s.elements.is_empty())?;
+        if merge_needed {
+            let mut merged = full.clone();
+            merged.merge_elements(found);
+            Some((scope, merged))
+        } else {
+            Some((scope, found))
+        }
+    }
+
+    pub(super) fn observe(&mut self, before: &Snapshot, scoped: Option<&(Scope<'_>, Snapshot)>, truncated: bool, urls: (Option<&str>, Option<&str>)) -> Result<(Snapshot, SnapshotDiff), Box<Halt>> {
+        let mut after = self.snapshot()?;
+        let mut d = diff::diff(before, &after, urls.0, urls.1);
+        if d.is_empty()
+            && truncated
+            && let Some((scope, sb)) = scoped
+            && let Some(sa) = act::scoped_snapshot(self.driver, &self.tab, scope)
+        {
+            let sd = diff::diff(sb, &sa, urls.0, urls.1);
+            if !sd.is_empty() {
+                d = sd;
+                after.lines.extend(sa.lines);
+            }
+        }
+        Ok((after, d))
+    }
+
+    pub(super) fn assert(&mut self, step: &Step, value: Option<&str>) -> Result<Outcome, Box<Halt>> {
+        let expect = step.expect();
+        match step.verb {
+            Verb::Wait => {
+                let text = expect.text.as_deref().or(value);
+                let rb = act::wait_for(self.driver, &self.tab, text, expect.url.as_deref(), step.timeout());
+                if rb.timed_out || !rb.ok {
+                    let r = if rb.timed_out { Reason::Timeout } else { Reason::ToolError };
+                    return Err(Box::new(Halt { page_text: rb.error, ..Halt::new(r, "wait failed".to_string()) }));
+                }
+                if let Some(u) = rb.url {
+                    self.url = Some(u);
+                }
+                Ok(Outcome::Confirmed)
+            }
+            Verb::AssertUrl => {
+                let want = expect.url.as_deref().or(value).unwrap_or_default().to_string();
+                let now = self.url.clone().ok_or_else(|| halt(Reason::ToolError, "could not read url"))?;
+                if diff::url_matches(&now, &want) {
+                    Ok(Outcome::Confirmed)
+                } else {
+                    Err(Box::new(Halt::new(Reason::Contradicted, format!("url is {}", strip_url(&now)))))
+                }
+            }
+            _ => {
+                let snap = self.snapshot()?;
+                let holds = match value {
+                    Some(v) if expect.is_empty() => snap.contains_text(v),
+                    _ => diff::expect_holds(&expect, &snap, self.url.as_deref()).unwrap_or(false),
+                };
+                if holds { Ok(Outcome::Confirmed) } else { Err(halt(Reason::Contradicted, "dom assertion failed")) }
+            }
+        }
+    }
+}

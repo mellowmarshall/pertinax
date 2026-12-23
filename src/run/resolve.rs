@@ -78,9 +78,66 @@ pub fn pre_snapshot_confirm(step: &Step) -> Option<Box<Halt>> {
     confirm::check(step.verb, a, None).map(|h| Halt::confirm(h, &[]))
 }
 
+pub fn resolve_targetless_search_enter(d: &mut dyn Driver, tab: &str, step: &Step, last_filled_search: bool) -> bool {
+    if step.verb != Verb::Press || step.target.is_some() {
+        return false;
+    }
+    let is_enter = matches!(&step.value, Some(ValueSpec::Literal(k)) if confirm::is_enter_key(k));
+    if !is_enter {
+        return false;
+    }
+    let Some(meta) = act::active_field_meta(d, tab) else {
+        return false;
+    };
+    if confirm::check_field(Ask::default(), &meta).is_some() {
+        return false;
+    }
+    let any_destructive = [&meta.label, &meta.name, &meta.id, &meta.form_action]
+        .into_iter()
+        .any(|s| confirm::detect_text(s).is_some());
+    if any_destructive {
+        return false;
+    }
+    confirm::is_safe_search_meta(&meta) || last_filled_search
+}
+
+pub fn is_search_fill(d: &mut dyn Driver, tab: &str, step: &Step, ref_id: Option<&str>, cands: &[Candidate]) -> bool {
+    if step.verb != Verb::Fill {
+        return false;
+    }
+    let a = ask(step, false);
+    if let Some(r) = ref_id
+        && let Some(c) = cands.iter().find(|c| c.id == r)
+        && confirm::is_safe_search_target(a, as_target(c))
+    {
+        return true;
+    }
+    ref_id
+        .and_then(|r| act::field_meta(d, tab, r))
+        .is_some_and(|m| confirm::is_safe_search_meta(&m))
+}
+
 fn post_pick_confirm(d: &mut dyn Driver, tab: &str, step: &Step, c: &Candidate, cands: &[Candidate]) -> Option<Box<Halt>> {
     let a = ask(step, true);
-    if let Some(h) = confirm::check(step.verb, a, Some(as_target(c))) {
+    let hit = confirm::check(step.verb, a, Some(as_target(c)));
+    if step.verb == Verb::Press && a.key.is_some_and(confirm::is_activation_key) && confirm::is_input_role(&c.role) {
+        let meta = act::field_meta(d, tab, &c.id);
+        if let Some(ref m) = meta
+            && let Some(fh) = confirm::check_field(a, m)
+        {
+            return Some(Halt::confirm(fh, cands));
+        }
+        if let Some(ref h) = hit {
+            let safe_unknown_form = h.source == "activation_in_input"
+                && h.term == "unknown form"
+                && meta.as_ref().is_some_and(confirm::is_safe_search_meta);
+            if !safe_unknown_form {
+                return Some(Halt::confirm(h.clone(), cands));
+            }
+        }
+        return None;
+    }
+    if let Some(h) = hit {
         return Some(Halt::confirm(h, cands));
     }
     if step.verb != Verb::Fill {
@@ -122,7 +179,17 @@ pub fn resolve(d: &mut dyn Driver, tab: &str, snap: &Snapshot, step: &Step, pick
     if let Some(h) = cands
         .iter()
         .filter(|c| c.lexical >= CONFIRM_LEXICAL_FLOOR)
-        .find_map(|c| confirm::check(step.verb, a, Some(as_target(c))))
+        .find_map(|c| {
+            let hit = confirm::check(step.verb, a, Some(as_target(c)))?;
+            if step.verb == Verb::Press
+                && hit.source == "activation_in_input"
+                && hit.term == "unknown form"
+                && act::field_meta(d, tab, &c.id).is_some_and(|m| confirm::is_safe_search_meta(&m))
+            {
+                return None;
+            }
+            Some(hit)
+        })
     {
         return Err(Halt::confirm(h, &cands));
     }

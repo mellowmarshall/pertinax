@@ -64,6 +64,24 @@ pub fn diff(before: &Snapshot, after: &Snapshot, before_url: Option<&str>, after
     SnapshotDiff { added, removed, url_changed }
 }
 
+const FILE_EXTS: &[&str] = &[
+    "html", "htm", "xhtml", "shtml", "php", "asp", "aspx", "jsp", "jspx", "cfm", "cgi", "json", "xml", "txt", "pdf", "csv", "svg", "png", "jpg", "jpeg", "webp",
+];
+
+fn looks_like_file(s: &str) -> bool {
+    s.rsplit_once('.')
+        .is_some_and(|(stem, ext)| !stem.is_empty() && FILE_EXTS.iter().any(|e| e.eq_ignore_ascii_case(ext)))
+}
+
+fn path_has_segment(path: &str, seg: &str) -> bool {
+    let trimmed = seg.trim_matches('/');
+    if trimmed.is_empty() {
+        return path == "/";
+    }
+    let needle = format!("/{trimmed}");
+    path == needle || path.starts_with(&format!("{needle}/")) || path.ends_with(&needle) || path.contains(&format!("{needle}/"))
+}
+
 pub fn url_matches(url: &str, want: &str) -> bool {
     let want = want.trim();
     let Some(live) = parse_origin(url).filter(Origin::is_web) else {
@@ -83,15 +101,18 @@ pub fn url_matches(url: &str, want: &str) -> bool {
     }
     let path = path_of(url);
     if want.starts_with('/') {
-        return path.starts_with(want);
+        return path.starts_with(want) || path_has_segment(&path, want);
     }
     let (host, rest) = want.split_once('/').unwrap_or((want, ""));
-    if host.contains('.') {
+    if host.contains('.') && !(rest.is_empty() && looks_like_file(host)) {
         let host = host.to_ascii_lowercase();
         let on_host = live.host == host || live.host.ends_with(&format!(".{host}"));
         return on_host && (rest.is_empty() || path_prefix(&path, &format!("/{}", rest.trim_end_matches('/'))));
     }
-    !want.contains('/') && path.contains(want)
+    if want.contains('/') || looks_like_file(want) {
+        return path_has_segment(&path, want);
+    }
+    path.contains(want)
 }
 
 fn path_prefix(path: &str, prefix: &str) -> bool {
@@ -237,5 +258,19 @@ mod tests {
         let rb = Readback { ok: true, url_changed: true, ..Readback::default() };
         let e = Expect { url: Some("/next".into()), ..Expect::default() };
         assert_eq!(classify(Verb::Click, &e, &d, &rb, &a, Some("http://h/next.html")), Outcome::Confirmed);
+    }
+
+    #[test]
+    fn url_matching_handles_nested_segments_and_filenames() {
+        assert!(url_matches("https://github.com/encode/httpx/issues", "/issues"));
+        assert!(url_matches("https://github.com/encode/httpx/issues/", "/issues/"));
+        assert!(url_matches("https://github.com/encode/httpx/issues/42", "/issues"));
+        assert!(url_matches("https://github.com/encode/httpx/issues", "encode/httpx/issues"));
+        assert!(!url_matches("https://github.com/encode/httpx/myissues", "/issues"));
+        assert!(url_matches("https://docs.python.org/3/search.html?q=dataclass", "search.html"));
+        assert!(!url_matches("https://docs.python.org/3/index.html?q=search.html", "search.html"));
+        assert!(url_matches("https://books.toscrape.com/catalogue/book_1/index.html", "catalogue/"));
+        assert!(url_matches("https://books.toscrape.com/catalogue/book_1/index.html", "catalogue/book_1"));
+        assert!(!url_matches("https://books.toscrape.com/mycatalogue/book_1/index.html", "catalogue/"));
     }
 }
