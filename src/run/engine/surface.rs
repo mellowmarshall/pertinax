@@ -153,7 +153,7 @@ impl Engine<'_> {
         };
         let (tab, final_url) = act::open_tab_opts(self.driver, url, &self.allow_origins, self.foreground)?;
         if self.foreground && let Some(d) = self.desktop.clone() {
-            let deadline = Instant::now() + Duration::from_millis(800);
+            let deadline = Instant::now() + Duration::from_millis(2_000);
             while Instant::now() < deadline {
                 if let Ok(ws) = d.list_windows()
                     && let Some(w) = ws.into_iter().find(|w| {
@@ -195,11 +195,17 @@ impl Engine<'_> {
         };
         match step.verb {
             Verb::OpenUrl => {
-                let res = self.open_and_raise_web(&val);
+                let res = if !self.tab.is_empty() {
+                    if matches!(self.active_surface, ActiveSurface::Desktop(_)) {
+                        self.raise_web_window();
+                    }
+                    act::navigate_tab(self.driver, &self.tab, &val).map(|url| (self.tab.clone(), url))
+                } else {
+                    self.open_and_raise_web(&val).inspect(|_| self.opened = true)
+                };
                 match res {
                     Ok((tab, url)) => {
                         self.tab = tab.clone();
-                        self.opened = true;
                         self.url = Some(url.clone());
                         self.active_surface = ActiveSurface::Web;
                         let mode = self.mode();

@@ -82,6 +82,16 @@ pub fn open_tab_opts(d: &mut dyn Driver, url: &str, allow: &[String], keep_visib
     Ok((tab, final_url))
 }
 
+pub fn navigate_tab(d: &mut dyn Driver, tab: &str, url: &str) -> Result<String, String> {
+    let args = json!({"tab": tab, "url": url, "waitUntil": "settle"});
+    let out = d.call("navigate", args, 30_000).map_err(|e| e.to_string())?;
+    if out.is_error {
+        return Err(out.text);
+    }
+    let s = out.structured.unwrap_or(Value::Null);
+    Ok(s["url"].as_str().unwrap_or(url).to_string())
+}
+
 pub fn close_tab(d: &mut dyn Driver, tab: &str) {
     let _ = d.call("tabs", json!({"action": "close", "tab": tab}), 5_000);
 }
@@ -367,5 +377,17 @@ mod tests {
         assert!(captured.get("allowedOrigins").is_none());
         assert_eq!(captured["keepVisible"], json!(true));
         assert_eq!(captured["newWindow"], json!(true));
+    }
+
+    #[test]
+    fn navigate_tab_reuses_existing_tab_without_new_window() {
+        let mut d = CaptureDriver(None);
+        let final_url = navigate_tab(&mut d, "7", "https://docs.python.org/3/").unwrap();
+        assert_eq!(final_url, "https://httpbin.org/");
+        let captured = d.0.unwrap();
+        assert_eq!(captured["tab"], json!("7"));
+        assert_eq!(captured["url"], json!("https://docs.python.org/3/"));
+        assert_eq!(captured["waitUntil"], json!("settle"));
+        assert!(captured.get("newWindow").is_none());
     }
 }
