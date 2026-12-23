@@ -1,9 +1,12 @@
 pub const RECT_PROBE: &str = "(e)=>{const r=e.getBoundingClientRect();const vw=window.innerWidth||0,vh=window.innerHeight||0;if(!r||r.width<=1||r.height<=1||r.bottom<=0||r.right<=0||r.top>=vh||r.left>=vw)return null;return {x:r.left,y:r.top,w:r.width,h:r.height};}";
 
+pub const ACTING_JS: &str = "(_el, arg)=>{window.__domstepActing=!!arg;return true;}";
+
 pub const RENDER_JS: &str = r#"(_el, arg)=>{
   if(!arg)return false;
   const rootId='__domstep_overlay_root';
-  const ctrl=window.__domstepCtrl||(window.__domstepCtrl={paused:false,stopped:false,steer:null,steerOpen:false,steerMode:'llm',prevPaused:false});
+  const ctrl=window.__domstepCtrl||(window.__domstepCtrl={paused:false,autoPaused:false,stopped:false,steer:null,steerOpen:false,prevPaused:false,lastHumanTs:0,humanActions:[]});
+  if(!Array.isArray(ctrl.humanActions))ctrl.humanActions=[];
   let host=document.getElementById(rootId);
   if(host&&!host.__domstepShadow){host.remove();host=null;}
   if(!host){
@@ -53,10 +56,6 @@ pub const RENDER_JS: &str = r#"(_el, arg)=>{
       .ds-btn-pause.is-paused:hover{background:rgba(110,231,183,.2);}
       .ds-btn-stop{color:rgba(244,244,245,.66);}
       .ds-btn-stop:hover{background:rgba(242,139,130,.14);border-color:rgba(242,139,130,.24);color:#F28B82;}
-      .ds-seg{display:inline-flex;align-items:center;padding:2px;border-radius:8px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.07);gap:2px;}
-      .ds-pill{appearance:none;border:0;background:transparent;color:rgba(244,244,245,.6);border-radius:6px;padding:4px 10px;font:500 11.5px/1.1 -apple-system,BlinkMacSystemFont,"Inter","Segoe UI",system-ui,sans-serif;cursor:pointer;transition:background .12s,color .12s;}
-      .ds-pill:hover{color:#F4F4F5;}
-      .ds-pill.active{background:rgba(255,255,255,.13);color:#FAFAFA;}
       .ds-input{flex:1;min-width:0;height:34px;padding:0 11px;border-radius:8px;border:1px solid rgba(255,255,255,.1);background:rgba(255,255,255,.05);color:#FAFAFA;font:450 13px/1.2 -apple-system,BlinkMacSystemFont,"Inter","Segoe UI",system-ui,sans-serif;outline:none;transition:border-color .14s,background .14s;}
       .ds-input::placeholder{color:rgba(244,244,245,.36);}
       .ds-input:focus{border-color:rgba(255,255,255,.28);background:rgba(255,255,255,.07);}
@@ -73,24 +72,22 @@ pub const RENDER_JS: &str = r#"(_el, arg)=>{
 
     const drawer=mk('div','display:none;align-self:flex-end;width:min(520px,100%);box-sizing:border-box;background:rgba(16,17,20,.94);backdrop-filter:blur(22px) saturate(160%);-webkit-backdrop-filter:blur(22px) saturate(160%);border:1px solid rgba(255,255,255,.12);border-radius:12px;padding:10px 12px;box-shadow:0 18px 44px rgba(0,0,0,.44),inset 0 1px 0 rgba(255,255,255,.07);pointer-events:auto;color:#F4F4F5;');
     drawer.setAttribute('data-drawer','1');
-    const modeRow=mk('div','display:flex;align-items:center;gap:8px;margin-bottom:9px;');
-    const seg=mk('div',''); seg.className='ds-seg';
-    const llmPill=mk('button','','Steer LLM'); llmPill.className='ds-pill active'; llmPill.setAttribute('data-mode','llm');
-    const stepPill=mk('button','','Run step'); stepPill.className='ds-pill'; stepPill.setAttribute('data-mode','step');
-    seg.append(llmPill,stepPill);
-    const hint=mk('span','margin-left:auto;font-size:11px;color:rgba(244,244,245,.38);letter-spacing:0.01em;','Esc to cancel');
-    modeRow.append(seg,hint);
+    const hdrRow=mk('div','display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;');
+    hdrRow.append(
+      mk('span','font-size:12px;font-weight:560;color:rgba(244,244,245,.86);letter-spacing:-0.005em;','Steer model'),
+      mk('span','font-size:11px;color:rgba(244,244,245,.38);letter-spacing:0.01em;','Esc to cancel')
+    );
     const inputRow=mk('div','display:flex;align-items:center;gap:6px;');
     const input=document.createElement('input');
     input.type='text';
     input.className='ds-input';
     input.setAttribute('data-steer-input','1');
-    input.placeholder='Tell the model how to continue...';
+    input.placeholder='Tell the model what to do instead...';
     const sendBtn=mk('button','','Send'); sendBtn.className='ds-send'; sendBtn.setAttribute('data-btn','send');
     const cancelBtn=mk('button','','Cancel'); cancelBtn.className='ds-cancel'; cancelBtn.setAttribute('data-btn','cancel');
     inputRow.append(input,sendBtn,cancelBtn);
     const errLine=mk('div','display:none;margin-top:7px;font-size:11.5px;color:#F28B82;'); errLine.setAttribute('data-steer-err','1');
-    drawer.append(modeRow,inputRow,errLine);
+    drawer.append(hdrRow,inputRow,errLine);
 
     const scrim=mk('div','box-sizing:border-box;background:rgba(16,17,20,.88);backdrop-filter:blur(22px) saturate(160%);-webkit-backdrop-filter:blur(22px) saturate(160%);border:1px solid rgba(255,255,255,.11);border-radius:14px;box-shadow:0 18px 44px rgba(0,0,0,.38),inset 0 1px 0 rgba(255,255,255,.08);padding:10px 12px 10px 18px;pointer-events:auto;color:#F4F4F5;');
     scrim.setAttribute('data-scrim','1');
@@ -124,13 +121,6 @@ pub const RENDER_JS: &str = r#"(_el, arg)=>{
     wrap.appendChild(col);
     sr.append(hlLayer,vignette,wrap);
 
-    const syncMode=()=>{
-      const m=ctrl.steerMode||'llm';
-      llmPill.className=m==='llm'?'ds-pill active':'ds-pill';
-      stepPill.className=m==='step'?'ds-pill active':'ds-pill';
-      input.placeholder=m==='llm'?'Tell the model how to continue...':'click "Details" · fill Email = a@b.com · press Enter';
-      sendBtn.textContent=m==='llm'?'Send':'Run';
-    };
     const syncButtons=()=>{
       while(pauseIcon.firstChild)pauseIcon.removeChild(pauseIcon.firstChild);
       pauseIcon.appendChild(ctrl.paused?icPlay():icPause());
@@ -138,34 +128,22 @@ pub const RENDER_JS: &str = r#"(_el, arg)=>{
       pauseBtn.className=ctrl.paused?'ds-btn ds-btn-pause is-paused':'ds-btn ds-btn-pause';
       steerBtn.className=ctrl.steerOpen?'ds-btn ds-btn-steer is-open':'ds-btn ds-btn-steer';
       drawer.style.display=ctrl.steerOpen?'block':'none';
-      syncMode();
     };
     const closeDrawer=(restorePause)=>{
       ctrl.steerOpen=false;
-      if(restorePause)ctrl.paused=!!ctrl.prevPaused;
-      errLine.style.display='none';
-      errLine.textContent='';
-      syncButtons();
+      if(restorePause){ctrl.paused=!!ctrl.prevPaused;if(!ctrl.paused)ctrl.autoPaused=false;}
+      errLine.style.display='none';errLine.textContent='';syncButtons();
     };
     const submitSteer=()=>{
       const text=(input.value||'').trim();
       if(!text)return;
-      ctrl.steer={mode:ctrl.steerMode||'llm',text};
-      input.value='';
-      if((ctrl.steerMode||'llm')==='llm'){ctrl.paused=false;ctrl.steerOpen=false;}
-      errLine.style.display='none';
-      errLine.textContent='';
-      syncButtons();
+      ctrl.steer=text;input.value='';ctrl.paused=false;ctrl.autoPaused=false;ctrl.steerOpen=false;
+      errLine.style.display='none';errLine.textContent='';syncButtons();
     };
-    llmPill.addEventListener('click',()=>{ctrl.steerMode='llm';syncMode();input.focus();});
-    stepPill.addEventListener('click',()=>{ctrl.steerMode='step';syncMode();input.focus();});
     steerBtn.addEventListener('click',()=>{
       if(ctrl.steerOpen){closeDrawer(true);return;}
-      ctrl.prevPaused=!!ctrl.paused;
-      ctrl.paused=true;
-      ctrl.steerOpen=true;
-      syncButtons();
-      input.focus();
+      ctrl.prevPaused=!!ctrl.paused;ctrl.paused=true;ctrl.autoPaused=false;ctrl.steerOpen=true;
+      syncButtons();input.focus();
     });
     cancelBtn.addEventListener('click',()=>closeDrawer(true));
     sendBtn.addEventListener('click',submitSteer);
@@ -175,16 +153,13 @@ pub const RENDER_JS: &str = r#"(_el, arg)=>{
       e.stopPropagation();
     });
     pauseBtn.addEventListener('click',()=>{
-      ctrl.paused=!ctrl.paused;
-      if(!ctrl.paused&&ctrl.steerOpen){ctrl.steerOpen=false;}
+      ctrl.paused=!ctrl.paused;ctrl.autoPaused=false;
+      if(!ctrl.paused&&ctrl.steerOpen)ctrl.steerOpen=false;
       syncButtons();
-      if(host.__domstepApplyStatus)host.__domstepApplyStatus(ctrl.paused?'paused':'active',ctrl.paused?'Paused — click Resume or Steer':null);
+      if(host.__domstepApplyStatus)host.__domstepApplyStatus(ctrl.paused?'paused':'active',ctrl.paused?'Paused — act on the page, steer, or click Resume':null);
     });
     stopBtn.addEventListener('click',()=>{
-      ctrl.stopped=true;
-      ctrl.paused=false;
-      ctrl.steerOpen=false;
-      syncButtons();
+      ctrl.stopped=true;ctrl.paused=false;ctrl.autoPaused=false;ctrl.steerOpen=false;syncButtons();
       if(host.__domstepApplyStatus)host.__domstepApplyStatus('stopped','Stopping after current check…');
     });
     ui={hlLayer,drawer,statusRow,badge,llmOut,strip,steerBtn,pauseBtn,stopBtn,errLine,syncButtons};
@@ -246,6 +221,99 @@ pub const RENDER_JS: &str = r#"(_el, arg)=>{
     };
   }
 
+  if(!window.__domstepListenersBound){
+    window.__domstepListenersBound=true;
+    let lastFillEl=null,lastFillTs=0;
+    const clean=(s)=>String(s||'').replace(/\s+/g,' ').trim().slice(0,80);
+    const inOverlay=(e)=>{
+      const h=document.getElementById(rootId);
+      return !!(h&&e.composedPath&&e.composedPath().includes(h));
+    };
+    const roleOf=(el)=>{
+      if(!el||!el.tagName)return 'element';
+      const r=(el.getAttribute&&el.getAttribute('role')||'').trim().toLowerCase();
+      if(r)return r;
+      const t=el.tagName.toLowerCase(),ty=(el.type||'').toLowerCase();
+      if(t==='a'&&el.getAttribute('href')!==null)return 'link';
+      if(t==='button'||(t==='input'&&['button','submit','reset'].includes(ty)))return 'button';
+      if(t==='input'&&ty==='checkbox')return 'checkbox';
+      if(t==='input'&&ty==='radio')return 'radio';
+      if(t==='select')return 'combobox';
+      if(t==='input'&&ty==='search')return 'searchbox';
+      if(t==='input'||t==='textarea'||el.isContentEditable)return 'textbox';
+      return t;
+    };
+    const nameOf=(el)=>{
+      if(!el||!el.getAttribute)return '';
+      const al=clean(el.getAttribute('aria-label')); if(al)return al;
+      if(el.labels&&el.labels[0]){const l=clean(el.labels[0].textContent);if(l)return l;}
+      const ph=clean(el.getAttribute('placeholder')); if(ph)return ph;
+      const role=roleOf(el);
+      if(['link','button','tab','menuitem'].includes(role)){
+        const tx=clean(el.innerText||el.textContent);if(tx)return tx;
+      }
+      const ti=clean(el.getAttribute('title')); if(ti)return ti;
+      return clean(el.getAttribute('name'));
+    };
+    const ancOf=(el)=>{
+      if(!el||!el.parentElement||!el.parentElement.closest)return '';
+      const box=el.parentElement.closest('dialog,form,fieldset,section,nav,main,tr,[role="dialog"],[role="form"],[role="region"],[role="row"]');
+      if(!box)return '';
+      const al=clean(box.getAttribute('aria-label')); if(al)return al;
+      const hd=box.querySelector&&box.querySelector('legend,h1,h2,h3,h4');
+      return hd?clean(hd.textContent):'';
+    };
+    const record=(verb,el)=>{
+      if(!el)return;
+      const c=window.__domstepCtrl; if(!c)return;
+      const now=Date.now();
+      c.lastHumanTs=now;
+      if(verb==='fill'&&el===lastFillEl&&(now-lastFillTs)<1500)return;
+      if(verb==='fill'){lastFillEl=el;lastFillTs=now;}
+      if(!c.paused){c.paused=true;c.autoPaused=true;}
+      const act={verb,role:roleOf(el),name:nameOf(el),ancestor:ancOf(el),ts_ms:now};
+      if(!Array.isArray(c.humanActions))c.humanActions=[];
+      c.humanActions.push(act);
+      if(c.humanActions.length>20)c.humanActions.splice(0,c.humanActions.length-20);
+      try{sessionStorage.setItem('__domstep_human_v1',JSON.stringify(c.humanActions));}catch(_e){}
+      const h=document.getElementById(rootId);
+      if(h&&h.__domstepUI)h.__domstepUI.syncButtons();
+      if(h&&h.__domstepApplyStatus){
+        const what=act.verb==='click'?(act.name?`Clicked "${act.name}"`:`Clicked ${act.role}`):(act.verb==='fill'?(act.name?`Filled ${act.name}`:'Filled field'):(act.name?`Selected "${act.name}"`:'Selected option'));
+        const tail=c.autoPaused?'Taking over — click Resume or wait 2s':`Paused — recorded ${c.humanActions.length} action(s)`;
+        h.__domstepApplyStatus('paused',`You: ${what} · ${tail}`);
+      }
+    };
+    window.addEventListener('click',(e)=>{
+      if(window.__domstepActing||inOverlay(e))return;
+      const raw=e.target&&e.target.closest?e.target.closest('a,button,input,select,textarea,label,[role],[tabindex]'):e.target;
+      if(!raw)return;
+      const el=(raw.tagName&&raw.tagName.toLowerCase()==='label'&&raw.control)?raw.control:raw;
+      const role=roleOf(el);
+      if(['textbox','searchbox','combobox'].includes(role))return;
+      record('click',el);
+    },true);
+    window.addEventListener('change',(e)=>{
+      if(window.__domstepActing||inOverlay(e))return;
+      const el=e.target; if(!el||!el.tagName)return;
+      const t=el.tagName.toLowerCase(),ty=(el.type||'').toLowerCase();
+      if(t==='select')record('select',el);
+      else if(t==='input'&&['date','datetime-local','time','month','week','color','range','file'].includes(ty))record('fill',el);
+    },true);
+    window.addEventListener('input',(e)=>{
+      if(window.__domstepActing||inOverlay(e))return;
+      const el=e.target; if(!el)return;
+      const t=(el.tagName||'').toLowerCase(),ty=(el.type||'').toLowerCase();
+      if(t==='textarea'||el.isContentEditable||(t==='input'&&!['checkbox','radio','button','submit','reset'].includes(ty)))record('fill',el);
+    },true);
+    const touch=()=>{
+      const c=window.__domstepCtrl;
+      if(c&&c.autoPaused)c.lastHumanTs=Date.now();
+    };
+    window.addEventListener('pointerdown',(e)=>{if(!window.__domstepActing&&!inOverlay(e))touch();},true);
+    window.addEventListener('keydown',(e)=>{if(!window.__domstepActing&&!inOverlay(e))touch();},true);
+  }
+
   host.__domstepLastArg=arg;
   while(ui.hlLayer.firstChild)ui.hlLayer.removeChild(ui.hlLayer.firstChild);
   const st=arg.status||'running';
@@ -259,14 +327,8 @@ pub const RENDER_JS: &str = r#"(_el, arg)=>{
   const effectiveStatus=ctrl.stopped?'stopped':(ctrl.paused?'paused':st);
   host.__domstepApplyStatus(effectiveStatus,arg.llm_text);
 
-  if(arg.steer_error){
-    ui.errLine.textContent=String(arg.steer_error);
-    ui.errLine.style.display='block';
-    ctrl.steerOpen=true;
-    ctrl.paused=true;
-  }else if(!ctrl.steerOpen){
-    ui.errLine.style.display='none';
-  }
+  if(arg.steer_error){ui.errLine.textContent=String(arg.steer_error);ui.errLine.style.display='block';}
+  else if(!ctrl.steerOpen){ui.errLine.style.display='none';}
   ui.syncButtons();
   host.__domstepRenderSteps(arg.steps,arg.active_index);
   return true;
@@ -296,10 +358,13 @@ pub const STATUS_JS: &str = r#"(_el, arg)=>{
 
 pub const POLL_JS: &str = r#"(()=>{
   const c=window.__domstepCtrl;
-  if(!c)return {paused:false,stopped:false,steer:null};
-  const s=c.steer||null;
-  if(s)c.steer=null;
-  return {paused:!!c.paused,stopped:!!c.stopped,steer:s};
+  let stored=[];
+  try{const raw=sessionStorage.getItem('__domstep_human_v1');if(raw){const a=JSON.parse(raw);if(Array.isArray(a))stored=a;}sessionStorage.removeItem('__domstep_human_v1');}catch(_e){}
+  if(!c)return {paused:false,auto_paused:false,stopped:false,steer:null,human_actions:stored,idle_ms:null};
+  const s=c.steer||null; if(s)c.steer=null;
+  const acts=(Array.isArray(c.humanActions)&&c.humanActions.length)?c.humanActions.slice():stored;
+  c.humanActions=[];
+  return {paused:!!c.paused,auto_paused:!!c.autoPaused,stopped:!!c.stopped,steer:s,human_actions:acts,idle_ms:c.lastHumanTs?Math.max(0,Date.now()-c.lastHumanTs):null};
 })()"#;
 
 pub const TRAIL_READ_JS: &str = r#"(()=>{
@@ -311,7 +376,7 @@ pub const TRAIL_WRITE_JS: &str = r#"(_el, arg)=>{
 }"#;
 
 pub const TRAIL_CLEAR_JS: &str = r#"(()=>{
-  try{sessionStorage.removeItem('__domstep_trail_v1');window.__domstepCtrl={paused:false,stopped:false,steer:null,steerOpen:false,steerMode:'llm',prevPaused:false};return true;}catch(_e){return false;}
+  try{sessionStorage.removeItem('__domstep_trail_v1');sessionStorage.removeItem('__domstep_human_v1');window.__domstepActing=false;window.__domstepCtrl={paused:false,autoPaused:false,stopped:false,steer:null,steerOpen:false,prevPaused:false,lastHumanTs:0,humanActions:[]};return true;}catch(_e){return false;}
 })()"#;
 
 pub const CLEAR_JS: &str = "(()=>{const h=document.getElementById('__domstep_overlay_root');if(h)h.remove();return true;})()";

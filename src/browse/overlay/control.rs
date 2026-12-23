@@ -1,25 +1,45 @@
 use super::super::act::Driver;
-use super::script::{CLEAR_JS, POLL_JS, RENDER_JS, STATUS_JS, TRAIL_CLEAR_JS, TRAIL_READ_JS, TRAIL_WRITE_JS};
+use super::script::{ACTING_JS, CLEAR_JS, POLL_JS, RENDER_JS, STATUS_JS, TRAIL_CLEAR_JS, TRAIL_READ_JS, TRAIL_WRITE_JS};
 use super::{OverlayState, TrailState, TrailStep, scrub_text};
 use serde_json::{Value, json};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SteerMode {
-    Llm,
-    Step,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HumanAction {
+    pub verb: String,
+    pub role: String,
+    pub name: String,
+    pub ancestor: String,
+    pub ts_ms: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SteerCommand {
-    pub mode: SteerMode,
-    pub text: String,
+impl HumanAction {
+    pub fn display_label(&self) -> String {
+        let name = scrub_text(&self.name, None, 36);
+        match (self.verb.as_str(), name.is_empty()) {
+            ("click", false) => format!("You: Click \"{name}\""),
+            ("click", true) => format!("You: Click {}", self.role),
+            ("fill", false) => format!("You: Fill {name}"),
+            ("fill", true) => "You: Fill field".into(),
+            ("select", false) => format!("You: Select \"{name}\""),
+            ("select", true) => "You: Select option".into(),
+            (v, false) => format!("You: {v} {name}"),
+            (v, true) => format!("You: {v}"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ControlPoll {
     pub paused: bool,
+    pub auto_paused: bool,
     pub stopped: bool,
-    pub steer: Option<SteerCommand>,
+    pub steer: Option<String>,
+    pub human_actions: Vec<HumanAction>,
+    pub idle_ms: Option<u64>,
+}
+
+pub fn set_acting(d: &mut dyn Driver, tab: &str, acting: bool) {
+    let _ = d.call("eval", json!({"tab": tab, "arg": acting, "expression": ACTING_JS}), 2_000);
 }
 
 pub fn poll_control(d: &mut dyn Driver, tab: &str) -> Result<ControlPoll, String> {
@@ -33,22 +53,39 @@ pub fn poll_control(d: &mut dyn Driver, tab: &str) -> Result<ControlPoll, String
         return Ok(ControlPoll::default());
     };
     let paused = v["paused"].as_bool().unwrap_or(false);
+    let auto_paused = v["auto_paused"].as_bool().unwrap_or(false);
     let stopped = v["stopped"].as_bool().unwrap_or(false);
+    let idle_ms = v["idle_ms"].as_u64();
     let steer = v.get("steer").and_then(|s| {
         if s.is_null() {
             return None;
         }
-        let text = s["text"].as_str()?.trim().to_string();
-        if text.is_empty() {
-            return None;
-        }
-        let mode = match s["mode"].as_str() {
-            Some("step") => SteerMode::Step,
-            _ => SteerMode::Llm,
-        };
-        Some(SteerCommand { mode, text })
+        let text = s.as_str().or_else(|| s["text"].as_str())?.trim().to_string();
+        (!text.is_empty()).then_some(text)
     });
-    Ok(ControlPoll { paused, stopped, steer })
+    let human_actions = v
+        .get("human_actions")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|a| {
+                    let verb = a["verb"].as_str()?.trim().to_ascii_lowercase();
+                    if verb.is_empty() {
+                        return None;
+                    }
+                    Some(HumanAction {
+                        verb,
+                        role: scrub_text(a["role"].as_str().unwrap_or_default(), None, 32),
+                        name: scrub_text(a["name"].as_str().unwrap_or_default(), None, 80),
+                        ancestor: scrub_text(a["ancestor"].as_str().unwrap_or_default(), None, 80),
+                        ts_ms: a["ts_ms"].as_u64().unwrap_or(0),
+                    })
+                })
+                .take(20)
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(ControlPoll { paused, auto_paused, stopped, steer, human_actions, idle_ms })
 }
 
 pub fn read_prior_trail(d: &mut dyn Driver, tab: &str) -> Vec<String> {

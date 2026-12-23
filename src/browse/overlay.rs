@@ -1,11 +1,9 @@
 pub mod control;
 mod script;
-pub mod steer;
 
 pub use control::{
-    ControlPoll, SteerMode, clear_prior_trail, poll_control, read_prior_trail, set_status, write_prior_trail,
+    ControlPoll, HumanAction, clear_prior_trail, poll_control, read_prior_trail, set_acting, set_status, write_prior_trail,
 };
-pub use steer::parse_manual_step;
 
 use super::act::Driver;
 use crate::grammar::step::{Step, TargetSpec, ValueSpec, Verb};
