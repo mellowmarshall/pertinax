@@ -29,10 +29,14 @@ from rsi.domstep_rsi_config import (  # noqa: E402
     GEN0_ANCHOR_METRICS,
     GEN0_ANCHOR_THRESHOLDS,
     HOLDOUT_LEDGER_SCHEMA,
+    load_domstep_rsi_manifest,
 )
 from rsi.domstep_rsi_curate import curate_cycle_data  # noqa: E402
-from rsi.domstep_rsi_cycle import classify_picker_fallbacks, run_cycle  # noqa: E402
+from rsi.domstep_rsi_cycle import check_canary_drift_plugin, classify_picker_fallbacks, run_cycle  # noqa: E402
 from rsi.domstep_rsi_gate import run_eval_gate  # noqa: E402
+from mrp_rsi.freeze import evaluate_canary_drift, is_promotions_frozen  # noqa: E402
+from mrp_rsi.plugins import invoke_step_plugin, resolve_step_plugin  # noqa: E402
+from mrp_rsi.promote import atomic_promote_symlink_with_rollback  # noqa: E402
 from rsi.domstep_rsi_memory import (  # noqa: E402
     load_sim_memory,
     record_cycle_entry,
@@ -375,6 +379,67 @@ class TestDomstepRsiPipeline(unittest.TestCase):
             self.assertTrue(acc["accepted"])
             top_k = summarize_problem_counts(mem_path, k=5)
             self.assertTrue(any(item["problem_id"] == "gate:confirm_miss" for item in top_k))
+
+    def test_declared_plugins_dispatch_builtin_and_custom(self) -> None:
+        manifest = load_domstep_rsi_manifest(_REPO_ROOT)
+        cp = invoke_step_plugin(_REPO_ROOT, manifest, "confidence_bound", 19, 1569)
+        self.assertAlmostEqual(cp["upper"], 0.01885, places=4)
+
+        self.assertEqual(
+            invoke_step_plugin(_REPO_ROOT, manifest, "group_filter", "https://www.imdb.com/title/tt1"),
+            "imdb.com",
+        )
+        promo_fn, promo_spec = resolve_step_plugin(_REPO_ROOT, manifest, "promote")
+        self.assertIs(promo_fn, atomic_promote_symlink_with_rollback)
+        self.assertEqual(promo_spec.provider, "symlink_swap")
+
+        with tempfile.TemporaryDirectory() as td:
+            cfg = _make_cfg(Path(td))
+            drift = check_canary_drift_plugin(cfg, [1.0] * 60, baseline_rate=0.01, current_id="b-bad")
+            self.assertTrue(drift["regressed"])
+            self.assertTrue(is_promotions_frozen(cfg.freeze_path))
+            canary_fn, canary_spec = resolve_step_plugin(_REPO_ROOT, manifest, "canary_freeze")
+            self.assertEqual(canary_spec.provider, "confidence_sequence")
+            self.assertEqual(canary_fn.func, evaluate_canary_drift)  # type: ignore[attr-defined]
+
+            day = cfg.ledger_dir / "2026-12-23"
+            day.mkdir(parents=True, exist_ok=True)
+            os.chmod(day, 0o700)
+            steps = day / "steps.jsonl"
+            steps.write_text(
+                json.dumps(
+                    {
+                        "kind": "human_takeover",
+                        "ts_ms": 3000,
+                        "run_id": "r-imdb",
+                        "step_index": 0,
+                        "planned_verb": "click",
+                        "planned_query": "Open cast",
+                        "human_verb": "click",
+                        "actions_count": 1,
+                        "url": "https://www.imdb.com/title/tt123",
+                        "target_ref": "e1",
+                        "target_role": "link",
+                        "target_name": "Cast",
+                        "target_ancestor": "Nav",
+                        "candidates": ["e1 link | Cast | Nav | ", "e2 link | Crew | Nav | "],
+                        "bundle_id": "ettin400m-set-v6b-full-s42",
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            os.chmod(steps, 0o600)
+            cfg.holdout_eval_jsonl.write_text(
+                json.dumps({"origin": "imdb", "query": "Unrelated query"}) + "\n",
+                encoding="utf-8",
+            )
+            cdir = cfg.runs_root / "cycle-imdb-guard"
+            cdir.mkdir(parents=True, exist_ok=True)
+            cur = curate_cycle_data(cfg, cdir)
+            self.assertTrue(cur["ok"], cur)
+            self.assertGreaterEqual(cur["holdout_leaks_blocked"], 1)
+            self.assertEqual(cur["human_takeover_rows"], 0)
 
 
 if __name__ == "__main__":

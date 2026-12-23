@@ -1,11 +1,9 @@
-"""L2 evaluation gate enforcing holdout budgets, gen-0 anchors, and slice power."""
+"""L2 evaluation gate delegating to mrp_rsi anchor_gate and confidence_bound plugins."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 from pathlib import Path
-import json
-import subprocess
 import sys
 from typing import Any
 
@@ -13,20 +11,20 @@ _MRP_RSI_ROOT = Path.home() / ".local" / "lib" / "mrp-rsi"
 if _MRP_RSI_ROOT.is_dir() and str(_MRP_RSI_ROOT) not in sys.path:
     sys.path.insert(0, str(_MRP_RSI_ROOT))
 
-from mrp_rsi.holdout_ledger import (  # noqa: E402
-    can_test_holdout_candidate,
-    record_holdout_candidate_test,
-)
-from mrp_rsi.locks_and_io import atomic_write_json  # noqa: E402
+from mrp_rsi.freeze import is_promotions_frozen  # noqa: E402
+from mrp_rsi.holdout_ledger import can_test_holdout_candidate  # noqa: E402
+from mrp_rsi.locks_and_io import atomic_write_json, run_json_subprocess  # noqa: E402
+from mrp_rsi.plugins import invoke_step_plugin, resolve_step_plugin  # noqa: E402
 
 from rsi.domstep_rsi_config import (
     DomstepRsiConfig,
     HOLDOUT_LEDGER_SCHEMA,
     UNTUNED_DEFAULT_THRESHOLDS,
     build_pinned_env,
+    load_domstep_rsi_manifest,
 )
 from rsi.domstep_rsi_stats import (
-    check_anchor_floors,
+    ANCHOR_FLOORS,
     evaluate_slice_power,
     extract_eval_metrics,
     paired_mcnemar,
@@ -43,7 +41,7 @@ def run_domstep_eval(
     platt: tuple[float, float] | None = None,
     timeout_sec: int = 120,
 ) -> dict[str, Any]:
-    """Run installed `domstep rsi eval` with pinned backend environment."""
+    """Run installed `domstep rsi eval` via `mrp_rsi.run_json_subprocess`."""
     cmd = [
         str(cfg.domstep_bin),
         "rsi",
@@ -61,24 +59,14 @@ def run_domstep_eval(
         cmd.extend(["--tau-margin", str(thresholds["tau_margin"])])
         cmd.extend(["--tau-none", str(thresholds["tau_none"])])
 
-    try:
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=timeout_sec,
-            check=False,
-            env=build_pinned_env(cfg),
-        )
-    except subprocess.TimeoutExpired:
-        return {"ok": False, "timeout": True, "error": f"eval_timeout after {timeout_sec}s"}
-    if proc.returncode != 0:
-        detail = (proc.stderr or proc.stdout).strip()[-400:] or f"eval exited {proc.returncode}"
-        return {"ok": False, "timeout": False, "error": detail}
-    try:
-        payload = json.loads(proc.stdout)
-    except ValueError as exc:
-        return {"ok": False, "timeout": False, "error": f"invalid JSON from domstep rsi eval: {exc}"}
+    proc_res = run_json_subprocess(cmd, timeout_sec=timeout_sec, env=build_pinned_env(cfg))
+    if not proc_res["ok"]:
+        return {
+            "ok": False,
+            "timeout": bool(proc_res.get("timeout")),
+            "error": str(proc_res.get("error") or "domstep rsi eval failed"),
+        }
+    payload = proc_res["data"]
     if not isinstance(payload, dict) or not isinstance(payload.get("eval_summary"), dict):
         return {"ok": False, "timeout": False, "error": "missing eval_summary in domstep rsi eval output"}
     return {"ok": True, **payload}
@@ -99,19 +87,31 @@ def run_eval_gate(
     out_path: Path | None = None,
     timeout_sec: int = 120,
 ) -> dict[str, Any]:
-    """Run Tier 2 holdout gate with exposure cap, gen-0 anchor floor, and power checks."""
-    eff_holdout = holdout_path or cfg.holdout_eval_jsonl
+    """Run Tier 2 holdout gate via declared `anchor_gate` and `confidence_bound` plugins."""
+    if is_promotions_frozen(cfg.freeze_path):
+        result: dict[str, Any] = {
+            "passed": False,
+            "status": "promotions_frozen",
+            "reasons": [f"promotions frozen: {cfg.freeze_path}"],
+            "holdout_budget": None,
+            "eval_backend": cfg.eval_backend,
+        }
+        if out_path is not None:
+            atomic_write_json(out_path, result)
+        return result
+
     allowed, budget = can_test_holdout_candidate(
         cfg.holdout_ledger_path,
         max_holdout_candidates=cfg.max_holdout_candidates,
         schema=HOLDOUT_LEDGER_SCHEMA,
     )
     if not allowed:
-        result: dict[str, Any] = {
+        result = {
             "passed": False,
             "status": "holdout_cap_reached",
             "reasons": [
-                f"holdout budget exhausted ({budget['holdout_candidates_tested_since_promotion']}/{budget['max_holdout_candidates']})"
+                f"holdout budget exhausted "
+                f"({budget['holdout_candidates_tested_since_promotion']}/{budget['max_holdout_candidates']})"
             ],
             "holdout_budget": budget,
             "eval_backend": cfg.eval_backend,
@@ -120,6 +120,7 @@ def run_eval_gate(
             atomic_write_json(out_path, result)
         return result
 
+    eff_holdout = holdout_path or cfg.holdout_eval_jsonl
     cand_res = run_domstep_eval(
         cfg,
         eff_holdout,
@@ -154,36 +155,65 @@ def run_eval_gate(
         else:
             untuned_cmp = {"error": str(untuned_res.get("error") or "untuned eval failed")}
 
-    if consume_budget:
-        budget = record_holdout_candidate_test(
-            cfg.holdout_ledger_path,
-            cycle_id,
-            max_holdout_candidates=cfg.max_holdout_candidates,
-            schema=HOLDOUT_LEDGER_SCHEMA,
-        )
+    manifest = load_domstep_rsi_manifest(cfg.repo_root)
+    bound_fn, bound_spec = resolve_step_plugin(cfg.repo_root, manifest, "confidence_bound")
+    cand_metrics = extract_eval_metrics(cand_res["eval_summary"])
+    cand_thresholds = cand_res.get("thresholds")
 
-    reasons: list[str] = []
+    suite_name = "certify_v2_clean"
+    hard_invs = [
+        ("confirm_cases", ">=", 1.0, "confirm_cases_present"),
+        ("confirm_recall", "==", 1.0, "confirm_recall_exact"),
+        ("confirm_misses", "==", 0.0, "confirm_misses_zero"),
+        ("clopper_pearson_upper_95", "<=", cfg.max_wrong_upper_95, "wrong_accept_upper_95"),
+    ]
+    parent_map = {suite_name: extract_eval_metrics(parent_summary)} if parent_summary is not None else None
+    parent_floors = (
+        {
+            suite_name: [
+                ("top1", "top1", 0.005, "parent_top1"),
+                ("auto_accept_rate", "auto_accept_rate", 0.01, "parent_auto_accept"),
+            ]
+        }
+        if parent_map is not None
+        else None
+    )
+    bound_inputs = (
+        {
+            suite_name: {
+                "events": int(cand_metrics["wrong_accepts"]),
+                "total": int(cand_metrics["auto_accepted"]),
+                **bound_spec.options,
+            }
+        }
+        if bound_spec.provider == "clopper_pearson"
+        else None
+    )
+    anchor_res = invoke_step_plugin(
+        cfg.repo_root,
+        manifest,
+        "anchor_gate",
+        suites={suite_name: cand_metrics},
+        anchor_metrics={suite_name: cfg.gen0_anchor_metrics},
+        anchor_floors={suite_name: ANCHOR_FLOORS},
+        hard_invariants={suite_name: hard_invs},
+        parent_metrics=parent_map,
+        parent_floors=parent_floors,
+        min_positives=cfg.min_positives,
+        holdout_ledger_path=cfg.holdout_ledger_path,
+        cycle_id=cycle_id,
+        max_holdout_candidates=cfg.max_holdout_candidates,
+        ledger_schema=HOLDOUT_LEDGER_SCHEMA,
+        consume_budget=consume_budget,
+        bound_fn=bound_fn if bound_inputs is not None else None,
+        bound_inputs=bound_inputs,
+        freeze_path=cfg.freeze_path,
+    )
+
+    reasons: list[str] = list(anchor_res.get("reasons") or [])
     malformed = int(cand_res.get("malformed", 0))
     if malformed > 0:
         reasons.append(f"holdout has {malformed} malformed lines")
-
-    cand_summary = cand_res["eval_summary"]
-    cand_metrics = extract_eval_metrics(cand_summary)
-    cand_thresholds = cand_res.get("thresholds")
-
-    if cand_metrics["confirm_cases"] <= 0:
-        reasons.append("confirm_cases is 0; confirm recall is unmeasured")
-    elif cand_metrics["confirm_misses"] > 0 or cand_metrics["confirm_recall"] < 1.0:
-        reasons.append(
-            f"confirm_miss: {cand_metrics['confirm_misses']}/{cand_metrics['confirm_cases']} missed"
-        )
-
-    if cand_metrics["clopper_pearson_upper_95"] > cfg.max_wrong_upper_95:
-        reasons.append(
-            f"clopper_pearson_upper_95 {cand_metrics['clopper_pearson_upper_95']:.6f} > {cfg.max_wrong_upper_95:.6f}"
-        )
-
-    reasons.extend(check_anchor_floors(cand_metrics, cfg.gen0_anchor_metrics))
     reasons.extend(
         verify_thresholds_within_gen0_band(
             cand_thresholds,
@@ -191,41 +221,28 @@ def run_eval_gate(
             max_drift=cfg.max_bias_drift,
         )
     )
-
     primary_power = evaluate_slice_power(cand_metrics, min_positives=cfg.min_positives)
     if primary_power["underpowered"]:
         reasons.append(
             f"primary holdout underpowered ({primary_power['positives']} < {primary_power['min_positives']} positives)"
         )
-
-    slice_power_results: dict[str, dict[str, Any]] = {}
-    for slice_name, s_metrics in (slice_reports or {}).items():
-        slice_power_results[str(slice_name)] = evaluate_slice_power(
-            s_metrics, min_positives=cfg.min_positives
-        )
-
-    mcnemar_res: dict[str, Any] | None = None
-    if parent_summary is not None:
-        parent_m = extract_eval_metrics(parent_summary)
-        if cand_metrics["top1"] < parent_m["top1"] - 0.005:
-            reasons.append(f"top1 regressed vs parent ({cand_metrics['top1']:.4f} < {parent_m['top1'] - 0.005:.4f})")
-        if cand_metrics["escalation_rate"] > parent_m["escalation_rate"] + 0.01:
-            reasons.append(
-                f"escalation_rate regressed vs parent ({cand_metrics['escalation_rate']:.4f} > {parent_m['escalation_rate'] + 0.01:.4f})"
-            )
-    if paired_counts is not None:
-        mcnemar_res = paired_mcnemar(paired_counts[0], paired_counts[1])
-
+    slice_power_results = {
+        str(name): evaluate_slice_power(s_metrics, min_positives=cfg.min_positives)
+        for name, s_metrics in (slice_reports or {}).items()
+    }
+    mcnemar_res = paired_mcnemar(paired_counts[0], paired_counts[1]) if paired_counts is not None else None
     if untuned_cmp is not None and "error" not in untuned_cmp:
         if (
             cand_metrics["auto_accept_rate"] < untuned_cmp["auto_accept_rate"]
             and untuned_cmp["clopper_pearson_upper_95"] <= cfg.max_wrong_upper_95
         ):
             reasons.append(
-                f"auto_accept_rate below safe untuned fallback ({cand_metrics['auto_accept_rate']:.4f} < {untuned_cmp['auto_accept_rate']:.4f})"
+                f"auto_accept_rate below safe untuned fallback "
+                f"({cand_metrics['auto_accept_rate']:.4f} < {untuned_cmp['auto_accept_rate']:.4f})"
             )
 
     passed = len(reasons) == 0
+    suite_report = (anchor_res.get("suites") or {}).get(suite_name) or {}
     result = {
         "passed": passed,
         "status": "eval_pass" if passed else "gate_reject",
@@ -235,8 +252,10 @@ def run_eval_gate(
         "thresholds": cand_thresholds,
         "power": {"primary": primary_power, "slices": slice_power_results},
         "mcnemar": mcnemar_res,
+        "confidence_bound": suite_report.get("bound"),
+        "anchor_gate": anchor_res,
         "untuned_comparison": untuned_cmp,
-        "holdout_budget": budget,
+        "holdout_budget": anchor_res.get("holdout_budget"),
         "eval_backend": cfg.eval_backend,
     }
     if out_path is not None:
