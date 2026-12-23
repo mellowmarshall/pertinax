@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import math
 from collections import defaultdict
 from typing import Any
@@ -108,7 +109,13 @@ def evaluate_dev(
             logits, _, sizes, _ = forward_rows(model, items, tok, specials, device, pairs_per_chunk, use_triton, tight_buckets, max_chunk_tokens)
         out = logits.float().cpu()
         if not torch.isfinite(out).all():
-            raise RuntimeError("non-finite logits during dev evaluation")
+            ctx = torch.amp.autocast("cuda", enabled=False) if device.type == "cuda" else contextlib.nullcontext()
+            with ctx:
+                logits, _, sizes, _ = forward_rows(model, items, tok, specials, device, pairs_per_chunk, False, tight_buckets, max_chunk_tokens)
+            out = logits.float().cpu()
+            if not torch.isfinite(out).all():
+                raise RuntimeError("non-finite logits during dev evaluation")
+            print(f"[warn] non-finite dev logits ({len(part)} rows); retried batch in fp32", flush=True)
         for row_i, i in enumerate(part):
             rel[i] = (out[row_i, 1 : sizes[row_i] + 1] - out[row_i, 0]).tolist()
     model.train(was_training)
