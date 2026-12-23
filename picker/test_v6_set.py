@@ -350,6 +350,52 @@ class TestV6Set(unittest.TestCase):
         with self.assertRaises(ValueError):
             trainer.evaluate_dev(model, [*dev, _row(9, False, "mind2web_val", origin="imdb")], lens, tok, sp, CPU, contextlib.nullcontext, 400, 8)
 
+    def test_dev_eval_retries_nonfinite_batch_in_fp32(self) -> None:
+        model, tok, sp = self._model(ETTIN)
+        dev = trainer.load_rows(self.dev)[:2]
+        lens = trainer.pair_lengths(dev, tok, sp, model.cfg)
+        calls: list[bool] = []
+        real = set_eval_dev.forward_rows
+
+        def flaky(m: Any, items: Any, t: Any, s: Any, d: Any, p: Any, use_triton: bool = False, *rest: Any) -> Any:
+            calls.append(use_triton)
+            logits, base, sizes, n_tok = real(m, items, t, s, d, p, False, *rest)
+            if len(calls) == 1:
+                bad = logits.clone()
+                bad[0, 0] = float("nan")
+                return bad, base, sizes, n_tok
+            return logits, base, sizes, n_tok
+
+        set_eval_dev.forward_rows = flaky
+        try:
+            vm = trainer.evaluate_dev(model, dev, lens, tok, sp, CPU, contextlib.nullcontext, 400, 8, use_triton=True)
+        finally:
+            set_eval_dev.forward_rows = real
+        self.assertEqual(calls, [True, False])
+        self.assertEqual(vm["val_n"], 2)
+
+    def test_dev_eval_fails_closed_when_fp32_retry_is_nonfinite(self) -> None:
+        model, tok, sp = self._model(ETTIN)
+        dev = trainer.load_rows(self.dev)[:2]
+        lens = trainer.pair_lengths(dev, tok, sp, model.cfg)
+        calls: list[bool] = []
+        real = set_eval_dev.forward_rows
+
+        def always_bad(m: Any, items: Any, t: Any, s: Any, d: Any, p: Any, use_triton: bool = False, *rest: Any) -> Any:
+            calls.append(use_triton)
+            logits, base, sizes, n_tok = real(m, items, t, s, d, p, False, *rest)
+            bad = logits.clone()
+            bad[0, 0] = float("inf")
+            return bad, base, sizes, n_tok
+
+        set_eval_dev.forward_rows = always_bad
+        try:
+            with self.assertRaisesRegex(RuntimeError, "non-finite logits during dev evaluation"):
+                trainer.evaluate_dev(model, dev, lens, tok, sp, CPU, contextlib.nullcontext, 400, 8, use_triton=True)
+        finally:
+            set_eval_dev.forward_rows = real
+        self.assertEqual(calls, [True, False])
+
     def test_micro_batches_respect_the_token_ceiling(self) -> None:
         rng = random.Random(0)
         lens = [sorted(rng.randint(8, 250) for _ in range(rng.randint(3, 25))) for _ in range(300)]
