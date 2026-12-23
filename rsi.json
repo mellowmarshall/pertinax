@@ -127,6 +127,33 @@
       "requires": [
         "rsi/test_domstep_rsi.py::TestDomstepRsiPipeline.test_sim_memory_records_rejects_with_required_keys"
       ]
+    },
+    "pluginDispatch": {
+      "mode": "required",
+      "requires": [
+        "rsi/test_domstep_rsi.py::TestDomstepRsiPipeline.test_declared_plugins_dispatch_builtin_and_custom"
+      ]
+    }
+  },
+  "plugins": {
+    "confidence_bound": {
+      "provider": "clopper_pearson",
+      "options": {
+        "alpha": 0.05
+      }
+    },
+    "group_filter": {
+      "provider": "custom",
+      "target": "rsi/domstep_rsi_curate.py::canonicalize_origin"
+    },
+    "anchor_gate": "default",
+    "promote": "symlink_swap",
+    "canary_freeze": {
+      "provider": "confidence_sequence",
+      "options": {
+        "max_delta": 0.02,
+        "min_samples": 30
+      }
     }
   },
   "tests": [

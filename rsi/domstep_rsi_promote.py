@@ -20,9 +20,11 @@ from mrp_rsi.calibration import (  # noqa: E402
     check_replay_buffer_floor,
     refine_2d_continuous,
 )
+from mrp_rsi.freeze import freeze_promotions  # noqa: E402
 from mrp_rsi.hashing import sha256_file  # noqa: E402
 from mrp_rsi.holdout_ledger import reset_holdout_candidates_on_promotion  # noqa: E402
-from mrp_rsi.locks_and_io import atomic_symlink, atomic_write_json, utc_now_iso  # noqa: E402
+from mrp_rsi.locks_and_io import atomic_symlink, atomic_write_json, run_json_subprocess, utc_now_iso  # noqa: E402
+from mrp_rsi.promote import atomic_promote_symlink_with_rollback  # noqa: E402
 
 from rsi.domstep_rsi_config import (
     DomstepRsiConfig,
@@ -154,6 +156,42 @@ def promote_calibration_fastpath(
     return swap_res
 
 
+def promote_symlink_bundle(
+    cfg: DomstepRsiConfig,
+    *,
+    cycle_id: str,
+    target_dir: Path,
+    smoke_fn: Callable[..., bool | dict[str, Any]],
+) -> dict[str, Any]:
+    """Promote an already-adopted immutable bundle directory via `mrp_rsi` symlink rollback."""
+    res = atomic_promote_symlink_with_rollback(
+        target_dir=target_dir,
+        current_link=cfg.bundle_dir / "current",
+        previous_link=cfg.bundle_dir / "previous",
+        smoke_fn=smoke_fn,
+        lock_path=cfg.bundle_dir / ".current.lock",
+    )
+    if res.get("promoted"):
+        res["holdout_budget"] = reset_holdout_candidates_on_promotion(
+            cfg.holdout_ledger_path,
+            f"bundle:{target_dir.name}",
+            max_holdout_candidates=cfg.max_holdout_candidates,
+            schema=HOLDOUT_LEDGER_SCHEMA,
+        )
+        res["status"] = "promoted"
+    else:
+        if res.get("rolled_back"):
+            freeze_promotions(
+                cfg.freeze_path,
+                reason=f"smoke failed during symlink promote of {target_dir.name}",
+                rolled_back_from=target_dir.name,
+                restored=res.get("restored_target"),
+                metadata={"cycle_id": cycle_id},
+            )
+        res["status"] = "smoke_fail" if res.get("rolled_back") else "gate_reject"
+    return res
+
+
 def promote_bundle_with_rollback(
     cfg: DomstepRsiConfig,
     *,
@@ -202,23 +240,13 @@ def promote_bundle_with_rollback(
         "--max-upper",
         str(cfg.max_wrong_upper_95),
     ]
-    try:
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=timeout_sec,
-            check=False,
-            env=build_pinned_env(cfg),
-        )
-    except subprocess.TimeoutExpired:
-        return {"promoted": False, "rolled_back": False, "status": "failed", "reason": f"promote timed out after {timeout_sec}s"}
-    if proc.returncode != 0:
+    proc_res = run_json_subprocess(cmd, timeout_sec=timeout_sec, env=build_pinned_env(cfg))
+    if not proc_res["ok"]:
         return {
             "promoted": False,
             "rolled_back": False,
-            "status": "gate_reject",
-            "reason": (proc.stderr or proc.stdout).strip()[-400:] or f"promote exited {proc.returncode}",
+            "status": "failed" if proc_res.get("timeout") else "gate_reject",
+            "reason": str(proc_res.get("error") or "domstep rsi promote failed"),
         }
 
     try:
@@ -233,16 +261,12 @@ def promote_bundle_with_rollback(
         if prev_target is not None:
             atomic_symlink(prev_target, current_link)
             restored = prev_target
-        rollback_marker = cfg.bundle_dir / ".last_rollback.json"
-        atomic_write_json(
-            rollback_marker,
-            {
-                "cycle_id": cycle_id,
-                "rolled_back_from": manifest.get("id"),
-                "restored": restored,
-                "smoke": smoke_out,
-                "at": utc_now_iso(),
-            },
+        freeze_promotions(
+            cfg.freeze_path,
+            reason=f"smoke failed after promote of {manifest.get('id')}",
+            rolled_back_from=str(manifest.get("id") or ""),
+            restored=restored,
+            metadata={"cycle_id": cycle_id, "smoke": smoke_out},
         )
         return {
             "promoted": False,

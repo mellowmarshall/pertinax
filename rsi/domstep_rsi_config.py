@@ -17,6 +17,7 @@ if _MRP_RSI_ROOT.is_dir() and str(_MRP_RSI_ROOT) not in sys.path:
 from mrp_rsi.calibration import CALIBRATION_REPLAY_MIN  # noqa: E402
 from mrp_rsi.holdout_ledger import validate_max_holdout_candidates  # noqa: E402
 from mrp_rsi.locks_and_io import atomic_write_json, backup_corrupt_file, utc_now_iso  # noqa: E402
+from mrp_rsi.schema import load_rsi_manifest  # noqa: E402
 from mrp_rsi.stats import validate_finite_float  # noqa: E402
 
 HOLDOUT_LEDGER_SCHEMA = "domstep-holdout-ledger/v1"
@@ -148,6 +149,17 @@ class DomstepRsiConfig:
     @property
     def accumulated_real_path(self) -> Path:
         return self.runs_root / "accumulated_real_train.jsonl"
+
+    @property
+    def freeze_path(self) -> Path:
+        return self.bundle_dir / "promotions_frozen"
+
+
+def load_domstep_rsi_manifest(repo_root: Path) -> dict[str, Any]:
+    manifest, errors = load_rsi_manifest(repo_root)
+    if manifest is None or errors:
+        raise ValueError(f"invalid rsi.json in {repo_root}: {'; '.join(errors)}")
+    return manifest
 
 
 def build_pinned_env(cfg: DomstepRsiConfig) -> dict[str, str]:

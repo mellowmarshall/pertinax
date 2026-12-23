@@ -7,7 +7,6 @@ import argparse
 from collections.abc import Sequence
 import json
 from pathlib import Path
-import subprocess
 import sys
 from typing import Any
 
@@ -19,15 +18,18 @@ if _MRP_RSI_ROOT.is_dir() and str(_MRP_RSI_ROOT) not in sys.path:
     sys.path.insert(0, str(_MRP_RSI_ROOT))
 
 from mrp_rsi.calibration import check_replay_buffer_floor  # noqa: E402
+from mrp_rsi.freeze import is_promotions_frozen  # noqa: E402
 from mrp_rsi.health import classify_fallback_events, is_empty_tier1_abstain  # noqa: E402
 from mrp_rsi.holdout_ledger import can_test_holdout_candidate  # noqa: E402
-from mrp_rsi.locks_and_io import atomic_write_json, rsi_cycle_guard, utc_now_iso  # noqa: E402
+from mrp_rsi.locks_and_io import atomic_write_json, rsi_cycle_guard, run_json_subprocess, utc_now_iso  # noqa: E402
+from mrp_rsi.plugins import invoke_step_plugin  # noqa: E402
 
 from rsi.domstep_rsi_config import (  # noqa: E402
     DomstepRsiConfig,
     HOLDOUT_LEDGER_SCHEMA,
     build_pinned_env,
     default_cycle_id,
+    load_domstep_rsi_manifest,
     load_lineage_state,
 )
 from rsi.domstep_rsi_curate import curate_cycle_data  # noqa: E402
@@ -54,8 +56,28 @@ def classify_picker_fallbacks(events: Sequence[object]) -> dict[str, int]:
     return counts
 
 
+def check_canary_drift_plugin(
+    cfg: DomstepRsiConfig,
+    error_flags: Sequence[float],
+    *,
+    baseline_rate: float,
+    current_id: str | None = None,
+) -> dict[str, Any]:
+    """Evaluate live canary drift using the declared `canary_freeze` step plugin."""
+    manifest = load_domstep_rsi_manifest(cfg.repo_root)
+    return invoke_step_plugin(
+        cfg.repo_root,
+        manifest,
+        "canary_freeze",
+        error_flags,
+        baseline_rate=baseline_rate,
+        freeze_path=cfg.freeze_path,
+        current_id=current_id,
+    )
+
+
 def collect_live_health(cfg: DomstepRsiConfig, *, timeout_sec: int = 60) -> dict[str, Any]:
-    """Run `domstep rsi canary` with timeout handling and return health summary."""
+    """Run `domstep rsi canary` via `run_json_subprocess` and return health summary."""
     cmd = [
         str(cfg.domstep_bin),
         "rsi",
@@ -65,25 +87,21 @@ def collect_live_health(cfg: DomstepRsiConfig, *, timeout_sec: int = 60) -> dict
         "--bundles",
         str(cfg.bundle_dir),
     ]
-    try:
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=timeout_sec,
-            check=False,
-            env=build_pinned_env(cfg),
-        )
-    except subprocess.TimeoutExpired:
-        return {"ok": False, "timeout": True, "error": f"canary timed out after {timeout_sec}s"}
-    try:
-        payload = json.loads(proc.stdout) if proc.stdout.strip() else {}
-    except ValueError:
-        payload = {}
+    proc_res = run_json_subprocess(
+        cmd, timeout_sec=timeout_sec, env=build_pinned_env(cfg), ok_returncodes=(0, 3)
+    )
+    if not proc_res["ok"]:
+        return {
+            "ok": False,
+            "timeout": bool(proc_res.get("timeout")),
+            "error": str(proc_res.get("error") or "canary failed"),
+        }
+    payload = proc_res["data"] if isinstance(proc_res["data"], dict) else {}
     return {
-        "ok": proc.returncode in (0, 3),
-        "rc": proc.returncode,
+        "ok": True,
+        "rc": proc_res["returncode"],
         "regressed": bool(payload.get("regressed", False)),
+        "promotions_frozen": is_promotions_frozen(cfg.freeze_path),
         "canary": payload,
         "fallback_hygiene": classify_picker_fallbacks([]),
     }
@@ -118,6 +136,7 @@ def _status_payload(cfg: DomstepRsiConfig) -> dict[str, Any]:
         "ok": True,
         "eval_backend": cfg.eval_backend,
         "holdout_can_test": allowed,
+        "promotions_frozen": is_promotions_frozen(cfg.freeze_path),
         "holdout_budget": budget,
         "sim_memory": summarize_sim_memory(cfg.sim_memory_path),
         "top_problems": summarize_problem_counts(cfg.sim_memory_path, k=5),
