@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""Standalone AF_UNIX server for the domstep W2_Ettin element picker."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import os
+import sys
+from pathlib import Path
+from threading import Lock
+
+_PICKER_DIR = Path(__file__).resolve().parent
+if str(_PICKER_DIR) not in sys.path:
+    sys.path.insert(0, str(_PICKER_DIR))
+
+from rocm_env import apply_rocm_gpu_safety_env  # noqa: E402
+
+apply_rocm_gpu_safety_env()
+
+import torch  # noqa: E402
+import uvicorn  # noqa: E402
+
+from pick_service import PickerEngine, create_picker_app  # noqa: E402
+from unix_socket import bind_unix_socket, cleanup_unix_socket  # noqa: E402
+
+
+def _default_sock() -> str:
+    env = os.getenv("DOMSTEP_PICKER_SOCK", "").strip()
+    if env:
+        return env
+    runtime = os.getenv("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    return str(Path(runtime) / "domstep" / "picker.sock")
+
+
+async def _serve(app, sock_path: str) -> None:
+    usock, bound_inode = bind_unix_socket(sock_path)
+    cfg = uvicorn.Config(app, ws="none", access_log=False, limit_concurrency=8)
+    srv = uvicorn.Server(cfg)
+    print(f"Picker listening on unix://{sock_path}", flush=True)
+    try:
+        await srv.serve(sockets=[usock])
+    finally:
+        usock.close()
+        cleanup_unix_socket(sock_path, bound_inode)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Standalone domstep W2_Ettin picker server")
+    parser.add_argument("--sock", default=_default_sock())
+    parser.add_argument("--device", default="cuda:0")
+    parser.add_argument("--no-warmup", action="store_true")
+    args = parser.parse_args()
+
+    picker = PickerEngine(Lock(), device=args.device)
+    if not args.no_warmup:
+        picker.warm()
+    if picker.use_gpu:
+        alloc = torch.cuda.memory_allocated()
+        resv = torch.cuda.memory_reserved()
+    else:
+        alloc = resv = 0
+    print(
+        f"Picker ready: bundle={picker.bundle_id} models={picker.loaded_models} "
+        f"allocated={alloc} reserved={resv}",
+        flush=True,
+    )
+    asyncio.run(_serve(create_picker_app(picker), args.sock))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
