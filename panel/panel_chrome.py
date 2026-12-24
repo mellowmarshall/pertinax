@@ -58,22 +58,50 @@ def build_header_actions(
     return {"timer": timer, "flip_btn": flip_btn, "collapse_btn": collapse_btn, "close_btn": close_btn}
 
 
+def _build_switch_tile(gtk: Any, label_text: str, accent_cls: str) -> Any:
+    btn = gtk.Button()
+    if hasattr(btn, "set_relief"):
+        btn.set_relief(gtk.ReliefStyle.NONE)
+    if hasattr(btn, "set_can_focus"):
+        btn.set_can_focus(False)
+    bsc = btn.get_style_context()
+    bsc.add_class("ds-toggle-btn")
+    bsc.add_class(accent_cls)
+
+    inner = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=6)
+    lbl = gtk.Label(label=label_text)
+    lbl.set_xalign(0.0)
+    lbl.get_style_context().add_class("ds-toggle-lbl")
+
+    track = gtk.Box(orientation=gtk.Orientation.HORIZONTAL)
+    track.set_valign(gtk.Align.CENTER)
+    track.get_style_context().add_class("ds-sw-track")
+    thumb = gtk.Box()
+    thumb.set_halign(gtk.Align.START)
+    thumb.set_valign(gtk.Align.CENTER)
+    thumb.get_style_context().add_class("ds-sw-thumb")
+    track.pack_start(thumb, False, False, 0)
+
+    inner.pack_start(lbl, True, True, 0)
+    inner.pack_end(track, False, False, 0)
+    btn.add(inner)
+    return btn
+
+
 def build_toggle_bar(
     gtk: Any,
     gdk: Any,
     on_toggle_auto: Any,
     on_toggle_focus: Any,
 ) -> dict[str, Any]:
-    box = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=6)
+    box = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=8)
+    box.set_homogeneous(True)
     box.get_style_context().add_class("ds-toggles")
-    auto_btn = gtk.Button(label="Full Auto")
-    auto_btn.set_tooltip_text("Toggle Full Auto vs Ask Confirm (CAPTCHA always pauses)")
-    auto_btn.get_style_context().add_class("ds-chip")
+
+    auto_btn = _build_switch_tile(gtk, "Full Auto", "ds-toggle-auto")
     bind_instant_button(auto_btn, gdk, lambda _t: on_toggle_auto())
 
-    focus_btn = gtk.Button(label="Focus")
-    focus_btn.set_tooltip_text("Toggle Focus window vs run in Background")
-    focus_btn.get_style_context().add_class("ds-chip")
+    focus_btn = _build_switch_tile(gtk, "Keep Focus", "ds-toggle-focus")
     bind_instant_button(focus_btn, gdk, lambda _t: on_toggle_focus())
 
     box.pack_start(auto_btn, True, True, 0)
@@ -83,24 +111,20 @@ def build_toggle_bar(
 
 def apply_toggle_styles(auto_btn: Any, focus_btn: Any, full_auto: bool, focus_mode: str) -> None:
     asc = auto_btn.get_style_context()
-    for c in ("ds-chip-auto", "ds-chip-ask"):
-        asc.remove_class(c)
     if full_auto:
-        auto_btn.set_label("Full Auto")
-        asc.add_class("ds-chip-auto")
+        asc.add_class("ds-toggle-on")
+        auto_btn.set_tooltip_text("Full Auto ON — skip confirmations (CAPTCHA still pauses)")
     else:
-        auto_btn.set_label("Ask Confirm")
-        asc.add_class("ds-chip-ask")
+        asc.remove_class("ds-toggle-on")
+        auto_btn.set_tooltip_text("Full Auto OFF — ask before sensitive actions")
 
     fsc = focus_btn.get_style_context()
-    for c in ("ds-chip-focus", "ds-chip-bg"):
-        fsc.remove_class(c)
-    if focus_mode == "background":
-        focus_btn.set_label("Background")
-        fsc.add_class("ds-chip-bg")
+    if focus_mode != "background":
+        fsc.add_class("ds-toggle-on")
+        focus_btn.set_tooltip_text("Keep Focus ON — keep browser in foreground")
     else:
-        focus_btn.set_label("Focus")
-        fsc.add_class("ds-chip-focus")
+        fsc.remove_class("ds-toggle-on")
+        focus_btn.set_tooltip_text("Keep Focus OFF — run browser in background")
 
 
 def build_confirm_bar(gtk: Any, gdk: Any, pango: Any, on_approve: Any, on_deny: Any) -> dict[str, Any]:
