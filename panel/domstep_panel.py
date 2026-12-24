@@ -17,19 +17,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from panel_ipc import PanelServer
 from panel_steps import StepListView
 from panel_theme import (
-    MAX_PRIOR_TRAIL,
-    PANEL_CSS,
-    PANEL_WIDTH,
-    STATE_META,
-    compute_panel_height,
-    default_socket_path,
-    format_status_title,
-    list_windows_dbus,
-    merge_live_and_upcoming,
-    overlay_bounds_for_window,
-    pid_alive,
-    query_workarea,
-    should_auto_quit,
+    MAX_PRIOR_TRAIL, PANEL_CSS, PANEL_INSET, PANEL_WIDTH, STATE_META,
+    compute_panel_height, default_socket_path, draw_card_shadow, format_status_badge,
+    list_windows_dbus, merge_live_and_upcoming, overlay_bounds_for_window,
+    pid_alive, query_workarea, should_auto_quit,
 )
 
 
@@ -124,50 +115,40 @@ def run_panel(sock_path: Path) -> None:
             GLib.timeout_add(1000, self.check_watchdog)
 
         def build_ui(self) -> None:
-            root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-            root.get_style_context().add_class("ds-root")
-            self.win.add(root)
+            outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+            outer.set_margin_top(PANEL_INSET[0])
+            outer.set_margin_start(PANEL_INSET[1])
+            outer.set_margin_end(PANEL_INSET[2])
+            outer.set_margin_bottom(PANEL_INSET[3])
+            self.win.add(outer)
 
-            header = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            self.card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+            self.card.get_style_context().add_class("ds-card")
+            outer.pack_start(self.card, True, True, 0)
+            root = self.card
+
+            header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
             header.get_style_context().add_class("ds-header")
-            status_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            self.pill_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
+            self.pill_box.get_style_context().add_class("ds-pill")
             self.dot_lbl = Gtk.Label(label="●")
             self.dot_lbl.get_style_context().add_class("ds-dot")
-            self.status_lbl = Gtk.Label(label="Planning…")
-            self.status_lbl.set_xalign(0.0)
-            self.status_lbl.set_line_wrap(True)
-            self.status_lbl.set_width_chars(10)
-            self.status_lbl.set_max_width_chars(14)
+            self.status_lbl = Gtk.Label(label="PLANNING")
             self.status_lbl.get_style_context().add_class("ds-status")
+            self.pill_box.pack_start(self.dot_lbl, False, False, 0)
+            self.pill_box.pack_start(self.status_lbl, False, False, 0)
+            self.prog_lbl = Gtk.Label(label="")
+            self.prog_lbl.get_style_context().add_class("ds-prog")
             close_btn = Gtk.Button(label="×")
             close_btn.set_tooltip_text("Close overlay")
-            close_btn.set_valign(Gtk.Align.START)
             close_btn.get_style_context().add_class("ds-close")
             close_btn.connect("clicked", lambda *_: self.close_now())
-            status_row.pack_start(self.dot_lbl, False, False, 0)
-            status_row.pack_start(self.status_lbl, True, True, 0)
-            status_row.pack_end(close_btn, False, False, 0)
-            header.pack_start(status_row, False, False, 0)
-
-            detail_scroll = Gtk.ScrolledWindow()
-            detail_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-            detail_scroll.set_min_content_height(52)
-            detail_scroll.set_max_content_height(130)
-            detail_scroll.set_propagate_natural_height(True)
-            detail_scroll.get_style_context().add_class("ds-detail-scroll")
-            self.detail_lbl = Gtk.Label(label=self.llm_text)
-            self.detail_lbl.set_xalign(0.0)
-            self.detail_lbl.set_yalign(0.0)
-            self.detail_lbl.set_line_wrap(True)
-            self.detail_lbl.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
-            self.detail_lbl.set_width_chars(18)
-            self.detail_lbl.set_max_width_chars(24)
-            self.detail_lbl.get_style_context().add_class("ds-detail")
-            detail_scroll.add(self.detail_lbl)
-            header.pack_start(detail_scroll, False, False, 0)
+            header.pack_start(self.pill_box, False, False, 0)
+            header.pack_end(close_btn, False, False, 0)
+            header.pack_end(self.prog_lbl, False, False, 0)
             root.pack_start(header, False, False, 0)
 
-            self.goal_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            self.goal_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
             self.goal_box.get_style_context().add_class("ds-goal-box")
             gk = Gtk.Label(label="OBJECTIVE")
             gk.set_xalign(0.0)
@@ -176,12 +157,31 @@ def run_panel(sock_path: Path) -> None:
             self.goal_lbl.set_xalign(0.0)
             self.goal_lbl.set_line_wrap(True)
             self.goal_lbl.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
-            self.goal_lbl.set_width_chars(18)
-            self.goal_lbl.set_max_width_chars(24)
+            self.goal_lbl.set_width_chars(20)
+            self.goal_lbl.set_max_width_chars(28)
             self.goal_lbl.get_style_context().add_class("ds-goal-text")
             self.goal_box.pack_start(gk, False, False, 0)
             self.goal_box.pack_start(self.goal_lbl, False, False, 0)
             root.pack_start(self.goal_box, False, False, 0)
+
+            self.detail_wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+            self.detail_wrap.get_style_context().add_class("ds-detail-wrap")
+            detail_scroll = Gtk.ScrolledWindow()
+            detail_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+            detail_scroll.set_max_content_height(78)
+            detail_scroll.set_propagate_natural_height(True)
+            detail_scroll.get_style_context().add_class("ds-detail-scroll")
+            self.detail_lbl = Gtk.Label(label=self.llm_text)
+            self.detail_lbl.set_xalign(0.0)
+            self.detail_lbl.set_yalign(0.0)
+            self.detail_lbl.set_line_wrap(True)
+            self.detail_lbl.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+            self.detail_lbl.set_width_chars(20)
+            self.detail_lbl.set_max_width_chars(28)
+            self.detail_lbl.get_style_context().add_class("ds-detail")
+            detail_scroll.add(self.detail_lbl)
+            self.detail_wrap.pack_start(detail_scroll, False, False, 0)
+            root.pack_start(self.detail_wrap, False, False, 0)
 
             self.step_view = StepListView(Gtk, Pango, GLib)
             root.pack_start(self.step_view.scroll, True, True, 0)
@@ -231,10 +231,7 @@ def run_panel(sock_path: Path) -> None:
             root.pack_start(ctrls, False, False, 0)
 
         def on_draw(self, _widget: Any, cr: Any) -> bool:
-            cr.set_operator(cairo.OPERATOR_SOURCE)
-            cr.set_source_rgba(0.0, 0.0, 0.0, 0.0)
-            cr.paint()
-            cr.set_operator(cairo.OPERATOR_OVER)
+            draw_card_shadow(cr, self.card.get_allocation(), cairo)
             return False
 
         def apply_fixed_size(self, x: int, y: int, h: int, force: bool = False) -> None:
@@ -252,8 +249,15 @@ def run_panel(sock_path: Path) -> None:
             self.win.move(x, y)
             self.win.resize(PANEL_WIDTH, h)
 
+        def has_visible_detail(self) -> bool:
+            txt = (self.llm_text or "").strip()
+            if not txt:
+                return False
+            active = self.rendered_steps[self.active_index].get("label", "") if 0 <= self.active_index < len(self.rendered_steps) else ""
+            return txt.lower() != str(active).strip().lower()
+
         def refresh_height(self) -> None:
-            h = compute_panel_height(len(self.rendered_steps), bool(self.goal), self.steer_open, self.max_panel_h)
+            h = compute_panel_height(len(self.rendered_steps), bool(self.goal), self.steer_open, self.max_panel_h, self.has_visible_detail())
             self.apply_fixed_size(self.anchor_xy[0], self.anchor_xy[1], h)
 
         def set_goal(self, goal: str) -> None:
@@ -265,22 +269,28 @@ def run_panel(sock_path: Path) -> None:
                 self.goal_box.hide()
             self.refresh_height()
 
-        def set_status_classes(self, widget: Gtk.Widget, cls: str) -> None:
-            sc = widget.get_style_context()
-            for name in STATE_META:
-                sc.remove_class(f"st-{name}")
-            sc.add_class(f"st-{cls}")
-
         def apply_header(self) -> None:
             eff = "stopped" if self.stopped else ("paused" if self.paused else self.status)
-            st_cls, title = format_status_title(eff, self.rendered_steps, self.ell_step, self.active_index)
-            self.set_status_classes(self.dot_lbl, st_cls)
-            self.set_status_classes(self.status_lbl, st_cls)
-            self.status_lbl.set_text(title)
-            self.detail_lbl.set_text(self.llm_text or ("Reading page and preparing steps…" if st_cls == "planning" else ""))
+            st_cls, pill, prog = format_status_badge(eff, self.rendered_steps, self.ell_step, self.active_index)
+            psc = self.pill_box.get_style_context()
+            dsc = self.detail_lbl.get_style_context()
+            for name in STATE_META:
+                psc.remove_class(f"ds-pill-{name}")
+                dsc.remove_class(f"ds-detail-{name}")
+            psc.add_class(f"ds-pill-{st_cls}")
+            dsc.add_class(f"ds-detail-{st_cls}")
+            self.status_lbl.set_text(pill)
+            self.prog_lbl.set_text(prog)
+            show_detail = self.has_visible_detail()
+            if show_detail:
+                self.detail_lbl.set_text(self.llm_text.strip())
+                self.detail_wrap.show_all()
+            else:
+                self.detail_wrap.hide()
             self.pause_btn.set_label("Resume" if self.paused else "Pause")
-            psc = self.pause_btn.get_style_context()
-            psc.add_class("ds-btn-paused") if self.paused else psc.remove_class("ds-btn-paused")
+            bsc = self.pause_btn.get_style_context()
+            bsc.add_class("ds-btn-paused") if self.paused else bsc.remove_class("ds-btn-paused")
+            self.refresh_height()
 
         def tick_ellipsis(self) -> bool:
             if not self.stopped and not self.paused and self.status in ("planning", "thinking", "visual"):

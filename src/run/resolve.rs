@@ -46,7 +46,7 @@ impl Halt {
     }
 
     fn confirm(h: ConfirmHit, candidates: &[Candidate]) -> Box<Halt> {
-        Box::new(Halt { candidates: candidates.to_vec(), confirm_source: Some(h.source), ..Halt::new(Reason::ConfirmRequired, format!("{} matched `{}`", h.source, h.term)) })
+        Box::new(Halt { candidates: candidates.to_vec(), confirm_source: Some(h.source), ..Halt::new(Reason::ConfirmRequired, format!("{} matched `{}` (re-run with confirmed: true only if user authorized)", h.source, h.term)) })
     }
 }
 
@@ -123,16 +123,10 @@ pub fn is_search_fill(d: &mut dyn Driver, tab: &str, step: &Step, ref_id: Option
 }
 
 fn post_pick_confirm(d: &mut dyn Driver, tab: &str, step: &Step, c: &Candidate, cands: &[Candidate]) -> Option<Box<Halt>> {
-    let a = ask(step, true);
     if step.confirmed {
-        if step.verb != Verb::Fill || a.secret {
-            return None;
-        }
-        return match act::field_meta(d, tab, &c.id) {
-            Some(meta) => confirm::check_field(a, &meta).map(|h| Halt::confirm(h, cands)),
-            None => Some(Box::new(Halt { candidates: cands.to_vec(), confirm_source: Some("field_unavailable"), ..Halt::new(Reason::ConfirmRequired, "field metadata unavailable; fail closed".to_string()) })),
-        };
+        return None;
     }
+    let a = ask(step, true);
     let hit = confirm::check(step.verb, a, Some(as_target(c)));
     if step.verb == Verb::Press && a.key.is_some_and(confirm::is_activation_key) && confirm::is_input_role(&c.role) {
         let meta = act::field_meta(d, tab, &c.id);
@@ -164,6 +158,12 @@ fn post_pick_confirm(d: &mut dyn Driver, tab: &str, step: &Step, c: &Candidate, 
     }
 }
 
+fn looks_loading(snap: &Snapshot) -> bool {
+    snap.contains_text("loading")
+        || snap.contains_text("please wait")
+        || snap.lines.iter().any(|l| l.contains("progressbar") || l.contains("busy"))
+}
+
 pub fn resolve(d: &mut dyn Driver, tab: &str, snap: &Snapshot, step: &Step, picker: &mut dyn Picker, mode: Mode, policy: &Policy) -> Result<Resolved, Box<Halt>> {
     let Some(target) = step.target.as_ref() else {
         if step.verb.needs_target() {
@@ -174,64 +174,108 @@ pub fn resolve(d: &mut dyn Driver, tab: &str, snap: &Snapshot, step: &Step, pick
         }
         return Ok(Resolved { ref_id: None, candidates: Vec::new(), verdict: None, picker: String::new(), timing: None, response: None });
     };
-    let cands = candidates::prune(snap, step.verb, target);
-    if let TargetSpec::Ref(r) = target {
-        let Some(c) = cands.first() else {
-            let detail = match snap.by_ref(r) {
-                Some(e) => format!("ref {r} is a {} which `{}` may not target", e.role, step.verb.as_str()),
-                None => format!("ref {r} not in snapshot"),
+    let mut refreshed: Option<Snapshot> = None;
+    let mut load_retries = 0u8;
+    loop {
+        let cur_snap = refreshed.as_ref().unwrap_or(snap);
+        let cands = candidates::prune(cur_snap, step.verb, target);
+        if let TargetSpec::Ref(r) = target {
+            let Some(c) = cands.first() else {
+                let detail = match cur_snap.by_ref(r) {
+                    Some(e) => format!("ref {r} is a {} which `{}` may not target", e.role, step.verb.as_str()),
+                    None => format!("ref {r} not in snapshot"),
+                };
+                return Err(Box::new(Halt::new(Reason::NoCandidate, detail)));
             };
-            return Err(Box::new(Halt::new(Reason::NoCandidate, detail)));
+            if let Some(h) = post_pick_confirm(d, tab, step, c, &cands) {
+                return Err(h);
+            }
+            return Ok(Resolved { ref_id: Some(r.clone()), candidates: cands, verdict: None, picker: "explicit-ref".into(), timing: None, response: None });
+        }
+        let query = target.query_text().unwrap_or_default();
+        if cands.is_empty() && !step.confirmed && let Some(h) = query_confirm_hit(step) {
+            return Err(h);
+        }
+        if cands.is_empty() || cands.iter().all(|c| c.lexical == 0.0) {
+            let h = opaque_or_none(d, tab, cur_snap, step, query);
+            if mode == Mode::AutoAccept && h.reason == Reason::NoCandidate && load_retries < 2 && looks_loading(cur_snap) {
+                load_retries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(600));
+                if let Ok((next_snap, _)) = act::snapshot(d, tab) {
+                    refreshed = Some(next_snap);
+                    continue;
+                }
+            }
+            if cands.is_empty() || h.reason != Reason::NoCandidate {
+                return Err(h);
+            }
+        }
+        let t0 = Instant::now();
+        let pick_query = candidates::picker_query(query, target.within());
+        let picked = picker.pick_with_verb(&pick_query, Some(step.verb.as_str()), &cands);
+        let wall_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let (resp, picker_name) = match picked {
+            Ok(r) => (r, picker.name()),
+            Err(e) => {
+                let info = gate::decide(&cands, &lexical_response(&cands), target.within().is_some(), policy);
+                return Err(Box::new(Halt {
+                    candidates: cands.clone(),
+                    probs: info.probs,
+                    would_pick: info.would_pick,
+                    picker: picker.name(),
+                    timing: Some(PickTiming { wall_ms, model_ms: None }),
+                    ..Halt::new(Reason::ToolError, format!("picker unavailable: {e}"))
+                }));
+            }
         };
-        if let Some(h) = post_pick_confirm(d, tab, step, c, &cands) {
-            return Err(h);
+        let timing = Some(PickTiming { wall_ms, model_ms: resp.latency_ms.filter(|m| m.is_finite()) });
+        let verdict = gate::decide(&cands, &resp, target.within().is_some(), policy);
+        let halt_with = |reason: Reason, detail: Option<String>| Halt {
+            candidates: cands.clone(),
+            probs: verdict.probs.clone(),
+            would_pick: verdict.would_pick.clone(),
+            picker: picker_name.clone(),
+            timing: timing.clone(),
+            response: Some(resp.clone()),
+            ..Halt::new(reason, detail)
+        };
+        if !verdict.accept {
+            if let Some(ref pick) = verdict.would_pick
+                && let Some(c) = cands.iter().find(|c| c.id == pick.id)
+                && let Some(mut h) = post_pick_confirm(d, tab, step, c, &cands)
+            {
+                h.probs = verdict.probs.clone();
+                h.would_pick = verdict.would_pick.clone();
+                h.picker = picker_name.clone();
+                h.timing = timing.clone();
+                h.response = Some(resp.clone());
+                return Err(h);
+            }
+            if !step.confirmed && let Some(mut h) = query_confirm_hit(step) {
+                h.candidates = cands.clone();
+                h.probs = verdict.probs.clone();
+                h.would_pick = verdict.would_pick.clone();
+                h.picker = picker_name.clone();
+                h.timing = timing.clone();
+                h.response = Some(resp.clone());
+                return Err(h);
+            }
+            let r = verdict.reason.unwrap_or(Reason::NoCandidate);
+            if mode == Mode::AutoAccept && r == Reason::NoCandidate && load_retries < 2 && looks_loading(cur_snap) {
+                load_retries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(600));
+                if let Ok((next_snap, _)) = act::snapshot(d, tab) {
+                    refreshed = Some(next_snap);
+                    continue;
+                }
+            }
+            return Err(Box::new(halt_with(r, verdict.detail.clone())));
         }
-        return Ok(Resolved { ref_id: Some(r.clone()), candidates: cands, verdict: None, picker: "explicit-ref".into(), timing: None, response: None });
-    }
-    let query = target.query_text().unwrap_or_default();
-    if cands.is_empty() && !step.confirmed && let Some(h) = query_confirm_hit(step) {
-        return Err(h);
-    }
-    if cands.is_empty() || cands.iter().all(|c| c.lexical == 0.0) {
-        let h = opaque_or_none(d, tab, snap, step, query);
-        if cands.is_empty() || h.reason != Reason::NoCandidate {
-            return Err(h);
-        }
-    }
-    let t0 = Instant::now();
-    let pick_query = candidates::picker_query(query, target.within());
-    let picked = picker.pick_with_verb(&pick_query, Some(step.verb.as_str()), &cands);
-    let wall_ms = t0.elapsed().as_secs_f64() * 1000.0;
-    let (resp, picker_name) = match picked {
-        Ok(r) => (r, picker.name()),
-        Err(e) => {
-            let info = gate::decide(&cands, &lexical_response(&cands), target.within().is_some(), policy);
-            return Err(Box::new(Halt {
-                candidates: cands.clone(),
-                probs: info.probs,
-                would_pick: info.would_pick,
-                picker: picker.name(),
-                timing: Some(PickTiming { wall_ms, model_ms: None }),
-                ..Halt::new(Reason::ToolError, format!("picker unavailable: {e}"))
-            }));
-        }
-    };
-    let timing = Some(PickTiming { wall_ms, model_ms: resp.latency_ms.filter(|m| m.is_finite()) });
-    let verdict = gate::decide(&cands, &resp, target.within().is_some(), policy);
-    let halt_with = |reason: Reason, detail: Option<String>| Halt {
-        candidates: cands.clone(),
-        probs: verdict.probs.clone(),
-        would_pick: verdict.would_pick.clone(),
-        picker: picker_name.clone(),
-        timing: timing.clone(),
-        response: Some(resp.clone()),
-        ..Halt::new(reason, detail)
-    };
-    if !verdict.accept {
-        if let Some(ref pick) = verdict.would_pick
-            && let Some(c) = cands.iter().find(|c| c.id == pick.id)
-            && let Some(mut h) = post_pick_confirm(d, tab, step, c, &cands)
-        {
+        let chosen = verdict.would_pick.as_ref().map(|p| p.id.clone()).unwrap_or_default();
+        let Some(c) = cands.iter().find(|c| c.id == chosen) else {
+            return Err(Box::new(halt_with(Reason::ToolError, Some("picked id not among candidates".into()))));
+        };
+        if let Some(mut h) = post_pick_confirm(d, tab, step, c, &cands) {
             h.probs = verdict.probs.clone();
             h.would_pick = verdict.would_pick.clone();
             h.picker = picker_name.clone();
@@ -239,33 +283,11 @@ pub fn resolve(d: &mut dyn Driver, tab: &str, snap: &Snapshot, step: &Step, pick
             h.response = Some(resp.clone());
             return Err(h);
         }
-        if !step.confirmed && let Some(mut h) = query_confirm_hit(step) {
-            h.candidates = cands.clone();
-            h.probs = verdict.probs.clone();
-            h.would_pick = verdict.would_pick.clone();
-            h.picker = picker_name.clone();
-            h.timing = timing.clone();
-            h.response = Some(resp.clone());
-            return Err(h);
+        if mode == Mode::Shadow {
+            return Err(Box::new(halt_with(Reason::ShadowHold, Some(format!("shadow mode: would pick {chosen}; pass ref or auto_accept on an allowlisted origin")))));
         }
-        return Err(Box::new(halt_with(verdict.reason.unwrap_or(Reason::NoCandidate), verdict.detail.clone())));
+        return Ok(Resolved { ref_id: Some(chosen), candidates: cands, verdict: Some(verdict), picker: picker_name, timing, response: Some(resp) });
     }
-    let chosen = verdict.would_pick.as_ref().map(|p| p.id.clone()).unwrap_or_default();
-    let Some(c) = cands.iter().find(|c| c.id == chosen) else {
-        return Err(Box::new(halt_with(Reason::ToolError, Some("picked id not among candidates".into()))));
-    };
-    if let Some(mut h) = post_pick_confirm(d, tab, step, c, &cands) {
-        h.probs = verdict.probs.clone();
-        h.would_pick = verdict.would_pick.clone();
-        h.picker = picker_name.clone();
-        h.timing = timing.clone();
-        h.response = Some(resp.clone());
-        return Err(h);
-    }
-    if mode == Mode::Shadow {
-        return Err(Box::new(halt_with(Reason::ShadowHold, Some(format!("shadow mode: would pick {chosen}; pass ref or auto_accept on an allowlisted origin")))));
-    }
-    Ok(Resolved { ref_id: Some(chosen), candidates: cands, verdict: Some(verdict), picker: picker_name, timing, response: Some(resp) })
 }
 
 fn opaque_or_none(d: &mut dyn Driver, tab: &str, snap: &Snapshot, step: &Step, query: &str) -> Box<Halt> {

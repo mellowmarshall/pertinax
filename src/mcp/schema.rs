@@ -27,7 +27,7 @@ fn step_schema() -> Value {
             "value": {"description": "Literal string, or {\"secret\": NAME} read from DOMSTEP_SECRET_<NAME>; never logged", "anyOf": [{"type": "string"}, {"type": "object", "properties": {"secret": {"type": "string"}}, "required": ["secret"]}]},
             "expect": {"type": "object", "properties": {"url": {"type": "string"}, "text": {"type": "string"}, "gone": {"type": "string"}}},
             "timeout_ms": {"type": "integer", "minimum": 100, "maximum": 120000},
-            "confirmed": {"type": "boolean", "description": "Set true only when the user has explicitly authorized this confirm-gated action (e.g., Login, Add to Order, Checkout). Never bypasses low-confidence gates or sensitive plaintext Fill checks."}
+            "confirmed": {"type": "boolean", "description": "Set true only when the user has explicitly authorized this confirm-gated action (including user-authorized test/payment fills; fill values are always scrubbed from reports and ledgers). Never bypasses low-confidence gates."}
         },
         "required": ["verb"]
     })
@@ -47,6 +47,8 @@ pub fn tools() -> Value {
     run_props["overlay"] = json!({"type": "boolean", "description": "Paint subtitle-style bottom scrim step trail, target glow, and Pause/Stop/Steer controls"});
     run_props["foreground"] = json!({"type": "boolean", "description": "Open new tab with keepVisible=true"});
     run_props["brain_summary"] = json!({"type": "string", "description": "Summary/thinking text shown in the overlay scrim"});
+    run_props["goal"] = json!({"type": "string", "description": "Overall task objective displayed at the top of the overlay HUD"});
+    run_props["upcoming"] = json!({"type": "array", "items": {"type": "string"}, "description": "Planned upcoming milestone labels displayed in the overlay step list"});
     run_props["overlay_hold_ms"] = json!({"type": "integer", "minimum": 0, "maximum": 10000, "default": 250});
     let mut resolve_props = page;
     resolve_props["verb"] = json!({"type": "string", "enum": ["click", "fill", "select", "press"]});
@@ -58,7 +60,7 @@ pub fn tools() -> Value {
     json!([
         {
             "name": "computer_run",
-            "description": "Unified computer-use loop routing automatically across Chrome DOM (W2_Ettin), native Linux desktop AT-SPI (GNOME/AT-SPI + W2_Ettin), and DeskDive visual fallback (Dexter + VLX) within one plan. Supports mixed web and desktop steps via open_url, launch_app, focus_app, or per-step surface/app. Actions auto-wait for DOM settle; avoid fixed sleeps and prefer reactive expect or omitting wait.",
+            "description": "Unified computer-use loop routing automatically across Chrome DOM (W2_Ettin), native Linux desktop AT-SPI (GNOME/AT-SPI + W2_Ettin), and DeskDive visual fallback (Dexter + VLX) within one plan. Pass goal and upcoming milestones and batch multiple steps per call rather than sending single steps. Actions auto-wait for DOM settle; avoid fixed sleeps.",
             "inputSchema": {"type": "object", "properties": unified_props, "required": ["steps"]}
         },
         {
@@ -70,12 +72,13 @@ pub fn tools() -> Value {
                 "url": {"type": "string", "description": "Web URL to open and snapshot"},
                 "foreground": {"type": "boolean", "description": "Open new URL tab visibly maximized and track overlay panel"},
                 "compact": {"type": "boolean", "default": true, "description": "Set false to expand collapsed snapshot regions"},
-                "within": {"type": "string", "description": "Optional selector/ref scope for web snapshots (default body)"}
+                "within": {"type": "string", "description": "Optional selector/ref scope for web snapshots (default body)"},
+                "include_text": {"type": "boolean", "description": "Include rendered document.body.innerText (up to 6000 chars); auto-included when snapshot omits plain text blocks"}
             }}
         },
         {
             "name": "web_run",
-            "description": "Run deterministic DOM steps in the user's browser through browse. Stops at the first step that needs a decision and returns a versioned handoff packet (reason, route, candidates marked untrusted). Auto-accept only applies to origins also listed in the server's DOMSTEP_ALLOW_ORIGINS. Actions auto-wait for DOM settle; avoid fixed sleeps and prefer reactive expect or omitting wait.",
+            "description": "Run deterministic DOM steps in the user's browser through browse. Pass goal and upcoming milestones and batch multiple steps per call rather than sending single steps. Stops at the first step that needs a decision and returns a versioned handoff packet. Auto-accept only applies to origins also listed in DOMSTEP_ALLOW_ORIGINS. Actions auto-wait for DOM settle; avoid fixed sleeps.",
             "inputSchema": {"type": "object", "properties": run_props, "required": ["steps"]}
         },
         {

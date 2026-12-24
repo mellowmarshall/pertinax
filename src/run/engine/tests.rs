@@ -736,7 +736,7 @@ fn unconfirmed_query_grounds_would_pick_and_confirmed_executes_safely() {
                 }
                 "fill" => {
                     self.fills += 1;
-                    ok(json!({"filled": [{"target": "x"}], "url": self.url}))
+                    Ok(ToolOutput { text: String::new(), structured: Some(json!({"filled": [{"target": "x"}], "url": self.url})), is_error: false })
                 }
                 "eval" if expr.contains("autocomplete") => ok(json!({"type": "password", "autocomplete": "current-password", "name": "password", "id": "pw", "label": "Password", "role": "textbox", "form_method": "post", "form_action": "/login"})),
                 "eval" if expr.contains("requestAnimationFrame") => ok(json!({"connected": true, "visible": true, "enabled": true, "uncovered": true, "stable": true, "frames": true})),
@@ -787,15 +787,124 @@ fn unconfirmed_query_grounds_would_pick_and_confirmed_executes_safely() {
     let r3 = Engine::new(&mut tab3, &mut pk3, &NoHint, None, Policy::builtin()).run(&conf);
     assert_eq!((reason(&r3), tab3.clicked.as_deref()), (Some(Reason::LowScore), None), "{r3:?}");
 
-    // 4. confirmed:true NEVER bypasses sensitive plaintext Fill check.
-    let pw_fill: Plan = serde_json::from_value(json!({
+    // 4. Unconfirmed Password Fill halts ConfirmRequired; confirmed:true succeeds and scrubs secret value.
+    let pw_unconf: Plan = serde_json::from_value(json!({
         "tab": "1", "auto_accept": true, "allow_origins": ["https://auth.test"],
-        "steps": [{"verb": "fill", "target": {"text": "Password"}, "value": "hunter2", "confirmed": true}]
+        "steps": [{"verb": "fill", "target": {"text": "Password"}, "value": "hunter2"}]
     })).unwrap();
     let mut tab4 = LoginTab { clicked: None, fills: 0, url: "https://auth.test/" };
     let mut pk4 = LogitPicker { want: "e3", logit: 5.0 };
-    let r4 = Engine::new(&mut tab4, &mut pk4, &NoHint, None, Policy::builtin()).run(&pw_fill);
+    let r4 = Engine::new(&mut tab4, &mut pk4, &NoHint, None, Policy::builtin()).run(&pw_unconf);
     assert_eq!((reason(&r4), tab4.fills), (Some(Reason::ConfirmRequired), 0), "{r4:?}");
+
+    let root = scratch("confirmed-card-scrub");
+    let mut ledger = Ledger::open(&root.join("ledger")).unwrap();
+    let pw_conf: Plan = serde_json::from_value(json!({
+        "tab": "1", "auto_accept": true, "allow_origins": ["https://auth.test"],
+        "steps": [{"verb": "fill", "target": {"text": "Password"}, "value": "hunter2", "confirmed": true}]
+    })).unwrap();
+    let mut tab5 = LoginTab { clicked: None, fills: 0, url: "https://auth.test/" };
+    let mut pk5 = LogitPicker { want: "e3", logit: 5.0 };
+    let r5 = Engine::new(&mut tab5, &mut pk5, &NoHint, Some(&mut ledger), Policy::builtin()).run(&pw_conf);
+    assert_eq!((r5.completed, tab5.fills), (1, 1), "{r5:?}");
+    let rep_json = serde_json::to_string(&r5).unwrap();
+    let led_txt = std::fs::read_to_string(&ledger.path).unwrap();
+    assert!(!rep_json.contains("hunter2") && !led_txt.contains("hunter2"), "secret leaked");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn allowed_cross_origin_click_succeeds_while_disallowed_halts() {
+    struct NavTab { url: &'static str }
+    impl Driver for NavTab {
+        fn call(&mut self, tool: &str, args: Value, _timeout_ms: u64) -> Result<ToolOutput, ClientError> {
+            let ok = |v: Value| Ok(ToolOutput { text: String::new(), structured: Some(json!({"value": v})), is_error: false });
+            let expr = args["expression"].as_str().unwrap_or_default();
+            match tool {
+                "snapshot" => Ok(ToolOutput { text: "- button \"Continue with Google\" [ref=e1]\n".into(), structured: None, is_error: false }),
+                "click" => {
+                    self.url = "https://accounts.google.com/signin";
+                    ok(json!({"clicked": "button", "url": self.url, "urlChanged": true}))
+                }
+                "eval" if expr.contains("requestAnimationFrame") => ok(json!({"connected": true, "visible": true, "enabled": true, "uncovered": true, "stable": true, "frames": true})),
+                "eval" if expr.contains("location.href") => ok(json!(self.url)),
+                _ => ok(json!(true)),
+            }
+        }
+    }
+    let allow_all: Plan = serde_json::from_value(json!({
+        "tab": "1", "auto_accept": true, "allow_origins": ["*"],
+        "steps": [{"verb": "click", "target": "e1"}]
+    })).unwrap();
+    let mut tab1 = NavTab { url: "https://app.test/login" };
+    let mut pk1 = FakePicker;
+    let r1 = Engine::new(&mut tab1, &mut pk1, &NoHint, None, Policy::builtin()).run(&allow_all);
+    assert_eq!((r1.completed, r1.halted_at), (1, None), "{r1:?}");
+
+    let allow_one: Plan = serde_json::from_value(json!({
+        "tab": "1", "auto_accept": true, "allow_origins": ["https://app.test"],
+        "steps": [{"verb": "click", "target": "e1"}]
+    })).unwrap();
+    let mut tab2 = NavTab { url: "https://app.test/login" };
+    let mut pk2 = FakePicker;
+    let r2 = Engine::new(&mut tab2, &mut pk2, &NoHint, None, Policy::builtin()).run(&allow_one);
+    assert_eq!((r2.completed, reason(&r2)), (0, Some(Reason::UnexpectedNav)), "{r2:?}");
+}
+
+#[test]
+fn loading_spa_retries_and_finds_hydrated_button() {
+    struct LoadingTab { snaps: usize }
+    impl Driver for LoadingTab {
+        fn call(&mut self, tool: &str, args: Value, _timeout_ms: u64) -> Result<ToolOutput, ClientError> {
+            let ok = |v: Value| Ok(ToolOutput { text: String::new(), structured: Some(json!({"value": v})), is_error: false });
+            let expr = args["expression"].as_str().unwrap_or_default();
+            match tool {
+                "snapshot" => {
+                    self.snaps += 1;
+                    let text = if self.snaps <= 1 { "- status \"Loading...\"\n" } else { "- button \"Add a card\" [ref=e10]\n" };
+                    Ok(ToolOutput { text: text.into(), structured: None, is_error: false })
+                }
+                "click" => ok(json!({"clicked": "button", "url": "https://app.test/card"})),
+                "eval" if expr.contains("requestAnimationFrame") => ok(json!({"connected": true, "visible": true, "enabled": true, "uncovered": true, "stable": true, "frames": true})),
+                "eval" if expr.contains("location.href") => ok(json!("https://app.test/card")),
+                _ => ok(json!(true)),
+            }
+        }
+    }
+    struct CardPicker;
+    impl Picker for CardPicker {
+        fn name(&self) -> String { "socket:card".into() }
+        fn pick(&mut self, _q: &str, cands: &[Candidate]) -> Result<PickResponse, String> {
+            let logits = cands.iter().map(|c| if c.name == "Add a card" { 5.0 } else { -4.0 }).collect();
+            Ok(PickResponse { scores: Vec::new(), logits, abstention: None, model: "ettin-400m-set".into(), latency_ms: Some(4.0) })
+        }
+    }
+    let p: Plan = serde_json::from_value(json!({
+        "tab": "1", "auto_accept": true, "allow_origins": ["https://app.test"],
+        "steps": [{"verb": "click", "target": {"text": "Add a card"}}]
+    })).unwrap();
+    let mut tab = LoadingTab { snaps: 0 };
+    let mut pk = CardPicker;
+    let r = Engine::new(&mut tab, &mut pk, &NoHint, None, Policy::builtin()).run(&p);
+    assert_eq!((r.completed, r.halted_at, r.steps[0].accepted_ref.as_deref()), (1, None, Some("e10")), "{r:?}");
+    assert!(tab.snaps >= 2);
+}
+
+#[test]
+fn explicit_ref_click_resolves_element_name_for_trail() {
+    let mut drv = BackgroundTab::default();
+    let mut pk = FakePicker;
+    let mut eng = Engine::new(&mut drv, &mut pk, &NoHint, None, Policy::builtin());
+    eng.trail = Some(control::TrailSession {
+        steps: vec![overlay::TrailStep { label: "Click e5".into(), state: TrailState::Active }],
+        prior_count: 0,
+        active_index: 0,
+        status: "running".into(),
+        llm_text: None,
+        steer_error: None,
+    });
+    eng.rename_active_trail("Card", Verb::Click);
+    assert_eq!(eng.trail.as_ref().unwrap().steps[0].label, "Click \"Card\"");
 }
 
 #[test]

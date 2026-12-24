@@ -23,8 +23,8 @@ class TestDomstepPanel(unittest.TestCase):
         self.assertEqual(wa_fb, (68, 0, 2492, 1392))
 
     def test_overlay_bounds_respects_left_dock_without_resizing_screen(self):
-        self.assertEqual(pt.overlay_bounds_for_window((0, 0, 2560, 1392), (0, 0, 2560, 1392)), (0, 0, 288, 1392))
-        self.assertEqual(pt.overlay_bounds_for_window((0, 0, 2560, 1392), (64, 27, 2496, 1365)), (64, 27, 288, 1365))
+        self.assertEqual(pt.overlay_bounds_for_window((0, 0, 2560, 1392), (0, 0, 2560, 1392)), (0, 0, 304, 1392))
+        self.assertEqual(pt.overlay_bounds_for_window((0, 0, 2560, 1392), (64, 27, 2496, 1365)), (64, 27, 304, 1365))
 
     def test_merge_live_and_upcoming_preserves_done_and_deduplicates(self):
         live = [{"label": "Click Docs", "state": "done"}, {"label": "Fill Search", "state": "active"}]
@@ -55,12 +55,13 @@ class TestDomstepPanel(unittest.TestCase):
 
     def test_format_status_title_progress_and_ellipsis(self):
         steps = [{"label": "a", "state": "done"}, {"label": "b", "state": "active"}, {"label": "c", "state": "pending"}]
-        self.assertEqual(pt.format_status_title("planning", steps, 0), ("planning", "Planning."))
-        self.assertEqual(pt.format_status_title("thinking", steps, 2), ("thinking", "Thinking · 2/3..."))
-        self.assertEqual(pt.format_status_title("running", steps, 1), ("running", "Running · 2/3"))
-        self.assertEqual(pt.format_status_title("running", [{"label": "a", "state": "active"}, {"label": "b", "state": "pending"}], 0), ("running", "Running · 1/2"))
-        self.assertEqual(pt.format_status_title("running", [{"label": "a", "state": "done"}, {"label": "b", "state": "done"}, {"label": "c", "state": "active"}], 0), ("running", "Running · 3/3"))
-        self.assertEqual(pt.format_status_title("done", [{"label": "a", "state": "done"}, {"label": "b", "state": "done"}], 0), ("done", "Done · 2/2"))
+        self.assertEqual(pt.format_status_title("planning", steps, 0), ("planning", "PLANNING."))
+        self.assertEqual(pt.format_status_title("thinking", steps, 2), ("thinking", "THINKING... · 2 / 3"))
+        self.assertEqual(pt.format_status_title("running", steps, 1), ("running", "RUNNING · 2 / 3"))
+        self.assertEqual(pt.format_status_title("running", [{"label": "a", "state": "active"}, {"label": "b", "state": "pending"}], 0), ("running", "RUNNING · 1 / 2"))
+        self.assertEqual(pt.format_status_title("running", [{"label": "a", "state": "done"}, {"label": "b", "state": "done"}, {"label": "c", "state": "active"}], 0), ("running", "RUNNING · 3 / 3"))
+        self.assertEqual(pt.format_status_title("done", [{"label": "a", "state": "done"}, {"label": "b", "state": "done"}], 0), ("done", "DONE · 2 / 2"))
+        self.assertEqual(pt.format_status_badge("running", steps, 0), ("running", "RUNNING", "2 / 3"))
 
 
 if __name__ == "__main__":

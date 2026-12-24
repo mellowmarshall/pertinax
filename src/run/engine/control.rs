@@ -126,6 +126,17 @@ fn format_takeover_detail(actions: &[HumanAction], after_url: Option<&str>) -> S
 }
 
 impl Engine<'_> {
+    pub(super) fn click_nav_allowed(&self, verb: Verb, url: Option<&str>) -> bool {
+        verb == Verb::Click && url.is_some_and(|u| gate::origin_allowed(u, &self.allow_origins))
+    }
+
+    pub(super) fn rename_active_trail(&mut self, name: &str, verb: Verb) {
+        let clean = overlay::scrub_text(name, None, 36);
+        if clean.is_empty() { return; }
+        let label = match verb { Verb::Click => format!("Click \"{clean}\""), Verb::Fill => format!("Fill {clean}"), Verb::Select => format!("Select \"{clean}\""), _ => return };
+        if let Some(t) = self.trail.as_mut() && let Some(s) = t.steps.get_mut(t.active_index) { s.label = label; }
+    }
+
     pub(super) fn paint_current_trail(&mut self, target_ref: Option<&str>, target_prob: Option<f64>) {
         if !self.overlay {
             return;
@@ -346,6 +357,11 @@ impl Engine<'_> {
     }
 
     pub(super) fn run_steps(&mut self, plan: &Plan, report: &mut super::RunReport) {
+        if self.overlay && (plan.goal.is_some() || !plan.upcoming.is_empty()) {
+            let up = (!plan.upcoming.is_empty()).then_some(plan.upcoming.as_slice());
+            overlay::panel::send_goal(plan.goal.as_deref(), up);
+        }
+        if plan.steps.is_empty() { return; }
         if self.overlay && !self.tab.is_empty() {
             self.trail = Some(TrailSession::init(self.driver, &self.tab, plan));
             self.paint_current_trail(None, None);
