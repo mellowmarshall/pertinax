@@ -15,6 +15,7 @@ STATE_META = {
     "planning": ("#38BDF8", "PLANNING", True),
     "running": ("#34D399", "RUNNING", False),
     "active": ("#34D399", "RUNNING", False),
+    "retrying": ("#F59E0B", "RETRYING", False),
     "thinking": ("#FBBF24", "THINKING", True),
     "paused": ("#F59E0B", "PAUSED", False),
     "confirm": ("#F87171", "CONFIRM", False),
@@ -47,6 +48,7 @@ window, window.background {
 .ds-pill-planning { background-color: rgba(56, 189, 248, 0.14); border-color: rgba(56, 189, 248, 0.34); color: #38BDF8; }
 .ds-pill-running, .ds-pill-active, .ds-pill-done { background-color: rgba(52, 211, 153, 0.14); border-color: rgba(52, 211, 153, 0.34); color: #34D399; }
 .ds-pill-thinking { background-color: rgba(251, 191, 36, 0.14); border-color: rgba(251, 191, 36, 0.36); color: #FBBF24; }
+.ds-pill-retrying { background-color: rgba(245, 158, 11, 0.16); border-color: rgba(245, 158, 11, 0.38); color: #FBBF24; }
 .ds-pill-paused { background-color: rgba(245, 158, 11, 0.14); border-color: rgba(245, 158, 11, 0.36); color: #F59E0B; }
 .ds-pill-confirm, .ds-pill-stopped { background-color: rgba(248, 113, 113, 0.16); border-color: rgba(248, 113, 113, 0.38); color: #F87171; }
 .ds-pill-visual { background-color: rgba(167, 139, 250, 0.16); border-color: rgba(167, 139, 250, 0.36); color: #A78BFA; }
@@ -110,6 +112,7 @@ window, window.background {
 }
 .ds-detail-thinking { color: #FCD34D; }
 .ds-detail-confirm, .ds-detail-stopped { color: #FCA5A5; }
+.ds-detail-muted { color: #94A3B8; }
 .ds-detail-scroll, .ds-steps-scroll { background-color: transparent; }
 .ds-steps-scroll scrollbar, .ds-detail-scroll scrollbar { background-color: transparent; border: none; }
 .ds-steps-scroll scrollbar slider, .ds-detail-scroll scrollbar slider {
@@ -128,6 +131,7 @@ window, window.background {
 }
 .ds-row-done { background-color: rgba(52, 211, 153, 0.07); color: #86EFAC; }
 .ds-row-active { background-color: rgba(255, 255, 255, 0.08); border-color: rgba(255, 255, 255, 0.14); color: #F8FAFC; }
+.ds-row-retrying { background-color: rgba(245, 158, 11, 0.12); border-color: rgba(245, 158, 11, 0.32); color: #FDE68A; }
 .ds-row-planning { background-color: rgba(56, 189, 248, 0.10); border-color: rgba(56, 189, 248, 0.24); color: #BAE6FD; }
 .ds-row-thinking { background-color: rgba(251, 191, 36, 0.12); border-color: rgba(251, 191, 36, 0.28); color: #FDE68A; }
 .ds-row-paused { background-color: rgba(245, 158, 11, 0.12); border-color: rgba(245, 158, 11, 0.28); color: #FCD34D; }
@@ -144,6 +148,7 @@ window, window.background {
 }
 .ds-badge-done { background-color: rgba(52, 211, 153, 0.20); color: #34D399; }
 .ds-badge-active { background-color: rgba(56, 189, 248, 0.22); color: #7DD3FC; }
+.ds-badge-retrying { background-color: rgba(245, 158, 11, 0.24); color: #FBBF24; }
 .ds-badge-planning { background-color: rgba(56, 189, 248, 0.22); color: #38BDF8; }
 .ds-badge-thinking { background-color: rgba(251, 191, 36, 0.22); color: #FBBF24; }
 .ds-badge-paused { background-color: rgba(245, 158, 11, 0.22); color: #F59E0B; }
@@ -172,6 +177,7 @@ window, window.background {
 .ds-sub-row { padding: 4px 8px; border-radius: 7px; margin-bottom: 2px; }
 .ds-sub-done { color: #86EFAC; }
 .ds-sub-active { background-color: rgba(255, 255, 255, 0.07); color: #F8FAFC; }
+.ds-sub-retrying { background-color: rgba(245, 158, 11, 0.12); color: #FDE68A; }
 .ds-sub-planning { background-color: rgba(56, 189, 248, 0.09); color: #BAE6FD; }
 .ds-sub-thinking { background-color: rgba(251, 191, 36, 0.11); color: #FDE68A; }
 .ds-sub-paused { background-color: rgba(245, 158, 11, 0.11); color: #FCD34D; }
@@ -244,11 +250,11 @@ def compute_panel_height(
     has_goal: bool,
     drawer_open: bool,
     max_h: int,
-    has_detail: bool = False,
+    has_detail: bool = True,
     active_sub_count: int = 0,
 ) -> int:
     pad_y = PANEL_INSET[0] + PANEL_INSET[3]
-    base = pad_y + 66 + (52 if has_detail else 0) + (96 if has_goal else 0) + 56 + (86 if drawer_open else 0)
+    base = pad_y + 66 + 56 + (96 if has_goal else 0) + 56 + (86 if drawer_open else 0)
     steps_h = max(48, max(0, task_count) * 48 + max(0, active_sub_count) * 32 + 22) if task_count > 0 else 24
     cap = max(280, int(max_h * 0.84))
     return max(196, min(cap, base + steps_h))

@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 ESCALATION_STATES = ("thinking", "paused", "confirm", "stopped", "visual")
-ACTIVE_STATES = ("active", "planning", *ESCALATION_STATES)
+ACTIVE_STATES = ("active", "retrying", "planning", *ESCALATION_STATES)
 
 
 class TaskTree:
@@ -61,7 +61,7 @@ class TaskTree:
             for raw in tasks:
                 clean = str(raw).strip()
                 if clean and self._find_task_idx(clean) is None:
-                    self.tasks.append({"title": clean, "state": "pending", "subtasks": []})
+                    self.tasks.append({"title": clean, "state": "pending", "attempts": 1, "subtasks": []})
 
         if done_tasks:
             for raw in done_tasks:
@@ -73,18 +73,27 @@ class TaskTree:
             clean_act = active_task.strip()
             idx = self._find_task_idx(clean_act)
             if idx is None:
-                self.tasks.append({"title": clean_act, "state": "active", "subtasks": []})
+                self.tasks.append({"title": clean_act, "state": "pending", "attempts": 1, "subtasks": []})
                 idx = len(self.tasks) - 1
-            for i in range(idx):
-                if self.tasks[i]["state"] != "done":
-                    self.tasks[i]["state"] = "done"
-            self.active_task_idx = idx
-            if self.tasks[idx]["state"] != "done":
-                self.tasks[idx]["state"] = "active"
+            self._activate_task(idx)
 
         if self.tasks and not (0 <= self.active_task_idx < len(self.tasks)):
             next_idx = next((i for i, t in enumerate(self.tasks) if t["state"] != "done"), len(self.tasks) - 1)
             self.active_task_idx = next_idx
+
+    def _activate_task(self, idx: int) -> None:
+        if self.tasks[idx]["state"] == "done":
+            self.tasks[idx]["attempts"] = int(self.tasks[idx].get("attempts", 1)) + 1
+            self.tasks[idx]["state"] = "retrying"
+            for j in range(idx + 1, len(self.tasks)):
+                if self.tasks[j]["state"] != "pending":
+                    self.tasks[j]["state"] = "pending"
+        elif self.tasks[idx]["state"] != "retrying":
+            for i in range(idx):
+                if self.tasks[i]["state"] != "done":
+                    self.tasks[i]["state"] = "done"
+            self.tasks[idx]["state"] = "active"
+        self.active_task_idx = idx
 
     def _upsert_subtasks(self, tidx: int, rid: str, rows: list[dict[str, Any]]) -> None:
         subs = self.tasks[tidx]["subtasks"]
@@ -121,19 +130,25 @@ class TaskTree:
                 else next((i for i, t in enumerate(self.tasks) if t["state"] != "done"), len(self.tasks) - 1)
             )
             self.active_task_idx = tidx
+            is_new_run = not any(s.get("run_id") == rid for s in self.tasks[tidx]["subtasks"])
+            if self.tasks[tidx]["state"] == "done" and is_new_run:
+                self._activate_task(tidx)
             if norm_rows:
                 self._upsert_subtasks(tidx, rid, norm_rows)
             if st in ESCALATION_STATES:
                 self.status = st
                 self.tasks[tidx]["state"] = st
             elif st == "done":
-                if self.tasks[tidx]["state"] != "done":
+                if self.tasks[tidx]["state"] not in ("done", "retrying"):
                     self.tasks[tidx]["state"] = "active"
                 self.status = "thinking"
                 self.llm_text = self.llm_text.strip() or "Planning next step…"
             else:
                 self.status = st
-                self.tasks[tidx]["state"] = "planning" if st == "planning" else "active"
+                if st == "planning":
+                    self.tasks[tidx]["state"] = "planning"
+                elif self.tasks[tidx]["state"] != "retrying":
+                    self.tasks[tidx]["state"] = "active"
         else:
             replaced = False
             for i, (existing_id, _) in enumerate(self.flat_runs):
@@ -219,6 +234,7 @@ class TaskTree:
                 {
                     "title": t["title"],
                     "state": t["state"],
+                    "attempts": int(t.get("attempts", 1)),
                     "subtasks": [dict(s) for s in t["subtasks"]],
                 }
                 for t in self.display_tasks()

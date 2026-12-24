@@ -4,11 +4,56 @@ use crate::browse::snapshot::Snapshot;
 use crate::desktop::session_env;
 use crate::dom::diff::{self, Outcome, SnapshotDiff};
 use crate::grammar::step::{Step, TargetSpec, Verb};
-use crate::ledger::redact::strip_url;
+use crate::ledger::redact::{origin, strip_url};
 use crate::run::deliver::{self, Delivery};
 use crate::run::escalate::Reason;
 
 impl Engine<'_> {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn settle_async_effect(
+        &mut self,
+        step: &Step,
+        before: &Snapshot,
+        scoped: Option<&(Scope<'_>, Snapshot)>,
+        truncated: bool,
+        before_url: Option<&str>,
+        before_held: bool,
+        rb: &mut Readback,
+        after: &mut Snapshot,
+        d: &mut SnapshotDiff,
+        outcome: &mut Outcome,
+    ) -> Result<(), Box<Halt>> {
+        if *outcome != Outcome::NoEffect || !d.is_empty() || rb.url_changed || !rb.ok || !matches!(step.verb, Verb::Click | Verb::Press) {
+            return Ok(());
+        }
+        let delays: &[u64] = if cfg!(test) { &[0] } else { &[350, 550] };
+        let expect = step.expect();
+        for &ms in delays {
+            if ms > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(ms));
+            }
+            if let Some(now) = act::current_url(self.driver, &self.tab) {
+                let url_changed = before_url.is_some_and(|b| b != now.as_str());
+                if url_changed && expect.url.is_none() && before_url.and_then(origin) != origin(&now) && !self.click_nav_allowed(step.verb, Some(&now)) {
+                    return Err(halt(Reason::UnexpectedNav, &format!("navigated to {}", strip_url(&now))));
+                }
+                self.url = Some(now.clone());
+                rb.url = Some(now);
+                rb.url_changed |= url_changed;
+            }
+            let cur_url = self.url.clone();
+            let (next_after, next_d) = self.observe(before, scoped, truncated, (before_url, cur_url.as_deref()))?;
+            let next_out = diff::classify_with_before(step.verb, &expect, before_held, &next_d, rb, &next_after, cur_url.as_deref());
+            *after = next_after;
+            *d = next_d;
+            *outcome = next_out;
+            if *outcome != Outcome::NoEffect {
+                return Ok(());
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn try_dismiss_extension_popup(&mut self) -> bool {
         act::dismiss_extension_popup(
             self.driver,

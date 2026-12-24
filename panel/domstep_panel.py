@@ -16,6 +16,7 @@ if __name__ == "__main__":
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from panel_ipc import PanelServer
 from panel_steps import StepListView
+from panel_layout import detail_display_text, ease_out_cubic
 from panel_theme import (
     MAX_PRIOR_TRAIL, PANEL_CSS, PANEL_INSET, PANEL_WIDTH, STATE_META,
     compute_panel_height, default_socket_path, draw_card_shadow,
@@ -68,6 +69,9 @@ def run_panel(sock_path: Path) -> None:
             wx, wy, _ww, wh = self.workarea
             init_h = compute_panel_height(0, False, False, wh)
             self.geom = (wx, wy, PANEL_WIDTH, init_h)
+            self.cur_h = init_h
+            self.target_h = init_h
+            self.resize_anim_id = 0
             self.anchor_xy = (wx, wy)
             self.max_panel_h = wh
 
@@ -163,8 +167,9 @@ def run_panel(sock_path: Path) -> None:
             self.detail_wrap.get_style_context().add_class("ds-detail-wrap")
             detail_scroll = Gtk.ScrolledWindow()
             detail_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-            detail_scroll.set_max_content_height(92)
-            detail_scroll.set_propagate_natural_height(True)
+            detail_scroll.set_min_content_height(46)
+            detail_scroll.set_max_content_height(46)
+            detail_scroll.set_propagate_natural_height(False)
             detail_scroll.get_style_context().add_class("ds-detail-scroll")
             self.detail_lbl = Gtk.Label(label=self.tree.llm_text)
             self.detail_lbl.set_xalign(0.0)
@@ -234,6 +239,7 @@ def run_panel(sock_path: Path) -> None:
             if not force and want == self.geom:
                 return
             self.geom = want
+            self.cur_h = h
             g = Gdk.Geometry()
             g.min_width = PANEL_WIDTH
             g.max_width = PANEL_WIDTH
@@ -244,24 +250,36 @@ def run_panel(sock_path: Path) -> None:
             self.win.move(x, y)
             self.win.resize(PANEL_WIDTH, h)
 
-        def has_visible_detail(self) -> bool:
-            txt = (self.tree.llm_text or "").strip()
-            if not txt:
-                return False
-            active_sub = self.tree.active_subtask_label().strip()
-            return not active_sub or txt.lower() != active_sub.lower()
+        def animate_height_to(self, target_h: int) -> None:
+            if abs(target_h - self.target_h) <= 1 and (self.resize_anim_id or target_h == self.cur_h):
+                return
+            self.target_h = target_h
+            if self.resize_anim_id:
+                GLib.source_remove(self.resize_anim_id)
+                self.resize_anim_id = 0
+            if abs(target_h - self.cur_h) <= 2:
+                self.apply_fixed_size(self.anchor_xy[0], self.anchor_xy[1], target_h)
+                return
+            start_h, t0 = self.cur_h, time.monotonic()
+
+            def tick() -> bool:
+                u = (time.monotonic() - t0) / 0.22
+                h = ease_out_cubic(start_h, self.target_h, u)
+                self.apply_fixed_size(self.anchor_xy[0], self.anchor_xy[1], h)
+                if u >= 1.0:
+                    self.resize_anim_id = 0
+                    return False
+                return True
+
+            self.resize_anim_id = GLib.timeout_add(16, tick)
 
         def refresh_height(self) -> None:
             tasks = self.tree.display_tasks()
             h = compute_panel_height(
-                len(tasks),
-                bool(self.tree.goal),
-                self.steer_open,
-                self.max_panel_h,
-                self.has_visible_detail(),
-                self.tree.active_subtask_count(),
+                len(tasks), bool(self.tree.goal), self.steer_open,
+                self.max_panel_h, True, self.tree.active_subtask_count(),
             )
-            self.apply_fixed_size(self.anchor_xy[0], self.anchor_xy[1], h)
+            self.animate_height_to(h)
 
         def sync_goal_ui(self) -> None:
             if self.tree.goal:
@@ -272,10 +290,8 @@ def run_panel(sock_path: Path) -> None:
 
         def apply_header(self) -> None:
             eff = "stopped" if self.stopped else ("paused" if self.paused else self.tree.status)
-            cur, total = self.tree.progress()
-            st_cls, pill, prog = format_status_badge_from_progress(eff, cur, total, self.ell_step)
-            psc = self.pill_box.get_style_context()
-            dsc = self.detail_lbl.get_style_context()
+            st_cls, pill, prog = format_status_badge_from_progress(eff, *self.tree.progress(), self.ell_step)
+            psc, dsc = self.pill_box.get_style_context(), self.detail_lbl.get_style_context()
             for name in STATE_META:
                 psc.remove_class(f"ds-pill-{name}")
                 dsc.remove_class(f"ds-detail-{name}")
@@ -283,12 +299,10 @@ def run_panel(sock_path: Path) -> None:
             dsc.add_class(f"ds-detail-{st_cls}")
             self.status_lbl.set_text(pill)
             self.prog_lbl.set_text(prog)
-            show_detail = self.has_visible_detail()
-            if show_detail:
-                self.detail_lbl.set_text(self.tree.llm_text.strip())
-                self.detail_wrap.show_all()
-            else:
-                self.detail_wrap.hide()
+            detail_txt, muted = detail_display_text(self.tree)
+            self.detail_lbl.set_text(detail_txt)
+            dsc.add_class("ds-detail-muted") if muted else dsc.remove_class("ds-detail-muted")
+            self.detail_wrap.show_all()
             self.pause_btn.set_label("Resume" if self.paused else "Pause")
             bsc = self.pause_btn.get_style_context()
             bsc.add_class("ds-btn-paused") if self.paused else bsc.remove_class("ds-btn-paused")
@@ -296,7 +310,7 @@ def run_panel(sock_path: Path) -> None:
             self.refresh_height()
 
         def tick_ellipsis(self) -> bool:
-            if not self.stopped and not self.paused and self.tree.status in ("planning", "thinking", "visual"):
+            if self.tree.status in ("planning", "thinking", "visual") and not self.stopped and not self.paused:
                 self.ell_step = (self.ell_step + 1) % 3
                 self.apply_header()
             return not self.quitting
@@ -313,18 +327,14 @@ def run_panel(sock_path: Path) -> None:
             if match is None:
                 self.quit()
                 return False
-            target_pid = match.get("pid")
-            same_app_focused = bool(
-                match.get("focused")
-                or (target_pid and any(w.get("pid") == target_pid and w.get("focused") for w in wins))
-            )
-            if same_app_focused or self.steer_open:
+            pid = match.get("pid")
+            focused = bool(match.get("focused") or (pid and any(w.get("pid") == pid and w.get("focused") for w in wins)))
+            if focused or self.steer_open:
                 nx, ny, _nw, max_h = overlay_bounds_for_window(
                     (int(match.get("x", 0)), int(match.get("y", 0)), int(match.get("w", 2560)), int(match.get("h", 1392))),
                     self.workarea,
                 )
-                self.anchor_xy = (nx, ny)
-                self.max_panel_h = max_h
+                self.anchor_xy, self.max_panel_h = (nx, ny), max_h
                 if not self.win.get_visible():
                     self.win.show()
                 self.refresh_height()
@@ -414,12 +424,7 @@ def run_panel(sock_path: Path) -> None:
                 GLib.idle_add(self.track_target_window)
                 return {"ok": True}
             if cmd == "snapshot":
-                return {
-                    "ok": True,
-                    "pid": os.getpid(),
-                    "goal_visible": bool(self.goal_box.get_visible()),
-                    **self.tree.snapshot(),
-                }
+                return {"ok": True, "pid": os.getpid(), "goal_visible": bool(self.goal_box.get_visible()), **self.tree.snapshot()}
             if cmd == "poll":
                 steer, self.steer = self.steer, None
                 if self.stopped:
@@ -451,20 +456,10 @@ def run_panel(sock_path: Path) -> None:
                 self.tree.apply_plan(None, [str(x) for x in req["labels"]])
             elif cmd == "state":
                 st = req.get("state") or {}
-                self.tree.apply_run_state(
-                    st.get("run_id"),
-                    st.get("steps") if isinstance(st.get("steps"), list) else [],
-                    int(st.get("active_index") or 0),
-                    str(st.get("status") or "running"),
-                    st.get("llm_text"),
-                    st.get("task"),
-                )
+                steps = st.get("steps") if isinstance(st.get("steps"), list) else []
+                self.tree.apply_run_state(st.get("run_id"), steps, int(st.get("active_index") or 0), str(st.get("status") or "running"), st.get("llm_text"), st.get("task"))
             elif cmd == "status":
-                self.tree.apply_status(
-                    str(req.get("status") or "thinking"),
-                    req.get("llm_text"),
-                    req.get("active_step"),
-                )
+                self.tree.apply_status(str(req.get("status") or "thinking"), req.get("llm_text"), req.get("active_step"))
             elif cmd == "clear_ctrl":
                 self.paused = self.auto_paused = self.stopped = False
                 self.steer = None
@@ -482,6 +477,9 @@ def run_panel(sock_path: Path) -> None:
             if self.quitting:
                 return False
             self.quitting = True
+            if self.resize_anim_id:
+                GLib.source_remove(self.resize_anim_id)
+                self.resize_anim_id = 0
             self.server.close()
             Gtk.main_quit()
             return False

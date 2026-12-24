@@ -1,12 +1,13 @@
-"""Two-level Task -> Subtask rendering and smooth non-bouncing auto-scroll for domstep-panel."""
+"""Two-level Task -> Subtask accordion rendering (Gtk.Revealer) and smooth auto-scroll for domstep-panel."""
 
 from __future__ import annotations
 
 import time
 from typing import Any
 
-ROW_STATES = ("done", "active", "planning", "thinking", "paused", "confirm", "stopped", "pending")
-EXPAND_STATES = ("active", "planning", "thinking", "paused", "confirm", "stopped")
+ROW_STATES = ("done", "active", "retrying", "planning", "thinking", "paused", "confirm", "stopped", "pending")
+EXPAND_STATES = ("active", "retrying", "planning", "thinking", "paused", "confirm", "stopped")
+ACCORDION_MS = 220
 
 
 class StepListView:
@@ -20,41 +21,45 @@ class StepListView:
         self.box = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=0)
         self.box.get_style_context().add_class("ds-steps-box")
         self.scroll.add(self.box)
+        self.task_blocks: list[dict[str, Any]] = []
         self.last_scroll_key: tuple[int, int] = (-1, -1)
-        self.last_signature: Any = None
         self.anim_id = 0
-        self.target_widget: Any = None
 
     def reset_scroll_marker(self) -> None:
         self.last_scroll_key = (-1, -1)
-        self.last_signature = None
 
-    def _task_meta(self, st: str, subs: list[dict[str, Any]]) -> str:
+    def _task_meta(self, st: str, subs: list[dict[str, Any]], attempts: int = 1) -> str:
+        done_cnt = sum(1 for s in subs if s.get("state") == "done")
+        if st == "retrying":
+            return f"retry {attempts} · {done_cnt}/{len(subs)}" if subs else f"retry {attempts}"
+        if st == "done" and attempts > 1:
+            return f"{len(subs)} steps · {attempts}x" if subs else f"{attempts}x"
         if not subs:
             return ""
-        done_cnt = sum(1 for s in subs if s.get("state") == "done")
         if st == "done":
             return f"{len(subs)} step" if len(subs) == 1 else f"{len(subs)} steps"
         return f"{done_cnt}/{len(subs)}"
 
-    def _build_task_row(self, item: dict[str, Any], idx: int) -> Any:
-        st = str(item.get("state") or "pending")
-        if st not in ROW_STATES:
-            st = "pending"
-        subs = item.get("subtasks") or []
+    def _set_state_classes(self, widget: Any, prefix: str, state: str) -> str:
+        st = state if state in ROW_STATES else "pending"
+        sc = widget.get_style_context()
+        for c in ROW_STATES:
+            sc.remove_class(f"{prefix}{c}")
+        sc.add_class(f"{prefix}{st}")
+        return st
+
+    def _create_task_block(self) -> dict[str, Any]:
+        container = self.gtk.Box(orientation=self.gtk.Orientation.VERTICAL, spacing=0)
         row = self.gtk.Box(orientation=self.gtk.Orientation.HORIZONTAL, spacing=8)
         row.get_style_context().add_class("ds-row")
-        row.get_style_context().add_class(f"ds-row-{st}")
 
         ic = self.gtk.Label()
         ic.set_halign(self.gtk.Align.CENTER)
         ic.set_valign(self.gtk.Align.CENTER)
         ic.set_xalign(0.5)
         ic.get_style_context().add_class("ds-badge")
-        ic.get_style_context().add_class(f"ds-badge-{st}")
-        ic.set_text({"done": "✓", "thinking": "…", "confirm": "!", "stopped": "!", "pending": str(idx + 1)}.get(st, "●"))
 
-        lbl = self.gtk.Label(label=str(item.get("title") or item.get("label") or ""))
+        lbl = self.gtk.Label()
         lbl.set_xalign(0.0)
         lbl.set_line_wrap(True)
         lbl.set_line_wrap_mode(self.pango.WrapMode.WORD_CHAR)
@@ -62,33 +67,49 @@ class StepListView:
         lbl.set_max_width_chars(28)
         lbl.get_style_context().add_class("ds-row-text")
 
+        meta = self.gtk.Label()
+        meta.set_valign(self.gtk.Align.CENTER)
+        meta.get_style_context().add_class("ds-task-meta")
+
         row.pack_start(ic, False, False, 0)
         row.pack_start(lbl, True, True, 0)
+        row.pack_end(meta, False, False, 0)
 
-        meta_txt = self._task_meta(st, subs)
-        if meta_txt:
-            meta = self.gtk.Label(label=meta_txt)
-            meta.set_valign(self.gtk.Align.CENTER)
-            meta.get_style_context().add_class("ds-task-meta")
-            row.pack_end(meta, False, False, 0)
-        return row
+        revealer = self.gtk.Revealer()
+        revealer.set_transition_type(self.gtk.RevealerTransitionType.SLIDE_DOWN)
+        revealer.set_transition_duration(ACCORDION_MS)
+        revealer.set_reveal_child(False)
 
-    def _build_sub_row(self, sub: dict[str, Any]) -> Any:
-        st = str(sub.get("state") or "pending")
-        if st not in ROW_STATES:
-            st = "pending"
+        sub_box = self.gtk.Box(orientation=self.gtk.Orientation.VERTICAL, spacing=0)
+        sub_box.get_style_context().add_class("ds-sub-box")
+        revealer.add(sub_box)
+
+        container.pack_start(row, False, False, 0)
+        container.pack_start(revealer, False, False, 0)
+        container.show_all()
+        meta.hide()
+        return {
+            "container": container,
+            "row": row,
+            "ic": ic,
+            "lbl": lbl,
+            "meta": meta,
+            "revealer": revealer,
+            "sub_box": sub_box,
+            "sub_rows": [],
+        }
+
+    def _create_sub_row(self) -> tuple[Any, Any, Any]:
         srow = self.gtk.Box(orientation=self.gtk.Orientation.HORIZONTAL, spacing=6)
         srow.get_style_context().add_class("ds-sub-row")
-        srow.get_style_context().add_class(f"ds-sub-{st}")
 
         glyph = self.gtk.Label()
         glyph.set_halign(self.gtk.Align.CENTER)
         glyph.set_valign(self.gtk.Align.CENTER)
         glyph.set_xalign(0.5)
         glyph.get_style_context().add_class("ds-sub-glyph")
-        glyph.set_text({"done": "✓", "thinking": "…", "confirm": "!", "stopped": "!", "pending": "·"}.get(st, "●"))
 
-        slbl = self.gtk.Label(label=str(sub.get("label") or ""))
+        slbl = self.gtk.Label()
         slbl.set_xalign(0.0)
         slbl.set_line_wrap(True)
         slbl.set_line_wrap_mode(self.pango.WrapMode.WORD_CHAR)
@@ -98,51 +119,71 @@ class StepListView:
 
         srow.pack_start(glyph, False, False, 0)
         srow.pack_start(slbl, True, True, 0)
-        return srow
+        srow.show_all()
+        return (srow, glyph, slbl)
+
+    def _sync_sub_rows(self, block: dict[str, Any], subs: list[dict[str, Any]]) -> None:
+        sub_box = block["sub_box"]
+        sub_rows = block["sub_rows"]
+        if len(subs) < len(sub_rows):
+            for child in sub_box.get_children():
+                sub_box.remove(child)
+            sub_rows.clear()
+        while len(sub_rows) < len(subs):
+            sr = self._create_sub_row()
+            sub_box.pack_start(sr[0], False, False, 0)
+            sub_rows.append(sr)
+        for sub, (srow, glyph, slbl) in zip(subs, sub_rows):
+            sst = self._set_state_classes(srow, "ds-sub-", str(sub.get("state") or "pending"))
+            glyph.set_text({"done": "✓", "thinking": "…", "confirm": "!", "stopped": "!", "pending": "·"}.get(sst, "●"))
+            slbl.set_text(str(sub.get("label") or ""))
 
     def render(self, tasks: list[dict[str, Any]], active_task_idx: int) -> None:
-        sig = tuple(
-            (
-                str(t.get("title") or t.get("label") or ""),
-                str(t.get("state") or "pending"),
-                tuple((str(s.get("label") or ""), str(s.get("state") or "pending")) for s in (t.get("subtasks") or [])),
-            )
-            for t in tasks
-        )
-        active_sub_idx = -1
-        if 0 <= active_task_idx < len(tasks):
-            subs = tasks[active_task_idx].get("subtasks") or []
-            active_sub_idx = next(
-                (j for j, s in enumerate(subs) if s.get("state") in EXPAND_STATES),
-                len(subs) - 1 if subs else -1,
-            )
-        if sig != self.last_signature:
-            self.last_signature = sig
+        if len(tasks) < len(self.task_blocks):
             for child in self.box.get_children():
                 self.box.remove(child)
-            self.target_widget = None
-            for i, item in enumerate(tasks):
-                st = str(item.get("state") or "pending")
-                trow = self._build_task_row(item, i)
-                self.box.pack_start(trow, False, False, 0)
-                if i == active_task_idx:
-                    self.target_widget = trow
-                subs = item.get("subtasks") or []
-                if subs and (i == active_task_idx or st in EXPAND_STATES) and st != "done":
-                    sub_box = self.gtk.Box(orientation=self.gtk.Orientation.VERTICAL, spacing=0)
-                    sub_box.get_style_context().add_class("ds-sub-box")
-                    for j, sub in enumerate(subs):
-                        srow = self._build_sub_row(sub)
-                        sub_box.pack_start(srow, False, False, 0)
-                        if i == active_task_idx and j == active_sub_idx:
-                            self.target_widget = srow
-                    self.box.pack_start(sub_box, False, False, 0)
-            self.box.show_all()
+            self.task_blocks.clear()
+            self.last_scroll_key = (-1, -1)
+        while len(self.task_blocks) < len(tasks):
+            blk = self._create_task_block()
+            self.box.pack_start(blk["container"], False, False, 0)
+            self.task_blocks.append(blk)
+
+        target_widget: Any = None
+        active_sub_idx = -1
+        for i, (item, blk) in enumerate(zip(tasks, self.task_blocks)):
+            st = self._set_state_classes(blk["row"], "ds-row-", str(item.get("state") or "pending"))
+            self._set_state_classes(blk["ic"], "ds-badge-", st)
+            blk["ic"].set_text({"done": "✓", "retrying": "↻", "thinking": "…", "confirm": "!", "stopped": "!", "pending": str(i + 1)}.get(st, "●"))
+            blk["lbl"].set_text(str(item.get("title") or item.get("label") or ""))
+
+            subs = item.get("subtasks") or []
+            meta_txt = self._task_meta(st, subs, int(item.get("attempts", 1)))
+            if meta_txt:
+                blk["meta"].set_text(meta_txt)
+                blk["meta"].show()
+            else:
+                blk["meta"].hide()
+
+            self._sync_sub_rows(blk, subs)
+            want_reveal = bool(subs) and (i == active_task_idx or st in EXPAND_STATES) and st != "done"
+            if blk["revealer"].get_reveal_child() != want_reveal:
+                blk["revealer"].set_reveal_child(want_reveal)
+
+            if i == active_task_idx:
+                if want_reveal and subs:
+                    active_sub_idx = next(
+                        (j for j, s in enumerate(subs) if s.get("state") in EXPAND_STATES),
+                        len(subs) - 1,
+                    )
+                    target_widget = blk["sub_rows"][active_sub_idx][0]
+                else:
+                    target_widget = blk["row"]
 
         scroll_key = (active_task_idx, active_sub_idx)
-        if self.target_widget is not None and scroll_key != self.last_scroll_key:
+        if target_widget is not None and scroll_key != self.last_scroll_key:
             self.last_scroll_key = scroll_key
-            self.glib.idle_add(self._scroll_to, self.target_widget)
+            self.glib.idle_add(self._scroll_to, target_widget)
 
     def _scroll_to(self, widget: Any) -> bool:
         if widget is None:
