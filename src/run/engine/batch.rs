@@ -229,13 +229,17 @@ impl Engine<'_> {
             };
             let ask = confirm::Ask { query: step.target.as_ref().and_then(TargetSpec::query_text), within: None, key: None, explicit_ref: false, secret: false };
             let ct = confirm::Target { name: &cand.name, role: &cand.role, ancestor: &cand.ancestor, state: &cand.state };
-            if let Some(hit) = confirm::check(step.verb, ask, Some(ct)) {
+            let human_gate = confirm::detect_human_gate(&cand.name).is_some() || confirm::detect_human_gate(&cand.ancestor).is_some();
+            if (!self.full_auto || human_gate)
+                && let Some(hit) = confirm::check(step.verb, ask, Some(ct))
+            {
                 ctx.confirm_source = Some(hit.source);
                 rep.escalation = Some(self.web_halt_pkt(idx, step, Reason::ConfirmRequired, format!("{} matched `{}`", hit.source, hit.term), &ctx, v.would_pick));
                 halted_tail = Some((rep, ctx, Reason::ConfirmRequired, pos));
                 break;
             }
-            if step.verb == Verb::Fill
+            if !self.full_auto
+                && step.verb == Verb::Fill
                 && let Some(fm) = act::field_meta(self.driver, &self.tab, &cand.id)
                 && let Some(hit) = confirm::check_field(ask, &fm)
             {

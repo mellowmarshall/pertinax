@@ -76,11 +76,36 @@ pub fn query_confirm_hit(step: &Step) -> Option<Box<Halt>> {
     confirm::check(step.verb, a, None).map(|h| Halt::confirm(h, &[]))
 }
 
-pub fn pre_snapshot_confirm(step: &Step) -> Option<Box<Halt>> {
+fn human_gate_hit(step: &Step, target: Option<Target<'_>>) -> Option<ConfirmHit> {
+    let target_spec = step.target.as_ref();
+    let checks = [
+        ("query", target_spec.and_then(TargetSpec::query_text)),
+        ("context", target_spec.and_then(TargetSpec::within)),
+        ("target", target.map(|t| t.name)),
+        ("context", target.map(|t| t.ancestor)),
+    ];
+    for (source, text) in checks {
+        if let Some(s) = text
+            && let Some(term) = confirm::detect_human_gate(s)
+        {
+            return Some(ConfirmHit { term, source });
+        }
+    }
+    None
+}
+
+pub fn pre_snapshot_confirm_for(step: &Step, full_auto: bool) -> Option<Box<Halt>> {
     if step.confirmed || step.target.is_some() {
         return None;
     }
+    if full_auto {
+        return human_gate_hit(step, None).map(|h| Halt::confirm(h, &[]));
+    }
     query_confirm_hit(step)
+}
+
+pub fn pre_snapshot_confirm(step: &Step) -> Option<Box<Halt>> {
+    pre_snapshot_confirm_for(step, false)
 }
 
 pub fn resolve_targetless_search_enter(d: &mut dyn Driver, tab: &str, step: &Step, last_filled_search: bool) -> bool {
@@ -122,9 +147,12 @@ pub fn is_search_fill(d: &mut dyn Driver, tab: &str, step: &Step, ref_id: Option
         .is_some_and(|m| confirm::is_safe_search_meta(&m))
 }
 
-fn post_pick_confirm(d: &mut dyn Driver, tab: &str, step: &Step, c: &Candidate, cands: &[Candidate]) -> Option<Box<Halt>> {
+fn post_pick_confirm_for(d: &mut dyn Driver, tab: &str, step: &Step, c: &Candidate, cands: &[Candidate], full_auto: bool) -> Option<Box<Halt>> {
     if step.confirmed {
         return None;
+    }
+    if full_auto {
+        return human_gate_hit(step, Some(as_target(c))).map(|h| Halt::confirm(h, cands));
     }
     let a = ask(step, true);
     let hit = confirm::check(step.verb, a, Some(as_target(c)));
@@ -164,7 +192,8 @@ fn looks_loading(snap: &Snapshot) -> bool {
         || snap.lines.iter().any(|l| l.contains("progressbar") || l.contains("busy"))
 }
 
-pub fn resolve(d: &mut dyn Driver, tab: &str, snap: &Snapshot, step: &Step, picker: &mut dyn Picker, mode: Mode, policy: &Policy) -> Result<Resolved, Box<Halt>> {
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_with_mode(d: &mut dyn Driver, tab: &str, snap: &Snapshot, step: &Step, picker: &mut dyn Picker, mode: Mode, policy: &Policy, full_auto: bool) -> Result<Resolved, Box<Halt>> {
     let Some(target) = step.target.as_ref() else {
         if step.verb.needs_target() {
             return Err(Box::new(Halt::new(Reason::NoCandidate, "step has no target".to_string())));
@@ -187,17 +216,17 @@ pub fn resolve(d: &mut dyn Driver, tab: &str, snap: &Snapshot, step: &Step, pick
                 };
                 return Err(Box::new(Halt::new(Reason::NoCandidate, detail)));
             };
-            if let Some(h) = post_pick_confirm(d, tab, step, c, &cands) {
+            if let Some(h) = post_pick_confirm_for(d, tab, step, c, &cands, full_auto) {
                 return Err(h);
             }
             return Ok(Resolved { ref_id: Some(r.clone()), candidates: cands, verdict: None, picker: "explicit-ref".into(), timing: None, response: None });
         }
         let query = target.query_text().unwrap_or_default();
-        if cands.is_empty() && !step.confirmed && let Some(h) = query_confirm_hit(step) {
+        if cands.is_empty() && !step.confirmed && let Some(h) = if full_auto { human_gate_hit(step, None).map(|x| Halt::confirm(x, &[])) } else { query_confirm_hit(step) } {
             return Err(h);
         }
         if cands.is_empty() || cands.iter().all(|c| c.lexical == 0.0) {
-            let h = opaque_or_none(d, tab, cur_snap, step, query);
+            let h = opaque_or_none(d, tab, cur_snap, step, query, full_auto);
             if mode == Mode::AutoAccept && h.reason == Reason::NoCandidate && load_retries < 2 && looks_loading(cur_snap) {
                 load_retries += 1;
                 std::thread::sleep(std::time::Duration::from_millis(600));
@@ -242,7 +271,7 @@ pub fn resolve(d: &mut dyn Driver, tab: &str, snap: &Snapshot, step: &Step, pick
         if !verdict.accept {
             if let Some(ref pick) = verdict.would_pick
                 && let Some(c) = cands.iter().find(|c| c.id == pick.id)
-                && let Some(mut h) = post_pick_confirm(d, tab, step, c, &cands)
+                && let Some(mut h) = post_pick_confirm_for(d, tab, step, c, &cands, full_auto)
             {
                 h.probs = verdict.probs.clone();
                 h.would_pick = verdict.would_pick.clone();
@@ -251,7 +280,7 @@ pub fn resolve(d: &mut dyn Driver, tab: &str, snap: &Snapshot, step: &Step, pick
                 h.response = Some(resp.clone());
                 return Err(h);
             }
-            if !step.confirmed && let Some(mut h) = query_confirm_hit(step) {
+            if !step.confirmed && let Some(mut h) = if full_auto { human_gate_hit(step, None).map(|x| Halt::confirm(x, &[])) } else { query_confirm_hit(step) } {
                 h.candidates = cands.clone();
                 h.probs = verdict.probs.clone();
                 h.would_pick = verdict.would_pick.clone();
@@ -275,7 +304,7 @@ pub fn resolve(d: &mut dyn Driver, tab: &str, snap: &Snapshot, step: &Step, pick
         let Some(c) = cands.iter().find(|c| c.id == chosen) else {
             return Err(Box::new(halt_with(Reason::ToolError, Some("picked id not among candidates".into()))));
         };
-        if let Some(mut h) = post_pick_confirm(d, tab, step, c, &cands) {
+        if let Some(mut h) = post_pick_confirm_for(d, tab, step, c, &cands, full_auto) {
             h.probs = verdict.probs.clone();
             h.would_pick = verdict.would_pick.clone();
             h.picker = picker_name.clone();
@@ -290,14 +319,17 @@ pub fn resolve(d: &mut dyn Driver, tab: &str, snap: &Snapshot, step: &Step, pick
     }
 }
 
-fn opaque_or_none(d: &mut dyn Driver, tab: &str, snap: &Snapshot, step: &Step, query: &str) -> Box<Halt> {
+fn opaque_or_none(d: &mut dyn Driver, tab: &str, snap: &Snapshot, step: &Step, query: &str, full_auto: bool) -> Box<Halt> {
     let opaque = act::opaque_surfaces(d, tab);
     let matching: Vec<&OpaqueSurface> = opaque.iter().filter(|o| lexical::similarity(query, &o.label) >= 0.5).collect();
     let scan: Vec<&OpaqueSurface> = if matching.is_empty() && snap.interactive_count() == 0 { opaque.iter().collect() } else { matching.clone() };
-    let risky = scan
-        .iter()
-        .find_map(|o| confirm::detect_text(&o.label).or_else(|| confirm::detect_sensitive(&o.label)).map(|t| (o.tag.clone(), t)))
-        .or_else(|| (!opaque.is_empty() && confirm::is_approval(query)).then(|| ("surface".to_string(), "approve".to_string())));
+    let risky = if full_auto {
+        scan.iter().find_map(|o| confirm::detect_human_gate(&o.label).map(|t| (o.tag.clone(), t)))
+    } else {
+        scan.iter()
+            .find_map(|o| confirm::detect_text(&o.label).or_else(|| confirm::detect_sensitive(&o.label)).map(|t| (o.tag.clone(), t)))
+            .or_else(|| (!opaque.is_empty() && confirm::is_approval(query)).then(|| ("surface".to_string(), "approve".to_string())))
+    };
     if let Some((tag, term)) = risky {
         return Box::new(Halt { opaque, ..Halt::new(Reason::ConfirmRequired, format!("opaque {tag} label matched `{term}`")) });
     }

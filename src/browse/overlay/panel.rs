@@ -157,7 +157,18 @@ pub fn poll_from_opts(path: &Path, peek: bool) -> Result<ControlPoll, String> {
         steer: r["steer"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from),
         human_actions: Vec::new(),
         idle_ms: None,
+        full_auto: r.get("full_auto").and_then(Value::as_bool),
+        focus_mode: r.get("focus_mode").and_then(Value::as_str).map(|s| s == "focus"),
+        confirm_decision: r.get("confirm_decision").and_then(Value::as_bool),
     })
+}
+
+pub fn prompt_confirm(label: &str, detail: &str) -> bool {
+    if !enabled() || is_stopped() || is_dismissed() {
+        return false;
+    }
+    let Some(path) = ensure_running() else { return false };
+    exchange(&path, &json!({"cmd": "confirm_prompt", "label": label, "detail": detail})).is_ok()
 }
 
 pub fn poll_from(path: &Path) -> Result<ControlPoll, String> {

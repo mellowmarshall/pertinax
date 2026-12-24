@@ -39,7 +39,9 @@ class TestDomstepPanel(unittest.TestCase):
     def test_watchdog_auto_quit_rules(self):
         self.assertTrue(pt.should_auto_quit("running", 0.1, False, False, False))
         self.assertTrue(pt.should_auto_quit("stopped", 1.2, True, False, True))
-        self.assertTrue(pt.should_auto_quit("done", 11.0, True, False, False))
+        self.assertFalse(pt.should_auto_quit("done", 2.0, False, False, False, done_elapsed=2.0, hovering=False))
+        self.assertFalse(pt.should_auto_quit("done", 11.0, True, False, False, done_elapsed=11.0, hovering=True))
+        self.assertTrue(pt.should_auto_quit("done", 11.0, True, False, False, done_elapsed=8.1, hovering=False))
         self.assertFalse(pt.should_auto_quit("running", 5.0, True, False, False))
         self.assertFalse(pt.should_auto_quit("paused", 120.0, True, True, False))
 
@@ -180,7 +182,7 @@ class TestDomstepPanel(unittest.TestCase):
             self.assertIn(cls, css)
         steps_src = (Path(__file__).resolve().parent / "panel_steps.py").read_text(encoding="utf-8")
         self.assertIn('"failed": "✗"', steps_src)
-        self.assertIn("want_reveal = bool(subs) and (i == active_task_idx) and st != \"done\"", steps_src)
+        self.assertIn('auto_reveal = (i == active_task_idx) and st != "done"', steps_src)
         self.assertNotIn('"failed"', steps_src.split("EXPAND_STATES = (", 1)[1].split(")", 1)[0])
 
     def test_panel_ctrl_writes_atomic_stop_and_dismiss_latches(self):
@@ -206,10 +208,14 @@ class TestDomstepPanel(unittest.TestCase):
 
     def test_panel_wires_instant_button_press_destroy_and_latches(self):
         src = (Path(__file__).resolve().parent / "domstep_panel.py").read_text(encoding="utf-8")
+        view_src = (Path(__file__).resolve().parent / "panel_view.py").read_text(encoding="utf-8")
+        chrome_src = (Path(__file__).resolve().parent / "panel_chrome.py").read_text(encoding="utf-8")
         ctrl_src = (Path(__file__).resolve().parent / "panel_ctrl.py").read_text(encoding="utf-8")
         self.assertIn('"button-press-event"', ctrl_src)
-        for btn in ("close_btn", "self.stop_btn", "self.pause_btn", "self.steer_btn", "send_btn", "cancel_btn"):
-            self.assertIn(f"bind_instant_button({btn}, Gdk", src)
+        for btn in ("panel.stop_btn", "panel.pause_btn", "panel.steer_btn", "send_btn", "cancel_btn"):
+            self.assertIn(f"bind_instant_button({btn}, gdk", view_src)
+        for btn in ("close_btn", "flip_btn", "collapse_btn", "auto_btn", "focus_btn", "approve_btn", "deny_btn"):
+            self.assertIn(f"bind_instant_button({btn}, gdk", chrome_src)
         self.assertIn("present_and_focus_entry(self.win, self.steer_entry, Gdk, GLib, ev_time)", src)
         self.assertIn('self.win.connect("delete-event", lambda *_: (self.close_now(), True)[1])', src)
         self.assertIn("write_stop(self.sock_path, self.session_id, self.owner_pid, self.target_window_id)", src)
@@ -257,6 +263,15 @@ class TestDomstepPanel(unittest.TestCase):
                 self.steer_entry = DummyEntry()
                 self.goal_box = DummyBox()
                 self.target_h = 640
+                self.prefs = {"full_auto": True, "focus_mode": "focus", "dock_side": "left", "collapsed": False}
+                self.hover_expanded = False
+                self.hovering = False
+                self.confirm_pending = False
+                self.confirm_decision = None
+                self.anchor_xy = (0, 0)
+                self.done_remaining_s = lambda: 0.0
+                self.step_view = type("SV", (), {"task_blocks": []})()
+                self.clear_confirm_prompt = lambda: setattr(self, "confirm_pending", False)
                 self.win = type("DummyWin", (), {"get_size": lambda _s: (372, 640)})()
                 self.all_tasks_visible = lambda: True
 
@@ -347,6 +362,7 @@ class TestDomstepPanel(unittest.TestCase):
                 self.paused, self.auto_paused, self.steer_open, self.stopped = paused, paused, steer_open, stopped
                 self.tree = TaskTree()
                 self.tree.status = "paused"
+                self.clear_confirm_prompt = lambda: None
 
         p = P(True, False, False)
         self.assertIsNone(panel_ctrl.apply_state_cmd(p, "unpause", {"llm_text": "Pause timed out — continuing"}))
@@ -359,6 +375,96 @@ class TestDomstepPanel(unittest.TestCase):
         p_stop = P(True, False, True)
         self.assertIsNone(panel_ctrl.apply_state_cmd(p_stop, "unpause", {"llm_text": "x"}))
         self.assertTrue(p_stop.paused)
+
+    def test_prefs_round_trip_and_right_dock_and_timers(self):
+        import tempfile
+        import panel_layout
+        import panel_prefs
+
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "prefs.json"
+            self.assertEqual(panel_prefs.load_prefs(p)["full_auto"], True)
+            saved = panel_prefs.save_prefs({"full_auto": False, "focus_mode": "background", "dock_side": "right", "collapsed": True}, p)
+            self.assertEqual(panel_prefs.load_prefs(p), saved)
+            self.assertEqual(panel_prefs.normalize_prefs({"dock_side": "top", "focus_mode": "bad"}), {"full_auto": True, "focus_mode": "focus", "dock_side": "left", "collapsed": False})
+
+        self.assertEqual(panel_layout.overlay_bounds_for_window((100, 50, 1200, 800), (0, 0, 2560, 1400), width=372, side="right"), (928, 50, 372, 800))
+        self.assertEqual(panel_layout.overlay_bounds_for_window((100, 50, 1200, 800), (64, 27, 2496, 1373), width=372, side="left"), (100, 50, 372, 800))
+        self.assertEqual(panel_layout.format_elapsed(8.2), "0:08")
+        self.assertEqual(panel_layout.format_elapsed(84.0), "1:24")
+        self.assertEqual(panel_layout.format_elapsed(3665.0), "1:01:05")
+        self.assertEqual(panel_layout.format_short_dur(4.4), "4s")
+        self.assertEqual(panel_layout.format_short_dur(72.0), "1m 12s")
+
+    def test_collapse_logic_confirm_ipc_and_task_timers(self):
+        import panel_ctrl
+        import panel_modes
+
+        class Rev:
+            def __init__(self, open_flag=False):
+                self._open = open_flag
+            def get_reveal_child(self):
+                return self._open
+            def set_reveal_child(self, v):
+                self._open = v
+
+        # Click-to-expand toggle
+        import panel_steps
+        sv = panel_steps.StepListView.__new__(panel_steps.StepListView)
+        sv.user_expanded = {}
+        toggled = []
+        sv.on_toggle = lambda: toggled.append(True)
+        sv.task_blocks = [{"revealer": Rev(False), "sub_rows": [1, 2]}]
+        self.assertTrue(sv.toggle_task(0))
+        self.assertTrue(sv.task_blocks[0]["revealer"].get_reveal_child())
+        self.assertFalse(sv.toggle_task(0))
+        self.assertEqual(len(toggled), 2)
+        self.assertIn("4s", sv._task_meta("done", [{"state": "done"}], 1, 4.0))
+
+        # Collapsed pill expands when hovered, steer open, or confirm pending
+        p = type("PM", (), {"prefs": {"collapsed": True}, "hover_expanded": False, "steer_open": False, "confirm_pending": False})()
+        self.assertTrue(panel_modes.is_collapsed_visual(p))
+        p.hover_expanded = True
+        self.assertFalse(panel_modes.is_collapsed_visual(p))
+        p.hover_expanded, p.confirm_pending = False, True
+        self.assertFalse(panel_modes.is_collapsed_visual(p))
+
+        # Inline confirm IPC round-trip
+        class ConfirmPanel:
+            def __init__(self):
+                self.tree = TaskTree()
+                self.paused = self.auto_paused = self.stopped = False
+                self.steer = None
+                self.confirm_pending = False
+                self.confirm_decision = None
+                self.stop_quit_id = 0
+                self.last_poll_ts = 0.0
+                self.prefs = {"full_auto": False, "focus_mode": "background"}
+            def set_confirm_prompt(self, label, detail):
+                self.confirm_pending = True
+                self.prompt = (label, detail)
+            def apply_prefs_update(self, req):
+                self.prefs.update({k: req[k] for k in ("full_auto", "focus_mode") if k in req})
+
+        cp = ConfirmPanel()
+        self.assertIsNone(panel_ctrl.apply_state_cmd(cp, "confirm_prompt", {"label": 'Click "Pay"', "detail": "matched pay"}))
+        self.assertEqual(cp.prompt, ('Click "Pay"', "matched pay"))
+        cp.confirm_decision = True
+        peek = panel_ctrl.handle_query_cmd(cp, "poll", {"peek": True}, None, 30)
+        self.assertEqual((peek["confirm_decision"], peek["full_auto"], peek["focus_mode"]), (True, False, "background"))
+        pop = panel_ctrl.handle_query_cmd(cp, "poll", {"peek": False}, None, 30)
+        self.assertEqual(pop["confirm_decision"], True)
+        self.assertIsNone(cp.confirm_decision)
+
+        # Task tree freezes elapsed_s and builds done summary
+        tree = TaskTree()
+        tree.apply_plan("Run quote", ["Enter details", "Verify quote"])
+        tree.apply_plan(None, None, active_task="Enter details")
+        tree.apply_status("done", "")
+        self.assertIsNotNone(tree.tasks[0]["elapsed_s"])
+        tree.apply_status("done", "")
+        self.assertIsNotNone(tree.run_ended_ts)
+        self.assertIn("Done ·", tree.done_summary_text())
 
 
 if __name__ == "__main__":

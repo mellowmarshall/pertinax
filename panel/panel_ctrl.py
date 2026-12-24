@@ -181,20 +181,42 @@ def handle_query_cmd(
             "steer_pending": panel.steer,
             "steer_focused": bool(panel.steer_entry.has_focus()),
             "goal_visible": bool(panel.goal_box.get_visible()),
+            "panel_w": int(panel.win.get_size()[0]),
             "panel_h": int(panel.win.get_size()[1]),
+            "panel_x": int(panel.anchor_xy[0]),
             "target_h": int(panel.target_h),
             "all_tasks_fit": bool(panel.all_tasks_visible()),
+            "collapsed": bool(panel.prefs.get("collapsed", False)),
+            "hover_expanded": bool(panel.hover_expanded),
+            "dock_side": str(panel.prefs.get("dock_side", "left")),
+            "full_auto": bool(panel.prefs.get("full_auto", True)),
+            "focus_mode": str(panel.prefs.get("focus_mode", "focus")),
+            "confirm_pending": bool(panel.confirm_pending),
+            "hovering": bool(panel.hovering),
+            "done_remaining_s": round(panel.done_remaining_s(), 2),
+            "expanded_tasks": [i for i, b in enumerate(panel.step_view.task_blocks) if b["revealer"].get_reveal_child()],
             **panel.tree.snapshot(),
         }
     if cmd == "poll":
         panel.last_poll_ts = time.monotonic()
         if req.get("peek"):
             steer = panel.steer
+            cd = panel.confirm_decision
         else:
             steer, panel.steer = panel.steer, None
+            cd, panel.confirm_decision = panel.confirm_decision, None
         if panel.stopped and not panel.stop_quit_id:
             panel.schedule_quit(250)
-        return {"ok": True, "paused": panel.paused, "auto_paused": panel.auto_paused, "stopped": panel.stopped, "steer": steer}
+        return {
+            "ok": True,
+            "paused": panel.paused,
+            "auto_paused": panel.auto_paused,
+            "stopped": panel.stopped,
+            "steer": steer,
+            "full_auto": bool(panel.prefs.get("full_auto", True)),
+            "focus_mode": str(panel.prefs.get("focus_mode", "focus")),
+            "confirm_decision": cd,
+        }
     if cmd == "prior_trail":
         return {"ok": True, "labels": list(panel.prior_trail)}
     if cmd == "set_prior_trail":
@@ -244,9 +266,14 @@ def apply_state_cmd(panel: Any, cmd: Any, req: dict[str, Any]) -> dict[str, Any]
         panel.tree.apply_status(st_name, req.get("llm_text"), req.get("active_step"))
         if st_name == "paused" and not panel.stopped:
             panel.paused = True
+    elif cmd == "confirm_prompt":
+        panel.set_confirm_prompt(str(req.get("label") or ""), str(req.get("detail") or ""))
+    elif cmd == "set_prefs":
+        panel.apply_prefs_update(req)
     elif cmd == "unpause":
         if not panel.stopped and not panel.steer_open:
             panel.paused = panel.auto_paused = False
+            panel.clear_confirm_prompt()
             panel.tree.clear_paused(req.get("llm_text"))
     elif cmd == "clear_ctrl":
         req_sid = str(req.get("session_id") or "").strip()
