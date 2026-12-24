@@ -162,7 +162,7 @@ pub const RENDER_JS: &str = r#"(_el, arg)=>{
       ctrl.stopped=true;ctrl.paused=false;ctrl.autoPaused=false;ctrl.steerOpen=false;syncButtons();
       if(host.__domstepApplyStatus)host.__domstepApplyStatus('stopped','Stopping after current check…');
     });
-    ui={hlLayer,drawer,statusRow,badge,llmOut,strip,steerBtn,pauseBtn,stopBtn,errLine,syncButtons};
+    ui={hlLayer,drawer,scrim,statusRow,badge,llmOut,strip,steerBtn,pauseBtn,stopBtn,errLine,syncButtons};
     host.__domstepUI=ui;
     host.__domstepApplyStatus=(status,text)=>{
       const s=status||'running';
