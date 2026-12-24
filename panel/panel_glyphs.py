@@ -79,16 +79,10 @@ def set_glyph(img: Any, name: str, size: int = 18, motion_cls: str = "") -> None
         img._ds_motion = motion_cls
 
 
-def make_brand_logo(gtk: Any, height: int = 20) -> Any:
-    import gi
-
-    gi.require_version("GdkPixbuf", "2.0")
-    from gi.repository import GdkPixbuf
-
-    path = ICONS_DIR / "mars-software-horizontal-dark.png"
-    pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(path), -1, height, True)
-    img = gtk.Image.new_from_pixbuf(pb)
-    img.set_halign(gtk.Align.END)
-    img.set_valign(gtk.Align.CENTER)
-    img.get_style_context().add_class("ds-brand-logo")
-    return img
+def make_brand_logo(gtk: Any, height: int = 34) -> Any:
+    box = gtk.Box()
+    box.set_size_request(int(round(height * (451.0 / 80.0))), height)
+    box.set_halign(gtk.Align.END)
+    box.set_valign(gtk.Align.CENTER)
+    box.get_style_context().add_class("ds-brand-logo")
+    return box

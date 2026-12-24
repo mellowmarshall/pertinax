@@ -33,7 +33,13 @@ STATE_META = {
     "offline":     ("#98A2B3", "Assistant disconnected", False),
 }
 
-PANEL_CSS = (Path(__file__).resolve().parent / "panel.css").read_bytes()
+_BRAND_LOGO_URI = (Path(__file__).resolve().parent / "icons" / "mars-software-horizontal-dark.png").as_uri()
+PANEL_CSS = (
+    (Path(__file__).resolve().parent / "panel.css")
+    .read_text(encoding="utf-8")
+    .replace("__BRAND_LOGO_URI__", _BRAND_LOGO_URI)
+    .encode("utf-8")
+)
 
 
 def compute_panel_height(
