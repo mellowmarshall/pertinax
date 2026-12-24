@@ -172,11 +172,13 @@ pub fn ensure_running() -> Option<PathBuf> {
     Some(path)
 }
 
+#[cfg(test)]
 pub fn send_state_to(path: &Path, state: &OverlayState) -> Result<(), String> {
     let r = exchange(path, &json!({"cmd": "state", "state": state}))?;
     if r["ok"].as_bool() == Some(true) { Ok(()) } else { Err(r["error"].as_str().unwrap_or("panel rejected state").into()) }
 }
 
+#[cfg(test)]
 pub fn send_status_to(path: &Path, status: &str, text: Option<&str>, active_step: Option<&str>) -> Result<(), String> {
     let r = exchange(
         path,

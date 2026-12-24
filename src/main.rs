@@ -125,6 +125,7 @@ fn cmd_run(a: &Args) -> Result<ExitCode, String> {
             None => &mut null_driver,
         };
         let mut engine = Engine::new(driver, picker.as_mut(), &NoHint, Some(&mut ledger), policy);
+        engine.full_auto = browse::overlay::prefs::load().full_auto;
         engine.visual = visual.as_mut().map(|v| v as &mut dyn visual::VisualTier);
         engine.desktop = desktop;
         engine.run(&plan)
