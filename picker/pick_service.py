@@ -120,7 +120,7 @@ class PickerEngine:
         model_root = _default_model_dir()
         gte_path = gte_dir or Path(os.getenv("DOMSTEP_GTE_DIR") or (model_root / self.gte_name))
         laya_path = laya_dir or Path(os.getenv("DOMSTEP_LAYA_DIR") or (model_root / self.laya_name))
-        active_bundle = bundle_dir if bundle_dir is not None else resolve_bundle_dir()
+        active_bundle = self.bundle_dir = bundle_dir if bundle_dir is not None else resolve_bundle_dir()
 
         if is_listwise_bundle(active_bundle) or is_pointwise_bundle(active_bundle) or is_set_bundle(active_bundle):
             assert active_bundle is not None

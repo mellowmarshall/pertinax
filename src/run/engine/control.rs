@@ -224,8 +224,11 @@ impl Engine<'_> {
             let url_changed = matches!((start_url.as_deref(), live_url.as_deref()), (Some(a), Some(b)) if a != b);
             let moved_url = url_changed.then_some(live_url).flatten();
             if !poll.paused {
-                if !collected.is_empty() || moved_url.is_some() {
+                if !collected.is_empty() || (painted_paused && moved_url.is_some()) {
                     return ControlAction::Takeover(collected, moved_url);
+                }
+                if let Some(u) = moved_url {
+                    self.url = Some(u);
                 }
                 if painted_paused && let Some(trail) = self.trail.as_mut() {
                     trail.status = "running".into();

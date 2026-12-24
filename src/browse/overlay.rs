@@ -213,5 +213,7 @@ mod tests {
         assert!(expr.contains("data-domstep-overlay"));
         assert!(expr.contains("domstepBlink"));
         assert!(expr.contains("data-steer-input"));
+        assert!(script::ACTING_JS.contains("scrim.style.pointerEvents=pe"));
+        assert!(script::ACTING_JS.contains("drawer.style.pointerEvents=pe"));
     }
 }

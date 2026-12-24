@@ -143,16 +143,25 @@ impl Picker for SocketPicker {
     }
 }
 
+pub fn get(path: &Path, route: &str, timeout: Duration) -> Result<Vec<u8>, String> {
+    let head = format!("GET {route} HTTP/1.1\r\nHost: localhost\r\nAccept: application/json\r\nConnection: close\r\n\r\n");
+    request(path, &head, &[], timeout)
+}
+
 pub fn post(path: &Path, route: &str, body: &[u8], timeout: Duration) -> Result<Vec<u8>, String> {
-    let deadline = Instant::now() + timeout;
-    let left = || deadline.saturating_duration_since(Instant::now());
-    let mut s = UnixStream::connect(path).map_err(|e| format!("connect: {e}"))?;
-    s.set_write_timeout(Some(left().max(Duration::from_millis(1)))).map_err(|e| e.to_string())?;
     let head = format!(
         "POST {route} HTTP/1.1\r\nHost: domstep\r\nContent-Type: application/json\r\nAccept: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
-    s.write_all(head.as_bytes()).and_then(|_| s.write_all(body)).map_err(|e| format!("write: {e}"))?;
+    request(path, &head, body, timeout)
+}
+
+fn request(path: &Path, head: &str, body: &[u8], timeout: Duration) -> Result<Vec<u8>, String> {
+    let deadline = Instant::now() + timeout;
+    let left = || deadline.saturating_duration_since(Instant::now());
+    let mut s = UnixStream::connect(path).map_err(|e| format!("connect: {e}"))?;
+    s.set_write_timeout(Some(left().max(Duration::from_millis(1)))).map_err(|e| e.to_string())?;
+    s.write_all(head.as_bytes()).and_then(|_| if body.is_empty() { Ok(()) } else { s.write_all(body) }).map_err(|e| format!("write: {e}"))?;
     let mut buf = Vec::new();
     let mut chunk = [0u8; 16 * 1024];
     loop {

@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import sys
 import time
+from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 if TYPE_CHECKING:
@@ -85,3 +88,15 @@ def register_batch_route(app: FastAPI, engine: PickerEngine) -> None:
     @app.post("/v1/pick_batch")
     def _pick_batch(req: BatchPickRequest) -> dict:
         return pick_batch(engine, req)
+
+    @app.get("/v1/policy")
+    def _policy():
+        bdir = getattr(engine, "bundle_dir", None)
+        if bdir is not None:
+            manifest = Path(bdir) / "manifest.json"
+            if manifest.is_file():
+                try:
+                    return json.loads(manifest.read_text(encoding="utf-8"))
+                except (OSError, ValueError) as exc:
+                    return JSONResponse(status_code=500, content={"error": f"invalid_manifest: {exc}"})
+        return JSONResponse(status_code=404, content={"error": "no_active_bundle"})

@@ -1,6 +1,6 @@
 pub const RECT_PROBE: &str = "(e)=>{const r=e.getBoundingClientRect();const vw=window.innerWidth||0,vh=window.innerHeight||0;if(!r||r.width<=1||r.height<=1||r.bottom<=0||r.right<=0||r.top>=vh||r.left>=vw)return null;return {x:r.left,y:r.top,w:r.width,h:r.height};}";
 
-pub const ACTING_JS: &str = "(_el, arg)=>{window.__domstepActing=!!arg;return true;}";
+pub const ACTING_JS: &str = "(_el, arg)=>{const on=!!arg;window.__domstepActing=on;const h=document.getElementById('__domstep_overlay_root');const u=h&&h.__domstepUI;if(u){const pe=on?'none':'auto';if(u.scrim)u.scrim.style.pointerEvents=pe;if(u.drawer)u.drawer.style.pointerEvents=pe;}return true;}";
 
 pub const RENDER_JS: &str = r#"(_el, arg)=>{
   if(!arg)return false;

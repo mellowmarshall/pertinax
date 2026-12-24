@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import sys
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -116,6 +118,33 @@ class TestPickBatch(unittest.TestCase):
         for item in body["results"]:
             self.assertEqual(len(item["scores"]), 2)
             self.assertEqual(len(item["logits"]), 2)
+
+    def test_http_policy_endpoint(self) -> None:
+        runner = _make_runner()
+        with tempfile.TemporaryDirectory() as td:
+            manifest = {"id": "tiny-batch-test", "listwise": {"temperature": 1.31}}
+            (Path(td) / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            engine = SimpleNamespace(
+                listwise=runner,
+                primary_name=runner.model_name,
+                loaded_models=[runner.model_name],
+                bundle_id=runner.bundle_id,
+                bundle_mode=runner.bundle_mode,
+                bundle_dir=Path(td),
+                use_gpu=False,
+                device="cpu",
+                last_error=None,
+                _gpu_guard=contextlib.nullcontext,
+            )
+            client = TestClient(create_picker_app(engine))
+            ok = client.get("/v1/policy")
+            self.assertEqual(ok.status_code, 200)
+            self.assertEqual(ok.json(), manifest)
+
+            engine.bundle_dir = None
+            missing = client.get("/v1/policy")
+            self.assertEqual(missing.status_code, 404)
+            self.assertEqual(missing.json(), {"error": "no_active_bundle"})
 
 
 if __name__ == "__main__":
