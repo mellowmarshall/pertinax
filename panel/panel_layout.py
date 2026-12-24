@@ -157,14 +157,17 @@ def should_auto_quit(
     stopped: bool,
     done_elapsed: float = 0.0,
     hovering: bool = False,
+    has_target_window: bool = False,
 ) -> bool:
     if stopped and idle_sec >= 1.0:
         return True
+    if has_target_window:
+        return False
     if status == "done":
         return done_elapsed >= DONE_HOLD_SEC and not hovering
     if not owner_alive:
         return True
-    if not paused and idle_sec >= 60.0:
+    if not paused and idle_sec >= 600.0:
         return True
     return False
 

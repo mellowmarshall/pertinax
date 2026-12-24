@@ -131,7 +131,7 @@ fn natural_fill_clicks_and_types_key_by_key_without_browse_fill() {
             self.calls.push((tool.to_string(), args.clone()));
             let out = match tool {
                 "click" => json!({"clicked": "textbox", "url": BEFORE}),
-                "eval" => json!({"value": self.existing}),
+                "eval" => json!({"value": {"focused": true, "val": self.existing}}),
                 "press" => json!({"url": BEFORE}),
                 "type" => json!({"url": BEFORE}),
                 other => return Err(ClientError::Protocol(format!("unexpected {other}"))),
@@ -146,7 +146,7 @@ fn natural_fill_clicks_and_types_key_by_key_without_browse_fill() {
     let names: Vec<&str> = empty.calls.iter().map(|(t, _)| t.as_str()).collect();
     assert_eq!(names, vec!["click", "eval", "type"]);
     assert!(empty.calls[2].1.get("delay").is_none(), "no extra delay stacked on humanInput: {:?}", empty.calls[2].1);
-    assert!(empty.calls[1].1["expression"].as_str().unwrap().contains("document.activeElement"));
+    assert!(empty.calls[1].1["expression"].as_str().unwrap().contains("ownerDocument.activeElement"));
 
     let mut pre = NatPage { existing: "old", calls: Vec::new() };
     let rb2 = send(&mut pre, "1", &job, Some(BEFORE));
@@ -167,7 +167,7 @@ fn natural_fill_chunks_long_text_and_aborts_on_mid_typing_stop() {
         fn call(&mut self, tool: &str, args: Value, _t: u64) -> Result<ToolOutput, ClientError> {
             let out = match tool {
                 "click" => json!({"clicked": "textbox", "url": BEFORE}),
-                "eval" => json!({"value": ""}),
+                "eval" => json!({"value": {"focused": true, "val": ""}}),
                 "type" => {
                     self.typed.push(args["text"].as_str().unwrap_or_default().to_string());
                     self.guard = Some(crate::browse::overlay::latch::TestLatchGuard::stopped());
@@ -183,4 +183,42 @@ fn natural_fill_chunks_long_text_and_aborts_on_mid_typing_stop() {
     let rb = send(&mut page, "1", &job, Some(BEFORE));
     assert!(rb.user_stopped && !rb.ok);
     assert_eq!(page.typed, vec!["hello "]);
+}
+
+#[test]
+fn natural_fill_guards_against_stolen_focus_without_typing() {
+    struct StolenPage {
+        dom_reply: &'static str,
+        calls: Vec<(String, Value)>,
+    }
+    impl Driver for StolenPage {
+        fn call(&mut self, tool: &str, args: Value, _t: u64) -> Result<ToolOutput, ClientError> {
+            self.calls.push((tool.to_string(), args.clone()));
+            let expr = args["expression"].as_str().unwrap_or_default();
+            let out = match tool {
+                "click" => json!({"clicked": "textbox", "url": BEFORE}),
+                "eval" if expr.contains("ownerDocument.activeElement") => json!({"value": {"focused": false, "val": ""}}),
+                "eval" if expr.contains("'skip'") => json!({"value": self.dom_reply}),
+                other => return Err(ClientError::Protocol(format!("unexpected {other} {expr}"))),
+            };
+            Ok(ToolOutput { text: String::new(), structured: Some(out), is_error: false })
+        }
+    }
+    let job = Delivery { verb: Verb::Fill, ref_id: Some("e137"), value: Some("Ada"), role: "textbox", probe: starved(false), timeout_ms: 5_000, expect_url: None, natural: true };
+
+    let mut ok_page = StolenPage { dom_reply: "set", calls: Vec::new() };
+    let rb = send(&mut ok_page, "1", &job, Some(BEFORE));
+    assert!(rb.ok && rb.filled && rb.activation == Some("dom_fill_focus_guard"));
+    assert_eq!(tools(&Page::default()), Vec::<&str>::new());
+    let names: Vec<&str> = ok_page.calls.iter().map(|(t, _)| t.as_str()).collect();
+    assert_eq!(names, vec!["click", "eval", "eval"]);
+    assert_eq!(ok_page.calls[2].1["ref"], "e137");
+    assert_eq!(ok_page.calls[2].1["arg"], "Ada");
+
+    let mut fail_page = StolenPage { dom_reply: "fail", calls: Vec::new() };
+    let rb_fail = send(&mut fail_page, "1", &job, Some(BEFORE));
+    assert!(!rb_fail.ok && !rb_fail.filled);
+    assert_eq!(rb_fail.error.as_deref(), Some("focus stolen from target input"));
+    let names_fail: Vec<&str> = fail_page.calls.iter().map(|(t, _)| t.as_str()).collect();
+    assert_eq!(names_fail, vec!["click", "eval", "eval"]);
 }
