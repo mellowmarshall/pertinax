@@ -66,7 +66,7 @@ pub const RENDER_JS: &str = r#"(_el, arg)=>{
     `;
     sr.appendChild(style);
     const hlLayer=mk('div','position:fixed;inset:0;pointer-events:none;');
-    const wrap=mk('div','position:fixed;top:14px;right:14px;bottom:14px;width:296px;max-width:calc(100vw - 28px);display:flex;flex-direction:column;pointer-events:none;font-family:-apple-system,BlinkMacSystemFont,"Inter","Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased;');
+    const wrap=mk('div','position:fixed;top:0;left:0;bottom:0;width:320px;max-width:calc(100vw - 24px);display:flex;flex-direction:column;pointer-events:none;font-family:-apple-system,BlinkMacSystemFont,"Inter","Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased;');
     const col=mk('div','flex:1;min-height:0;width:100%;display:flex;flex-direction:column;align-items:stretch;gap:8px;pointer-events:none;');
 
     const drawer=mk('div','display:none;width:100%;box-sizing:border-box;background:rgba(12,13,16,.96);border-top:1px solid rgba(255,255,255,.1);padding:10px 10px 8px;pointer-events:auto;color:#F4F4F5;flex-shrink:0;');
@@ -88,12 +88,12 @@ pub const RENDER_JS: &str = r#"(_el, arg)=>{
     const errLine=mk('div','display:none;margin-top:6px;font-size:11px;color:#F28B82;'); errLine.setAttribute('data-steer-err','1');
     drawer.append(hdrRow,inputRow,errLine);
 
-    const scrim=mk('div','flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden;box-sizing:border-box;background:rgba(16,17,20,.90);backdrop-filter:blur(22px) saturate(160%);-webkit-backdrop-filter:blur(22px) saturate(160%);border:1px solid rgba(255,255,255,.12);border-radius:14px;box-shadow:0 18px 44px rgba(0,0,0,.42),inset 0 1px 0 rgba(255,255,255,.08);pointer-events:auto;color:#F4F4F5;');
+    const scrim=mk('div','flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden;box-sizing:border-box;background:rgba(16,17,20,.94);backdrop-filter:blur(22px) saturate(160%);-webkit-backdrop-filter:blur(22px) saturate(160%);border-right:1px solid rgba(255,255,255,.14);border-radius:0;box-shadow:0 18px 44px rgba(0,0,0,.42);pointer-events:auto;color:#F4F4F5;');
     scrim.setAttribute('data-scrim','1');
-    const statusRow=mk('div','display:flex;flex-direction:column;gap:4px;padding:12px 14px 10px;border-bottom:1px solid rgba(255,255,255,.08);flex-shrink:0;');
+    const statusRow=mk('div','display:flex;flex-direction:column;gap:6px;padding:16px 16px 12px;border-bottom:1px solid rgba(255,255,255,.08);flex-shrink:0;');
     statusRow.setAttribute('data-status-row','1');
-    const badge=mk('span','display:inline-flex;align-items:center;gap:6px;font:600 12px/1.2 -apple-system,BlinkMacSystemFont,"Inter","Segoe UI",system-ui,sans-serif;letter-spacing:-0.005em;');
-    const llmOut=mk('div','max-height:54px;overflow-y:auto;font:450 12px/1.38 -apple-system,BlinkMacSystemFont,"Inter","Segoe UI",system-ui,sans-serif;color:rgba(244,244,245,.76);white-space:pre-wrap;word-break:break-word;');
+    const badge=mk('span','display:inline-flex;align-items:center;gap:8px;font:700 24px/1.15 -apple-system,BlinkMacSystemFont,"Inter","Segoe UI",system-ui,sans-serif;letter-spacing:-0.02em;');
+    const llmOut=mk('div','max-height:96px;overflow-y:auto;font:450 16px/1.38 -apple-system,BlinkMacSystemFont,"Inter","Segoe UI",system-ui,sans-serif;color:rgba(244,244,245,.88);white-space:pre-wrap;word-break:break-word;');
     statusRow.append(badge,llmOut);
 
     const strip=mk('div','flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;display:flex;flex-direction:column;gap:3px;padding:8px 10px;font:450 12.5px/1.35 -apple-system,BlinkMacSystemFont,"Inter","Segoe UI",system-ui,sans-serif;letter-spacing:-0.01em;');
@@ -344,30 +344,6 @@ pub const RENDER_JS: &str = r#"(_el, arg)=>{
   if(arg.target_rect&&arg.target_rect.w>1&&arg.target_rect.h>1){
     const r=arg.target_rect;
     ui.hlLayer.appendChild(mk('div',`position:fixed;left:${r.x}px;top:${r.y}px;width:${r.w}px;height:${r.h}px;border-radius:6px;box-sizing:border-box;border:1.5px solid ${ring};box-shadow:0 0 0 3px ${halo};pointer-events:none;`));
-    const tx=r.x+r.w/2,ty=r.y+r.h/2;
-    let prev={x:Math.max(40,tx-180),y:Math.max(40,ty-110)};
-    try{const raw=sessionStorage.getItem('__domstep_cursor_v1');if(raw){const p=JSON.parse(raw);if(p&&Number.isFinite(p.x)&&Number.isFinite(p.y))prev=p;}}catch(_e){}
-    const curEl=svgIcon('0 0 24 24',20,20,[['path',{d:'M4 3L19 12L12.5 13.5L9.5 20L4 3Z',fill:'#FAFAFA',stroke:'#101114','stroke-width':1.5,'stroke-linejoin':'round'}]]);
-    curEl.style.cssText=`position:fixed;left:0;top:0;width:20px;height:20px;pointer-events:none;filter:drop-shadow(0 2px 5px rgba(0,0,0,.55));transform:translate(${prev.x}px,${prev.y}px);`;
-    const ripple=mk('div',`position:fixed;left:${tx-12}px;top:${ty-12}px;width:24px;height:24px;border-radius:999px;border:2px solid ${ring};opacity:0;transform:scale(.5);pointer-events:none;transition:transform .24s ease-out,opacity .28s ease-out;`);
-    ui.hlLayer.append(curEl,ripple);
-    const key=`${Math.round(tx)}:${Math.round(ty)}`;
-    if(host.__domstepCursorKey!==key){
-      host.__domstepCursorKey=key;
-      const cx=(prev.x+tx)/2+(ty-prev.y)*0.18,cy=(prev.y+ty)/2-(tx-prev.x)*0.18;
-      const t0=performance.now(),dur=260;
-      const tick=(now)=>{
-        const u=Math.min(1,(now-t0)/dur);
-        const e=u<0.5?4*u*u*u:1-Math.pow(-2*u+2,3)/2;
-        const m=1-e;
-        const x=m*m*prev.x+2*m*e*cx+e*e*tx,y=m*m*prev.y+2*m*e*cy+e*e*ty;
-        curEl.style.transform=`translate(${x.toFixed(1)}px,${y.toFixed(1)}px)`;
-        if(u<1)requestAnimationFrame(tick);
-        else{ripple.style.opacity='0.85';ripple.style.transform='scale(1.25)';setTimeout(()=>{ripple.style.opacity='0';},120);}
-      };
-      requestAnimationFrame(tick);
-      try{sessionStorage.setItem('__domstep_cursor_v1',JSON.stringify({x:tx,y:ty}));}catch(_e){}
-    }else{curEl.style.transform=`translate(${tx}px,${ty}px)`;}
   }
 
   const effectiveStatus=ctrl.stopped?'stopped':(ctrl.paused?'paused':st);

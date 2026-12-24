@@ -145,8 +145,8 @@ fn natural_fill_clicks_and_types_key_by_key_without_browse_fill() {
     assert!(rb.ok && rb.filled && rb.activation.is_none());
     let names: Vec<&str> = empty.calls.iter().map(|(t, _)| t.as_str()).collect();
     assert_eq!(names, vec!["click", "eval", "type"]);
-    let delay = empty.calls[2].1["delay"].as_u64().unwrap();
-    assert!((26..=42).contains(&delay), "delay={delay}");
+    assert!(empty.calls[2].1.get("delay").is_none(), "no extra delay stacked on humanInput: {:?}", empty.calls[2].1);
+    assert!(empty.calls[1].1["expression"].as_str().unwrap().contains("document.activeElement"));
 
     let mut pre = NatPage { existing: "old", calls: Vec::new() };
     let rb2 = send(&mut pre, "1", &job, Some(BEFORE));

@@ -151,6 +151,10 @@ impl Engine<'_> {
         } else {
             HashSet::new()
         };
+        if self.overlay {
+            let note = self.brain_summary.as_deref().unwrap_or("Opening browser and preparing steps");
+            let _ = crate::browse::overlay::panel::send_status("planning", Some(note), Some("Opening browser"));
+        }
         let (tab, final_url) = act::open_tab_opts(self.driver, url, &self.allow_origins, self.foreground)?;
         if self.foreground && let Some(d) = self.desktop.clone() {
             let deadline = Instant::now() + Duration::from_millis(2_000);

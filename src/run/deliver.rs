@@ -63,7 +63,10 @@ fn natural_fill(d: &mut dyn Driver, tab: &str, job: &Delivery<'_>, before_url: O
         return click_rb;
     }
     std::thread::sleep(std::time::Duration::from_millis(jitter_range(70, 130)));
-    if act::field_value(d, tab, r).is_some_and(|v| !v.is_empty()) {
+    if act::active_field_value(d, tab)
+        .or_else(|| act::field_value(d, tab, r))
+        .is_some_and(|v| !v.is_empty())
+    {
         let _ = act::press_key(d, tab, "Control+A", 3_000, before_url);
         let _ = act::press_key(d, tab, "Backspace", 3_000, before_url);
     }
@@ -71,8 +74,7 @@ fn natural_fill(d: &mut dyn Driver, tab: &str, job: &Delivery<'_>, before_url: O
         return Readback { ok: true, filled: true, url: click_rb.url, ..Readback::default() };
     }
     let scaled_timeout = job.timeout_ms.max(10_000 + (val.chars().count() as u64) * 300);
-    let delay_ms = jitter_range(26, 42);
-    act::type_text(d, tab, val, delay_ms, scaled_timeout, before_url)
+    act::type_text(d, tab, val, None, scaled_timeout, before_url)
 }
 
 pub fn probe_for(d: &mut dyn Driver, tab: &str, verb: Verb, ref_id: Option<&str>, role: &str) -> Option<ClickProbe> {

@@ -1,4 +1,5 @@
 pub mod control;
+pub mod panel;
 mod script;
 
 pub use control::{
@@ -123,11 +124,17 @@ pub fn fetch_rect(d: &mut dyn Driver, tab: &str, ref_id: &str) -> Option<Rect> {
 }
 
 pub fn paint_trail(d: &mut dyn Driver, tab: &str, state: &OverlayState) {
+    if panel::send_state(state) {
+        return;
+    }
     let arg: Value = serde_json::to_value(state).unwrap_or(Value::Null);
     let _ = d.call("eval", json!({"tab": tab, "arg": arg, "expression": RENDER_JS}), 2_000);
 }
 
 pub fn clear(d: &mut dyn Driver, tab: &str) {
+    if panel::clear_ctrl(false) {
+        return;
+    }
     let _ = d.call("eval", json!({"tab": tab, "expression": CLEAR_JS}), 2_000);
 }
 
@@ -216,7 +223,9 @@ mod tests {
         assert!(expr.contains("ui={hlLayer,drawer,scrim,"));
         assert!(expr.contains("flex-direction:column"));
         assert!(expr.contains("__domstep_scroll_v1"));
-        assert!(expr.contains("__domstep_cursor_v1"));
+        assert!(!expr.contains("__domstep_cursor_v1"));
+        assert!(expr.contains("left:0;bottom:0;width:320px"));
+        assert!(expr.contains("font:700 24px"));
         assert!(expr.contains("s==='planning'"));
         assert!(script::ACTING_JS.contains("scrim.style.pointerEvents=pe"));
         assert!(script::ACTING_JS.contains("drawer.style.pointerEvents=pe"));
