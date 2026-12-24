@@ -59,6 +59,46 @@ def write_dismiss(
     write_latch(dismiss_path(sock_path), session_id, owner_pid, window_id, "user_closed")
 
 
+def measure_panel_height(
+    chrome_widgets: list[Any],
+    task_blocks: list[dict[str, Any]],
+    inset_y: int,
+    content_w: int,
+    max_h: int,
+) -> int:
+    chrome_h = 0
+    for w in chrome_widgets:
+        if w is not None and w.get_visible():
+            chrome_h += max(0, int(w.get_preferred_height_for_width(content_w)[1]))
+    row_w = max(160, content_w - 22)
+    sub_w = max(120, content_w - 30)
+    steps_h = 24
+    for blk in task_blocks:
+        steps_h += max(38, int(blk["row"].get_preferred_height_for_width(row_w)[1])) + 5
+        rev = blk.get("revealer")
+        sub_rows = blk.get("sub_rows") or []
+        if rev is not None and rev.get_reveal_child() and sub_rows:
+            sub_nat = int(blk["sub_box"].get_preferred_height_for_width(sub_w)[1])
+            steps_h += max(len(sub_rows) * 28, sub_nat) + 10
+    cap = max(300, int(max_h * 0.88))
+    return max(210, min(cap, inset_y + chrome_h + steps_h + 8))
+
+
+def check_all_tasks_visible(
+    task_blocks: list[dict[str, Any]],
+    scroll: Any,
+    target_h: int,
+    max_h: int,
+) -> bool:
+    if not task_blocks:
+        return True
+    if target_h >= int(max_h * 0.88):
+        return True
+    last_alloc = task_blocks[-1]["container"].get_allocation()
+    page_h = scroll.get_vadjustment().get_page_size()
+    return page_h > 0 and (last_alloc.y + last_alloc.height) <= page_h + 4
+
+
 def clear_glib_source(glib: Any, source_id: int) -> int:
     if source_id:
         glib.source_remove(source_id)
@@ -74,6 +114,15 @@ def apply_owner_update(
     raw_sid = req.get("session_id")
     new_sid = raw_sid.strip() if isinstance(raw_sid, str) and raw_sid.strip() else session_id
     return (new_pid, new_sid)
+
+
+def bind_instant_button(btn: Any, gdk_mod: Any, handler: Any) -> None:
+    btn.add_events(gdk_mod.EventMask.BUTTON_PRESS_MASK)
+    btn.connect(
+        "button-press-event",
+        lambda _w, ev: (handler(int(ev.time)), True)[1] if ev.button == 1 else False,
+    )
+    btn.connect("clicked", lambda *_: handler(0))
 
 
 def present_and_focus_entry(
@@ -132,6 +181,9 @@ def handle_query_cmd(
             "steer_pending": panel.steer,
             "steer_focused": bool(panel.steer_entry.has_focus()),
             "goal_visible": bool(panel.goal_box.get_visible()),
+            "panel_h": int(panel.win.get_size()[1]),
+            "target_h": int(panel.target_h),
+            "all_tasks_fit": bool(panel.all_tasks_visible()),
             **panel.tree.snapshot(),
         }
     if cmd == "poll":

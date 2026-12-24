@@ -206,12 +206,10 @@ class TestDomstepPanel(unittest.TestCase):
 
     def test_panel_wires_instant_button_press_destroy_and_latches(self):
         src = (Path(__file__).resolve().parent / "domstep_panel.py").read_text(encoding="utf-8")
-        self.assertIn('close_btn.connect("button-press-event"', src)
-        self.assertIn('self.stop_btn.connect("button-press-event"', src)
-        self.assertIn('self.pause_btn.connect("button-press-event"', src)
-        self.assertIn('self.steer_btn.connect("button-press-event"', src)
-        self.assertIn('send_btn.connect("button-press-event"', src)
-        self.assertIn('cancel_btn.connect("button-press-event"', src)
+        ctrl_src = (Path(__file__).resolve().parent / "panel_ctrl.py").read_text(encoding="utf-8")
+        self.assertIn('"button-press-event"', ctrl_src)
+        for btn in ("close_btn", "self.stop_btn", "self.pause_btn", "self.steer_btn", "send_btn", "cancel_btn"):
+            self.assertIn(f"bind_instant_button({btn}, Gdk", src)
         self.assertIn("present_and_focus_entry(self.win, self.steer_entry, Gdk, GLib, ev_time)", src)
         self.assertIn('self.win.connect("delete-event", lambda *_: (self.close_now(), True)[1])', src)
         self.assertIn("write_stop(self.sock_path, self.session_id, self.owner_pid, self.target_window_id)", src)
@@ -258,6 +256,9 @@ class TestDomstepPanel(unittest.TestCase):
                 self.pause_btn = DummyBtn("Resume")
                 self.steer_entry = DummyEntry()
                 self.goal_box = DummyBox()
+                self.target_h = 640
+                self.win = type("DummyWin", (), {"get_size": lambda _s: (372, 640)})()
+                self.all_tasks_visible = lambda: True
 
         p = DummyPanel()
         err = panel_ctrl.apply_state_cmd(p, "status", {"status": "paused", "llm_text": "Wait"})
@@ -309,6 +310,34 @@ class TestDomstepPanel(unittest.TestCase):
         self.assertIs(out_proxy, cached)
         self.assertEqual(cached.calls, 1)
         self.assertEqual(wins, [{"id": 7, "title": "Chrome"}])
+
+    def test_measure_panel_height_accounts_for_wrapped_goal_tasks_and_subtasks(self):
+        import panel_ctrl
+
+        class W:
+            def __init__(self, h, vis=True):
+                self._h, self._vis = h, vis
+            def get_visible(self):
+                return self._vis
+            def get_preferred_height_for_width(self, _w):
+                return (self._h, self._h)
+
+        class Rev:
+            def __init__(self, open_flag):
+                self._open = open_flag
+            def get_reveal_child(self):
+                return self._open
+
+        chrome = [W(56), W(150), W(85), W(0, vis=False), W(56)]
+        blocks = [
+            {"row": W(56), "revealer": Rev(False), "sub_box": W(0), "sub_rows": []},
+            {"row": W(58), "revealer": Rev(False), "sub_box": W(0), "sub_rows": []},
+            {"row": W(58), "revealer": Rev(True), "sub_box": W(118), "sub_rows": [1, 2, 3]},
+            {"row": W(56), "revealer": Rev(False), "sub_box": W(0), "sub_rows": []},
+        ]
+        h = panel_ctrl.measure_panel_height(chrome, blocks, 22, 352, 1392)
+        self.assertGreaterEqual(h, 740)
+        self.assertLessEqual(h, int(1392 * 0.88))
 
 
 if __name__ == "__main__":
