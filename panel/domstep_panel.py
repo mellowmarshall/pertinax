@@ -14,6 +14,7 @@ if __name__ == "__main__":
     os.environ.setdefault("GDK_BACKEND", "x11")
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from panel_ctrl import apply_state_cmd, clear_glib_source, handle_query_cmd, write_dismiss, write_stop
 from panel_ipc import PanelServer
 from panel_steps import StepListView
 from panel_layout import detail_display_text, ease_out_cubic
@@ -40,13 +41,12 @@ def run_panel(sock_path: Path) -> None:
 
     class DomstepPanel:
         def __init__(self) -> None:
+            self.sock_path = sock_path
+            self.session_id = os.environ.get("DOMSTEP_PANEL_SESSION_ID", "").strip()
             self.tree = TaskTree()
             self.prior_trail: list[str] = []
-            self.paused = False
-            self.auto_paused = False
-            self.prev_paused = False
-            self.stopped = False
-            self.stop_quit_id = 0
+            self.paused = self.auto_paused = self.prev_paused = self.stopped = False
+            self.stop_quit_id = self.ell_id = self.track_id = self.watch_id = 0
             self.steer: str | None = None
             self.steer_open = False
             self.ell_step = 0
@@ -98,7 +98,7 @@ def run_panel(sock_path: Path) -> None:
             if cairo is not None:
                 self.win.connect("draw", self.on_draw)
             self.win.set_default_size(PANEL_WIDTH, init_h)
-            self.win.connect("delete-event", lambda *_: (self.quit(), True)[1])
+            self.win.connect("delete-event", lambda *_: (self.close_now(), True)[1])
 
             self.build_ui()
             self.win.realize()
@@ -109,9 +109,9 @@ def run_panel(sock_path: Path) -> None:
             self.apply_header()
             self.server = PanelServer(sock_path, GLib, self.handle_msg)
             self.server.start()
-            GLib.timeout_add(350, self.tick_ellipsis)
-            GLib.timeout_add(400, self.track_target_window)
-            GLib.timeout_add(1000, self.check_watchdog)
+            self.ell_id = GLib.timeout_add(350, self.tick_ellipsis)
+            self.track_id = GLib.timeout_add(400, self.track_target_window)
+            self.watch_id = GLib.timeout_add(1000, self.check_watchdog)
 
         def build_ui(self) -> None:
             outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
@@ -141,6 +141,8 @@ def run_panel(sock_path: Path) -> None:
             close_btn = Gtk.Button(label="×")
             close_btn.set_tooltip_text("Close overlay")
             close_btn.get_style_context().add_class("ds-close")
+            close_btn.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+            close_btn.connect("button-press-event", lambda _w, ev: (self.close_now(), True)[1] if ev.button == 1 else False)
             close_btn.connect("clicked", lambda *_: self.close_now())
             header.pack_start(self.pill_box, False, False, 0)
             header.pack_end(close_btn, False, False, 0)
@@ -224,6 +226,8 @@ def run_panel(sock_path: Path) -> None:
             self.stop_btn = Gtk.Button(label="Stop")
             self.stop_btn.get_style_context().add_class("ds-btn")
             self.stop_btn.get_style_context().add_class("ds-btn-stop")
+            self.stop_btn.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+            self.stop_btn.connect("button-press-event", lambda _w, ev: (self.do_stop(), True)[1] if ev.button == 1 else False)
             self.stop_btn.connect("clicked", lambda *_: self.do_stop())
             ctrls.pack_start(self.steer_btn, True, True, 0)
             ctrls.pack_start(self.pause_btn, True, True, 0)
@@ -251,18 +255,22 @@ def run_panel(sock_path: Path) -> None:
             self.win.resize(PANEL_WIDTH, h)
 
         def animate_height_to(self, target_h: int) -> None:
+            if self.quitting or self.stopped:
+                self.resize_anim_id = clear_glib_source(GLib, self.resize_anim_id)
+                return
             if abs(target_h - self.target_h) <= 1 and (self.resize_anim_id or target_h == self.cur_h):
                 return
             self.target_h = target_h
-            if self.resize_anim_id:
-                GLib.source_remove(self.resize_anim_id)
-                self.resize_anim_id = 0
+            self.resize_anim_id = clear_glib_source(GLib, self.resize_anim_id)
             if abs(target_h - self.cur_h) <= 2:
                 self.apply_fixed_size(self.anchor_xy[0], self.anchor_xy[1], target_h)
                 return
             start_h, t0 = self.cur_h, time.monotonic()
 
             def tick() -> bool:
+                if self.quitting or self.stopped:
+                    self.resize_anim_id = 0
+                    return False
                 u = (time.monotonic() - t0) / 0.22
                 h = ease_out_cubic(start_h, self.target_h, u)
                 self.apply_fixed_size(self.anchor_xy[0], self.anchor_xy[1], h)
@@ -310,13 +318,15 @@ def run_panel(sock_path: Path) -> None:
             self.refresh_height()
 
         def tick_ellipsis(self) -> bool:
-            if self.tree.status in ("planning", "thinking", "visual") and not self.stopped and not self.paused:
+            if self.quitting or self.stopped:
+                return False
+            if self.tree.status in ("planning", "thinking", "visual") and not self.paused:
                 self.ell_step = (self.ell_step + 1) % 3
                 self.apply_header()
-            return not self.quitting
+            return True
 
         def track_target_window(self) -> bool:
-            if self.quitting:
+            if self.quitting or self.stopped:
                 return False
             if self.target_window_id is None:
                 return True
@@ -394,81 +404,45 @@ def run_panel(sock_path: Path) -> None:
             self.apply_header()
 
         def schedule_quit(self, delay_ms: int) -> None:
-            if self.stop_quit_id:
-                GLib.source_remove(self.stop_quit_id)
+            self.stop_quit_id = clear_glib_source(GLib, self.stop_quit_id)
             self.stop_quit_id = GLib.timeout_add(delay_ms, self.quit)
 
         def do_stop(self) -> None:
-            self.stopped, self.paused, self.last_activity_ts = True, False, time.monotonic()
+            if self.stopped or self.quitting:
+                return
+            self.resize_anim_id = clear_glib_source(GLib, self.resize_anim_id)
+            self.stopped, self.paused, self.auto_paused, self.last_activity_ts = True, False, False, time.monotonic()
+            write_stop(self.sock_path, self.session_id, self.owner_pid, self.target_window_id)
+            write_dismiss(self.sock_path, self.session_id, self.owner_pid, self.target_window_id)
             if self.steer_open:
                 self.close_drawer(False)
-            self.tree.llm_text = "Stopping…"
+            for b in (self.stop_btn, self.pause_btn, self.steer_btn):
+                b.set_sensitive(False)
+            self.tree.llm_text = "Stopped by user — halting automation"
             self.apply_header()
-            self.schedule_quit(1000)
+            self.schedule_quit(450)
 
         def close_now(self) -> None:
-            self.stopped = True
+            if self.quitting:
+                return
+            self.resize_anim_id = clear_glib_source(GLib, self.resize_anim_id)
+            self.stop_quit_id = clear_glib_source(GLib, self.stop_quit_id)
+            write_dismiss(self.sock_path, self.session_id, self.owner_pid, self.target_window_id)
+            if self.paused:
+                self.stopped = True
+                write_stop(self.sock_path, self.session_id, self.owner_pid, self.target_window_id)
             self.quit()
 
         def handle_msg(self, req: dict[str, Any]) -> dict[str, Any]:
             cmd = req.get("cmd")
             if cmd != "poll":
                 self.last_activity_ts = time.monotonic()
-            if cmd == "owner":
-                if isinstance(req.get("pid"), int):
-                    self.owner_pid = req["pid"]
-                return {"ok": True}
-            if cmd == "target_window":
-                wid = req.get("window_id")
-                self.target_window_id = int(wid) if isinstance(wid, int) else None
-                GLib.idle_add(self.track_target_window)
-                return {"ok": True}
-            if cmd == "snapshot":
-                return {"ok": True, "pid": os.getpid(), "goal_visible": bool(self.goal_box.get_visible()), **self.tree.snapshot()}
-            if cmd == "poll":
-                steer, self.steer = self.steer, None
-                if self.stopped:
-                    self.schedule_quit(200)
-                return {"ok": True, "paused": self.paused, "auto_paused": self.auto_paused, "stopped": self.stopped, "steer": steer}
-            if cmd == "prior_trail":
-                return {"ok": True, "labels": list(self.prior_trail)}
-            if cmd == "set_prior_trail":
-                if isinstance(req.get("labels"), list):
-                    self.prior_trail = [str(x) for x in req["labels"] if str(x).strip()][-MAX_PRIOR_TRAIL:]
-                return {"ok": True}
-            if cmd == "geometry":
-                wx, wy = self.anchor_xy
-                live_w, live_h = self.win.get_size()
-                return {"ok": True, "pid": os.getpid(), "x": wx, "y": wy, "w": live_w, "h": live_h, "workarea": list(self.workarea), "scale": self.scale}
-            if cmd == "close":
-                GLib.idle_add(self.quit)
-                return {"ok": True}
-            if cmd in ("plan", "goal"):
-                raw_tasks = req.get("tasks") if isinstance(req.get("tasks"), list) else req.get("upcoming")
-                raw_done = req.get("done_tasks") if isinstance(req.get("done_tasks"), list) else None
-                self.tree.apply_plan(
-                    req.get("goal"),
-                    [str(x) for x in raw_tasks] if isinstance(raw_tasks, list) else None,
-                    str(req["active_task"]) if req.get("active_task") else None,
-                    [str(x) for x in raw_done] if raw_done is not None else None,
-                )
-            elif cmd == "upcoming" and isinstance(req.get("labels"), list):
-                self.tree.apply_plan(None, [str(x) for x in req["labels"]])
-            elif cmd == "state":
-                st = req.get("state") or {}
-                steps = st.get("steps") if isinstance(st.get("steps"), list) else []
-                self.tree.apply_run_state(st.get("run_id"), steps, int(st.get("active_index") or 0), str(st.get("status") or "running"), st.get("llm_text"), st.get("task"))
-            elif cmd == "status":
-                self.tree.apply_status(str(req.get("status") or "thinking"), req.get("llm_text"), req.get("active_step"))
-            elif cmd == "clear_ctrl":
-                self.paused = self.auto_paused = self.stopped = False
-                self.steer = None
-                if req.get("reset_trail"):
-                    self.prior_trail = []
-                    self.tree.reset()
-                    self.step_view.reset_scroll_marker()
-            else:
-                return {"ok": False, "error": f"unknown cmd: {cmd}"}
+            early = handle_query_cmd(self, cmd, req, GLib, MAX_PRIOR_TRAIL)
+            if early is not None:
+                return early
+            err = apply_state_cmd(self, cmd, req)
+            if err is not None:
+                return err
             self.render_steps()
             self.apply_header()
             return {"ok": True}
@@ -477,9 +451,13 @@ def run_panel(sock_path: Path) -> None:
             if self.quitting:
                 return False
             self.quitting = True
-            if self.resize_anim_id:
-                GLib.source_remove(self.resize_anim_id)
-                self.resize_anim_id = 0
+            self.resize_anim_id = clear_glib_source(GLib, self.resize_anim_id)
+            self.stop_quit_id = clear_glib_source(GLib, self.stop_quit_id)
+            self.ell_id = clear_glib_source(GLib, self.ell_id)
+            self.track_id = clear_glib_source(GLib, self.track_id)
+            self.watch_id = clear_glib_source(GLib, self.watch_id)
+            self.win.hide()
+            self.win.destroy()
             self.server.close()
             Gtk.main_quit()
             return False

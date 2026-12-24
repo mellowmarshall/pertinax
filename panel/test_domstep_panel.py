@@ -145,6 +145,37 @@ class TestDomstepPanel(unittest.TestCase):
         self.assertEqual((tree.tasks[1]["state"], tree.tasks[1]["attempts"]), ("done", 2))
         self.assertEqual(tree.progress(), (3, 4))
 
+    def test_panel_ctrl_writes_atomic_stop_and_dismiss_latches(self):
+        import json
+        import os
+        import tempfile
+        import panel_ctrl
+
+        with tempfile.TemporaryDirectory() as td:
+            sock = Path(td) / "panel.sock"
+            panel_ctrl.write_stop(sock, "s-1-1", 1234, 99)
+            panel_ctrl.write_dismiss(sock, "s-1-1", 1234, 99)
+            sp = panel_ctrl.stop_path(sock)
+            dp = panel_ctrl.dismiss_path(sock)
+            self.assertEqual(os.stat(sp).st_mode & 0o777, 0o600)
+            self.assertEqual(os.stat(dp).st_mode & 0o777, 0o600)
+            sd = json.loads(sp.read_text(encoding="utf-8"))
+            dd = json.loads(dp.read_text(encoding="utf-8"))
+            self.assertEqual((sd["session_id"], sd["owner_pid"], sd["window_id"], sd["reason"]), ("s-1-1", 1234, 99, "user_stopped"))
+            self.assertEqual((dd["session_id"], dd["owner_pid"], dd["window_id"], dd["reason"]), ("s-1-1", 1234, 99, "user_closed"))
+            self.assertIsInstance(sd["ts_ms"], int)
+            self.assertIsInstance(dd["ts_ms"], int)
+
+    def test_panel_wires_instant_button_press_destroy_and_latches(self):
+        src = (Path(__file__).resolve().parent / "domstep_panel.py").read_text(encoding="utf-8")
+        self.assertIn('close_btn.connect("button-press-event"', src)
+        self.assertIn('self.stop_btn.connect("button-press-event"', src)
+        self.assertIn('self.win.connect("delete-event", lambda *_: (self.close_now(), True)[1])', src)
+        self.assertIn("write_stop(self.sock_path, self.session_id, self.owner_pid, self.target_window_id)", src)
+        self.assertIn("write_dismiss(self.sock_path, self.session_id, self.owner_pid, self.target_window_id)", src)
+        self.assertIn("self.win.hide()", src)
+        self.assertIn("self.win.destroy()", src)
+
 
 if __name__ == "__main__":
     unittest.main()

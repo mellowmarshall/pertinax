@@ -258,6 +258,14 @@ pub fn run_desktop_batch(mut exec: DesktopBatchExec<'_>, steps: &[Step]) -> Vec<
 
     let mut out = Vec::with_capacity(approved.len() + usize::from(halted_tail.is_some()));
     if !approved.is_empty() {
+        if crate::browse::overlay::panel::is_stopped() {
+            if let Some(mut first) = approved.into_iter().next() {
+                first.rep.latency_ms = t0.elapsed().as_millis() as u64;
+                first.rep.escalation = Some(build_pkt(exec.run_id, first.idx, Reason::UserStopped, &steps[first.step_pos], "stopped by user".into(), &origin, &tab_label, &first.ctx, None, exec.hints));
+                out.push(finalize_record(exec.run_id, &steps[first.step_pos], mode, first.rep, &first.ctx, Some(Reason::UserStopped), &mut exec.ledger));
+            }
+            return out;
+        }
         let act_args: Vec<(Verb, Option<String>, Option<String>)> = approved
             .iter()
             .map(|p| (steps[p.step_pos].verb, Some(p.cand_id.clone()), p.value.clone()))

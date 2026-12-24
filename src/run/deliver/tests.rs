@@ -156,3 +156,31 @@ fn natural_fill_clicks_and_types_key_by_key_without_browse_fill() {
     assert_eq!(pre.calls[2].1["key"], json!("Control+A"));
     assert_eq!(pre.calls[3].1["key"], json!("Backspace"));
 }
+
+#[test]
+fn natural_fill_chunks_long_text_and_aborts_on_mid_typing_stop() {
+    struct StopAfterChunk {
+        typed: Vec<String>,
+        guard: Option<crate::browse::overlay::latch::TestLatchGuard>,
+    }
+    impl Driver for StopAfterChunk {
+        fn call(&mut self, tool: &str, args: Value, _t: u64) -> Result<ToolOutput, ClientError> {
+            let out = match tool {
+                "click" => json!({"clicked": "textbox", "url": BEFORE}),
+                "eval" => json!({"value": ""}),
+                "type" => {
+                    self.typed.push(args["text"].as_str().unwrap_or_default().to_string());
+                    self.guard = Some(crate::browse::overlay::latch::TestLatchGuard::stopped());
+                    json!({"url": BEFORE})
+                }
+                other => return Err(ClientError::Protocol(format!("unexpected {other}"))),
+            };
+            Ok(ToolOutput { text: String::new(), structured: Some(out), is_error: false })
+        }
+    }
+    let job = Delivery { verb: Verb::Fill, ref_id: Some("e5"), value: Some("hello world 12345"), role: "textbox", probe: starved(false), timeout_ms: 5_000, expect_url: None, natural: true };
+    let mut page = StopAfterChunk { typed: Vec::new(), guard: None };
+    let rb = send(&mut page, "1", &job, Some(BEFORE));
+    assert!(rb.user_stopped && !rb.ok);
+    assert_eq!(page.typed, vec!["hello "]);
+}

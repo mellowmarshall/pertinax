@@ -15,7 +15,9 @@ use crate::run::engine::surface::{NullDriver, plan_needs_web};
 use crate::visual::VisualTier;
 use crate::visual::deskdive::DeskDiveVisual;
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::io::{BufRead, Write};
+use std::time::Instant;
 
 pub const MAX_LINE: usize = 1024 * 1024;
 pub const MAX_STEPS: usize = 32;
@@ -28,6 +30,9 @@ pub struct Server {
     visual: Option<DeskDiveVisual>,
     pub(super) desktop: Option<GnomeDesktop>,
     pub(super) last_web_window_id: Option<u64>,
+    pub(super) stopped_tabs: HashSet<String>,
+    pub(super) stopped_until: Option<Instant>,
+    pub(super) last_goal: Option<String>,
 }
 
 pub fn policy_from_env() -> Option<Vec<String>> {
@@ -66,6 +71,9 @@ impl Server {
             visual: crate::visual::tier_from_env(),
             desktop: GnomeDesktop::from_env(),
             last_web_window_id: None,
+            stopped_tabs: HashSet::new(),
+            stopped_until: None,
+            last_goal: None,
         }
     }
 
@@ -172,6 +180,20 @@ impl Server {
     fn web_run(&mut self, args: &Value) -> Result<Value, String> {
         let plan = self.plan(args)?;
         let close = args["close_tab"].as_bool().unwrap_or(false);
+        let clean_close = close && plan.steps.is_empty() && plan.tab.is_some();
+        self.sync_and_check_stopped(plan.tab.as_deref(), clean_close)?;
+        if clean_close && plan.tab.as_deref().is_some_and(|t| self.stopped_tabs.contains(t)) {
+            if let (Some(t), Some(client)) = (plan.tab.as_deref(), self.browse.as_mut()) {
+                act::close_tab(client, t);
+            }
+            self.last_web_window_id = None;
+            self.last_goal = None;
+            crate::browse::overlay::panel::close();
+            return Ok(json!({"run_id": "", "tab": plan.tab, "mode": "shadow", "completed": 0, "halted_at": null, "steps": [], "stopped": true}));
+        }
+        if plan.tab.is_none() && plan.url.is_some() {
+            self.begin_new_session(true, plan.goal.as_deref());
+        }
         let needs_web = plan_needs_web(&plan);
         if needs_web {
             self.ensure_client()?;
@@ -188,16 +210,27 @@ impl Server {
         engine.visual = self.visual.as_mut().map(|v| v as &mut dyn VisualTier);
         engine.desktop = self.desktop.clone().or_else(GnomeDesktop::from_env);
         engine.web_window_id = self.last_web_window_id;
-        let report = engine.run(&plan);
+        let mut report = engine.run(&plan);
         if engine.web_window_id.is_some() {
             self.last_web_window_id = engine.web_window_id;
         }
-        if close && let Some(t) = report.tab.as_deref().or(plan.tab.as_deref()) && let Some(client) = self.browse.as_mut() {
-            act::close_tab(client, t);
-            self.last_web_window_id = None;
-            if plan.overlay {
-                crate::browse::overlay::panel::close();
+        let user_stopped = report
+            .steps
+            .iter()
+            .any(|s| s.escalation.as_ref().is_some_and(|e| e.reason == crate::run::escalate::Reason::UserStopped))
+            || crate::browse::overlay::panel::is_stopped();
+        if user_stopped {
+            let tab_ref = report.tab.as_deref().or(plan.tab.as_deref()).map(String::from);
+            self.latch_stopped(tab_ref.as_deref());
+            report.error = Some(super::guard::STOP_MSG.into());
+        }
+        if close && let Some(t) = report.tab.as_deref().or(plan.tab.as_deref()) {
+            if let Some(client) = self.browse.as_mut() {
+                act::close_tab(client, t);
             }
+            self.last_web_window_id = None;
+            self.last_goal = None;
+            crate::browse::overlay::panel::close();
         }
         serde_json::to_value(report).map_err(|e| e.to_string())
     }
@@ -226,7 +259,18 @@ impl Server {
             return Err(format!("invalid state `{state}`"));
         }
         let tab = args["tab"].as_str().map(str::trim).filter(|t| !t.is_empty());
+        if state == "clear" {
+            crate::browse::overlay::panel::close();
+            return Ok(json!({"ok": true, "state": "clear"}));
+        }
+        self.sync_and_check_stopped(tab, false)?;
         let goal = args["goal"].as_str().map(str::trim).filter(|g| !g.is_empty());
+        if state == "planning" && goal.is_some() && self.last_goal.as_deref() != goal {
+            self.begin_new_session(false, goal);
+        }
+        if crate::browse::overlay::panel::is_dismissed() {
+            return Ok(json!({"ok": true, "dismissed": true, "state": state}));
+        }
         let tasks: Option<Vec<String>> = args["tasks"]
             .as_array()
             .or_else(|| args["upcoming"].as_array())
@@ -394,5 +438,31 @@ mod tests {
         assert!(p_no_ov.foreground && !p_no_ov.overlay);
         assert!(p_def.foreground && p_def.overlay);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn stop_locks_out_followup_calls_and_dismiss_prevents_respawn() {
+        let (mut s, root) = server(Some(vec!["*".into()]));
+        {
+            let _g = crate::browse::overlay::latch::TestLatchGuard::stopped();
+            let r_ov = s.handle_line(r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"web_overlay","arguments":{"state":"thinking","tab":"t1"}}}"#).unwrap();
+            assert_eq!(r_ov["result"]["isError"], true);
+            assert!(r_ov["result"]["content"][0]["text"].as_str().unwrap().contains("Stopped by user"));
+        }
+        let r_run = s.handle_line(r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"computer_run","arguments":{"tab":"t1","steps":[{"verb":"wait","value":"10"}]}}}"#).unwrap();
+        assert_eq!(r_run["result"]["isError"], true);
+        let r_obs = s.handle_line(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"computer_observe","arguments":{"tab":"t1"}}}"#).unwrap();
+        assert_eq!(r_obs["result"]["isError"], true);
+        let r_clear = s.handle_line(r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"web_overlay","arguments":{"state":"clear"}}}"#).unwrap();
+        assert_eq!(r_clear["result"]["structuredContent"]["ok"], true);
+        let r_close = s.handle_line(r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"computer_run","arguments":{"tab":"t1","steps":[],"close_tab":true}}}"#).unwrap();
+        assert_eq!(r_close["result"]["structuredContent"]["stopped"], true);
+
+        let (mut s2, root2) = server(Some(vec!["*".into()]));
+        let _gd = crate::browse::overlay::latch::TestLatchGuard::dismissed();
+        let r_dis = s2.handle_line(r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"web_overlay","arguments":{"state":"thinking","text":"still going"}}}"#).unwrap();
+        assert_eq!(r_dis["result"]["structuredContent"]["dismissed"], true);
+        let _ = std::fs::remove_dir_all(root);
+        let _ = std::fs::remove_dir_all(root2);
     }
 }

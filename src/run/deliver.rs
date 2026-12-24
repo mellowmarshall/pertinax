@@ -5,6 +5,27 @@ use crate::grammar::step::Verb;
 
 const LOAD_WAIT_MS: u64 = 3_000;
 const EXPECT_URL_WAIT_MS: u64 = 2_500;
+const FILL_CHUNK_CHARS: usize = 6;
+
+fn stopped_readback() -> Readback {
+    Readback { ok: false, user_stopped: true, error: Some("stopped by user".into()), ..Readback::default() }
+}
+
+fn sleep_interruptible(ms: u64) -> bool {
+    if crate::browse::overlay::panel::is_stopped() {
+        return true;
+    }
+    let mut left = ms;
+    while left > 0 {
+        let slice = left.min(50);
+        std::thread::sleep(std::time::Duration::from_millis(slice));
+        if crate::browse::overlay::panel::is_stopped() {
+            return true;
+        }
+        left -= slice;
+    }
+    false
+}
 
 pub struct Delivery<'a> {
     pub verb: Verb,
@@ -52,7 +73,9 @@ fn natural_fill(d: &mut dyn Driver, tab: &str, job: &Delivery<'_>, before_url: O
     let (Some(r), Some(val)) = (job.ref_id, job.value) else {
         return trusted(d, tab, job, before_url);
     };
-    std::thread::sleep(std::time::Duration::from_millis(jitter_range(140, 280)));
+    if sleep_interruptible(jitter_range(140, 280)) {
+        return stopped_readback();
+    }
     let click_rb = act::dispatch(
         d,
         tab,
@@ -62,7 +85,9 @@ fn natural_fill(d: &mut dyn Driver, tab: &str, job: &Delivery<'_>, before_url: O
     if !click_rb.ok {
         return click_rb;
     }
-    std::thread::sleep(std::time::Duration::from_millis(jitter_range(70, 130)));
+    if sleep_interruptible(jitter_range(70, 130)) {
+        return stopped_readback();
+    }
     if act::active_field_value(d, tab)
         .or_else(|| act::field_value(d, tab, r))
         .is_some_and(|v| !v.is_empty())
@@ -73,8 +98,21 @@ fn natural_fill(d: &mut dyn Driver, tab: &str, job: &Delivery<'_>, before_url: O
     if val.is_empty() {
         return Readback { ok: true, filled: true, url: click_rb.url, ..Readback::default() };
     }
-    let scaled_timeout = job.timeout_ms.max(10_000 + (val.chars().count() as u64) * 300);
-    act::type_text(d, tab, val, None, scaled_timeout, before_url)
+    let chars: Vec<char> = val.chars().collect();
+    let mut last_rb = Readback { ok: true, filled: true, url: click_rb.url, ..Readback::default() };
+    for chunk in chars.chunks(FILL_CHUNK_CHARS) {
+        if crate::browse::overlay::panel::is_stopped() {
+            return stopped_readback();
+        }
+        let text: String = chunk.iter().collect();
+        let chunk_timeout = job.timeout_ms.max(10_000 + (chunk.len() as u64) * 300);
+        let rb = act::type_text(d, tab, &text, None, chunk_timeout, before_url);
+        if !rb.ok {
+            return rb;
+        }
+        last_rb = rb;
+    }
+    last_rb
 }
 
 pub fn probe_for(d: &mut dyn Driver, tab: &str, verb: Verb, ref_id: Option<&str>, role: &str) -> Option<ClickProbe> {
@@ -87,11 +125,14 @@ pub fn probe_for(d: &mut dyn Driver, tab: &str, verb: Verb, ref_id: Option<&str>
 }
 
 pub fn send(d: &mut dyn Driver, tab: &str, job: &Delivery<'_>, before_url: Option<&str>) -> Readback {
+    if crate::browse::overlay::panel::is_stopped() {
+        return stopped_readback();
+    }
     if job.natural && job.verb == Verb::Fill && job.ref_id.is_some() && natural_fillable(job.role) {
         return natural_fill(d, tab, job, before_url);
     }
-    if job.natural {
-        std::thread::sleep(std::time::Duration::from_millis(jitter_range(140, 280)));
+    if job.natural && sleep_interruptible(jitter_range(140, 280)) {
+        return stopped_readback();
     }
     if let Some((r, v)) = job.fill_direct()
         && activate::dom_fill(d, tab, r, v)
