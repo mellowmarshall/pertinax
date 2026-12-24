@@ -8,6 +8,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from panel_state import effective_state, primary_action_for
+
 
 def stop_path(sock_path: Path) -> Path:
     return sock_path.parent / "stop.json"
@@ -70,18 +72,18 @@ def measure_panel_height(
     for w in chrome_widgets:
         if w is not None and w.get_visible():
             chrome_h += max(0, int(w.get_preferred_height_for_width(content_w)[1]))
-    row_w = max(160, content_w - 22)
-    sub_w = max(120, content_w - 30)
-    steps_h = 24
+    row_w = max(160, content_w - 24)
+    sub_w = max(120, content_w - 32)
+    steps_h = 16
     for blk in task_blocks:
-        steps_h += max(38, int(blk["row"].get_preferred_height_for_width(row_w)[1])) + 5
+        steps_h += max(36, int(blk["row"].get_preferred_height_for_width(row_w)[1])) + 4
         rev = blk.get("revealer")
         sub_rows = blk.get("sub_rows") or []
         if rev is not None and rev.get_reveal_child() and sub_rows:
             sub_nat = int(blk["sub_box"].get_preferred_height_for_width(sub_w)[1])
-            steps_h += max(len(sub_rows) * 28, sub_nat) + 10
+            steps_h += max(len(sub_rows) * 28, sub_nat) + 8
     cap = max(300, int(max_h * 0.88))
-    return max(210, min(cap, inset_y + chrome_h + steps_h + 8))
+    return max(260, min(cap, inset_y + chrome_h + steps_h + 4))
 
 
 def check_all_tasks_visible(
@@ -116,12 +118,39 @@ def apply_owner_update(
     return (new_pid, new_sid)
 
 
-def bind_instant_button(btn: Any, gdk_mod: Any, handler: Any) -> None:
+def bind_instant_button(btn: Any, gdk_mod: Any, handler: Any, glib_mod: Any = None) -> None:
     btn.add_events(gdk_mod.EventMask.BUTTON_PRESS_MASK)
-    btn.connect(
-        "button-press-event",
-        lambda _w, ev: (handler(int(ev.time)), True)[1] if ev.button == 1 else False,
-    )
+
+    def flash_press() -> None:
+        if not hasattr(btn, "get_style_context"):
+            return
+        sc = btn.get_style_context()
+        sc.add_class("ds-press")
+        glib = glib_mod
+        if glib is None:
+            try:
+                from gi.repository import GLib as glib  # type: ignore[no-redef]
+            except Exception:
+                return
+        prev = getattr(btn, "_ds_press_id", 0)
+        if prev:
+            try:
+                glib.source_remove(prev)
+            except Exception:
+                pass
+        btn._ds_press_id = glib.timeout_add(
+            90,
+            lambda: (sc.remove_class("ds-press"), setattr(btn, "_ds_press_id", 0), False)[2],
+        )
+
+    def on_press(_w: Any, ev: Any) -> bool:
+        if ev.button == 1:
+            flash_press()
+            handler(int(ev.time))
+            return True
+        return False
+
+    btn.connect("button-press-event", on_press)
     btn.connect("clicked", lambda *_: handler(0))
 
 
@@ -163,6 +192,8 @@ def handle_query_cmd(
 ) -> dict[str, Any] | None:
     if cmd == "owner":
         panel.owner_pid, panel.session_id = apply_owner_update(req, panel.owner_pid, panel.session_id)
+        panel.owner_offline = False
+        panel.owner_dead_streak = 0
         return {"ok": True}
     if cmd == "target_window":
         wid = req.get("window_id")
@@ -170,12 +201,16 @@ def handle_query_cmd(
         glib.idle_add(panel.track_target_window)
         return {"ok": True}
     if cmd == "snapshot":
+        eff = effective_state(panel)
         return {
             "ok": True,
             "pid": os.getpid(),
             "owner_pid": panel.owner_pid,
             "session_id": panel.session_id,
+            "ui_state": eff,
+            "primary_action": primary_action_for(eff),
             "paused": bool(panel.paused),
+            "auto_paused": bool(panel.auto_paused),
             "pause_label": panel.pause_btn.get_label(),
             "steer_open": bool(panel.steer_open),
             "steer_pending": panel.steer,
@@ -202,6 +237,9 @@ def handle_query_cmd(
         if req.get("peek"):
             steer = panel.steer
             cd = panel.confirm_decision
+        elif req.get("consume_confirm"):
+            steer = panel.steer
+            cd, panel.confirm_decision = panel.confirm_decision, None
         else:
             steer, panel.steer = panel.steer, None
             cd, panel.confirm_decision = panel.confirm_decision, None
@@ -228,11 +266,22 @@ def handle_query_cmd(
         live_w, live_h = panel.win.get_size()
         return {"ok": True, "pid": os.getpid(), "x": wx, "y": wy, "w": live_w, "h": live_h, "workarea": list(panel.workarea), "scale": panel.scale}
     if cmd == "close":
+        if getattr(panel, "stop_hold_until", 0.0) > time.monotonic():
+            return {"ok": True, "deferred": True}
         glib.idle_add(panel.quit)
         return {"ok": True}
     if panel.stopped and cmd in ("plan", "goal", "upcoming", "state", "status"):
         return {"ok": False, "stopped": True, "error": "stopped by user"}
     return None
+
+
+def _apply_takeover_flag(panel: Any, st_name: str, llm_text: Any) -> None:
+    if st_name == "takeover" and not panel.stopped:
+        if not (panel.paused and not panel.auto_paused):
+            panel.paused = True
+            panel.auto_paused = True
+        if llm_text:
+            panel.takeover_lines = str(llm_text).strip()
 
 
 def apply_state_cmd(panel: Any, cmd: Any, req: dict[str, Any]) -> dict[str, Any] | None:
@@ -253,6 +302,9 @@ def apply_state_cmd(panel: Any, cmd: Any, req: dict[str, Any]) -> dict[str, Any]
         st = req.get("state") or {}
         steps = st.get("steps") if isinstance(st.get("steps"), list) else []
         st_name = str(st.get("status") or "running")
+        vh = st.get("viewport_h")
+        if isinstance(vh, (int, float)) and vh > 100:
+            panel.viewport_h = float(vh)
         panel.tree.apply_run_state(
             st.get("run_id"),
             steps,
@@ -261,11 +313,13 @@ def apply_state_cmd(panel: Any, cmd: Any, req: dict[str, Any]) -> dict[str, Any]
             st.get("llm_text"),
             st.get("task"),
         )
+        _apply_takeover_flag(panel, st_name, st.get("llm_text"))
     elif cmd == "status":
         st_name = str(req.get("status") or "thinking")
         panel.tree.apply_status(st_name, req.get("llm_text"), req.get("active_step"))
         if st_name == "paused" and not panel.stopped:
             panel.paused = True
+        _apply_takeover_flag(panel, st_name, req.get("llm_text"))
     elif cmd == "confirm_prompt":
         panel.set_confirm_prompt(str(req.get("label") or ""), str(req.get("detail") or ""))
     elif cmd == "set_prefs":
@@ -281,14 +335,19 @@ def apply_state_cmd(panel: Any, cmd: Any, req: dict[str, Any]) -> dict[str, Any]
             return {"ok": False, "stopped": True, "error": "stopped by user"}
         if req_sid:
             panel.session_id = req_sid
-        panel.paused = panel.auto_paused = panel.stopped = False
-        panel.steer = None
+        panel.stopped = False
         for b in (panel.stop_btn, panel.pause_btn, panel.steer_btn):
             b.set_sensitive(True)
         if req.get("reset_trail"):
+            panel.paused = panel.auto_paused = False
+            panel.steer = None
             panel.prior_trail = []
+            panel.owner_offline = False
+            panel.owner_dead_streak = 0
             panel.tree.reset()
             panel.step_view.reset_scroll_marker()
+        elif panel.auto_paused:
+            panel.paused = panel.auto_paused = False
     else:
         return {"ok": False, "error": f"unknown cmd: {cmd}"}
     return None

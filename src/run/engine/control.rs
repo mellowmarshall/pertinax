@@ -1,11 +1,9 @@
 pub use super::trail::TrailSession;
-use super::trail::{format_takeover_detail, merge_polls, safe_text, verb_from_str};
+use super::trail::{format_takeover_detail, merge_polls};
 use super::{Engine, Halt};
 use crate::browse::act;
 use crate::browse::overlay::{self, ControlPoll, HumanAction, TrailState};
-use crate::dom::candidates;
-use crate::grammar::step::{Plan, Step, TargetSpec, Verb};
-use crate::ledger::record::{self, HumanTakeoverRecord};
+use crate::grammar::step::{Plan, Step, Verb};
 use crate::ledger::redact::same_site;
 use crate::pick::gate;
 use crate::run::escalate::Reason;
@@ -38,7 +36,7 @@ impl Engine<'_> {
         let (trail_state, status_name) = match reason {
             Reason::ConfirmRequired => (TrailState::Confirm, "confirm"),
             Reason::UserStopped => (TrailState::Stopped, "stopped"),
-            Reason::ShadowHold => (TrailState::Paused, "paused"),
+            Reason::ShadowHold => (TrailState::Thinking, "thinking"),
             Reason::NoEffect
             | Reason::Contradicted
             | Reason::Timeout
@@ -102,6 +100,7 @@ impl Engine<'_> {
         let start_url = self.url.clone();
         let pause_start = Instant::now();
         let mut painted_paused = false;
+        let mut last_painted_actions = 0usize;
         let mut saw_panel_paused = false;
         let mut auto_from_page = false;
         let mut collected: Vec<HumanAction> = Vec::new();
@@ -129,9 +128,14 @@ impl Engine<'_> {
             if let Some(fa) = poll.full_auto { self.full_auto = fa; }
             if let Some(fg) = poll.focus_mode { self.foreground = fg; }
             if poll.stopped {
+                overlay::spotlight::clear_human_pause(self.driver, &self.tab);
                 return ControlAction::Halt(Reason::UserStopped, "stopped by user".into());
             }
             if let Some(text) = poll.steer {
+                overlay::spotlight::clear_human_pause(self.driver, &self.tab);
+                if overlay::panel::enabled() && (auto_from_page || poll.auto_paused) {
+                    let _ = overlay::panel::clear_pause(Some("Following your steering note"));
+                }
                 return ControlAction::Halt(Reason::UserSteer, text);
             }
             if !poll.human_actions.is_empty() {
@@ -148,16 +152,14 @@ impl Engine<'_> {
             let live_url = act::current_url(self.driver, &self.tab);
             let url_changed = matches!((start_url.as_deref(), live_url.as_deref()), (Some(a), Some(b)) if a != b);
             let moved_url = url_changed.then_some(live_url).flatten();
-            let panel_paused = if auto_from_page && overlay::panel::enabled() {
-                let pp = overlay::panel::poll().is_some_and(|x| x.paused);
-                if pp { saw_panel_paused = true; }
-                Some(pp)
-            } else {
-                None
-            };
-            let user_resumed_panel = auto_from_page && saw_panel_paused && panel_paused == Some(false);
+            let panel_state = if overlay::panel::enabled() { overlay::panel::peek() } else { None };
+            if auto_from_page && let Some(ps) = panel_state.as_ref() && ps.paused {
+                saw_panel_paused = true;
+            }
+            let panel_manual_pause = panel_state.as_ref().is_some_and(|ps| ps.paused && !ps.auto_paused);
+            let user_resumed_panel = auto_from_page && saw_panel_paused && panel_state.as_ref().is_some_and(|ps| !ps.paused);
             if !poll.paused || user_resumed_panel {
-                if user_resumed_panel { overlay::spotlight::clear_human_pause(self.driver, &self.tab); }
+                overlay::spotlight::clear_human_pause(self.driver, &self.tab);
                 if !collected.is_empty() || (painted_paused && moved_url.is_some()) {
                     return ControlAction::Takeover(collected, moved_url);
                 }
@@ -171,19 +173,21 @@ impl Engine<'_> {
                 }
                 return ControlAction::Continue;
             }
-            let auto_handback = poll.auto_paused
+            let is_auto = (auto_from_page || poll.auto_paused) && !panel_manual_pause;
+            let auto_handback = is_auto
                 && (!collected.is_empty() || moved_url.is_some())
                 && poll.idle_ms.is_some_and(|ms| ms >= AUTO_HANDBACK_IDLE_MS);
             if auto_handback {
                 overlay::spotlight::clear_human_pause(self.driver, &self.tab);
-                if overlay::panel::enabled() { let _ = overlay::panel::clear_pause(Some("Resuming after your assist…")); }
+                if overlay::panel::enabled() { let _ = overlay::panel::clear_pause(Some("Resuming after your assist")); }
                 return ControlAction::Takeover(collected, moved_url);
             }
-            if !painted_paused {
+            if !painted_paused || collected.len() != last_painted_actions {
                 if let Some(trail) = self.trail.as_mut() {
-                    trail.status = "paused".into();
+                    let takeover_mode = is_auto && (!collected.is_empty() || moved_url.is_some() || poll.auto_paused);
+                    trail.status = if takeover_mode { "takeover".into() } else { "paused".into() };
                     let note = if !collected.is_empty() {
-                        format!("Recorded {} action(s) — wait 2.5s or click Resume", collected.len())
+                        format!("Recorded {} action(s) — wait 2.5s or click Resume now", collected.len())
                     } else {
                         "Paused — act on the page, steer, or click Resume".into()
                     };
@@ -192,59 +196,16 @@ impl Engine<'_> {
                 }
                 self.paint_current_trail(None, None);
                 painted_paused = true;
+                last_painted_actions = collected.len();
             }
             if pause_start.elapsed() >= MAX_PAUSE_WAIT {
+                overlay::spotlight::clear_human_pause(self.driver, &self.tab);
+                if overlay::panel::enabled() && is_auto {
+                    let _ = overlay::panel::clear_pause(Some("Pause timed out"));
+                }
                 return ControlAction::Halt(Reason::Timeout, "pause timed out".into());
             }
             std::thread::sleep(POLL_INTERVAL);
-        }
-    }
-
-    pub(super) fn record_takeover(&mut self, step_idx: usize, step: &Step, actions: &[HumanAction], after_url: Option<&str>) {
-        let Some(first) = actions.first() else { return };
-        let pre_url = self.url.clone();
-        let text_ok = pre_url.as_deref().is_some_and(|u| gate::origin_allowed(u, &self.allow_origins));
-        let (target_ref, cands) = if actions.len() == 1
-            && let Some(snap) = self.last_snap.as_ref()
-        {
-            let matched = snap
-                .elements
-                .iter()
-                .find(|e| e.role.eq_ignore_ascii_case(&first.role) && !first.name.is_empty() && e.name.eq_ignore_ascii_case(&first.name) && (first.ancestor.is_empty() || e.ancestor.eq_ignore_ascii_case(&first.ancestor)))
-                .or_else(|| snap.elements.iter().find(|e| e.role.eq_ignore_ascii_case(&first.role) && !first.name.is_empty() && e.name.eq_ignore_ascii_case(&first.name)))
-                .or_else(|| (!first.name.is_empty()).then(|| snap.elements.iter().find(|e| e.name.eq_ignore_ascii_case(&first.name))).flatten())
-                .map(|e| e.ref_id.clone());
-            let spec = TargetSpec::Query {
-                text: step.target.as_ref().and_then(TargetSpec::query_text).unwrap_or(&first.name).to_string(),
-                role: None,
-                within: step.target.as_ref().and_then(TargetSpec::within).map(String::from),
-            };
-            (matched, candidates::prune(snap, verb_from_str(&first.verb), &spec))
-        } else {
-            (None, Vec::new())
-        };
-        let target = step.target.as_ref();
-        let rec = HumanTakeoverRecord {
-            kind: "human_takeover",
-            ts_ms: record::now_ms(),
-            run_id: self.run_id.clone(),
-            step_index: step_idx,
-            planned_verb: step.verb.as_str(),
-            planned_query: safe_text(target.and_then(TargetSpec::query_text), text_ok),
-            planned_within: safe_text(target.and_then(TargetSpec::within), text_ok),
-            human_verb: first.verb.clone(),
-            actions_count: actions.len(),
-            url: record::clean_url(pre_url.as_deref()),
-            after_url: record::clean_url(after_url),
-            target_ref,
-            target_role: first.role.clone(),
-            target_name: safe_text(Some(&first.name), text_ok),
-            target_ancestor: safe_text(Some(&first.ancestor), text_ok),
-            candidates: record::candidate_log(&cands, None, text_ok),
-            bundle_id: self.policy.bundle_id.clone(),
-        };
-        if let Some(l) = self.ledger.as_deref_mut() {
-            let _ = l.append(&rec);
         }
     }
 
@@ -302,7 +263,6 @@ impl Engine<'_> {
         if self.overlay && !plan.steps.is_empty() && !self.tab.is_empty() {
             self.trail = Some(TrailSession::init(self.driver, &self.tab, plan, &self.run_id));
         }
-        self.send_plan_goal(plan);
         if self.overlay && let Some(wid) = self.web_window_id {
             overlay::panel::set_target_window(wid);
         }
@@ -320,6 +280,9 @@ impl Engine<'_> {
                 match self.check_controls(&mut trail_idx, init_poll) {
                     ControlAction::Continue => {}
                     ControlAction::Halt(r, detail) => {
+                        if r == Reason::UserSteer {
+                            report.user_steer = Some(detail.clone());
+                        }
                         report.steps.push(self.synthetic_halt_report(i, trail_idx, step, r, detail));
                         report.halted_at = Some(i);
                         break;
@@ -339,8 +302,12 @@ impl Engine<'_> {
             if let Some(t) = self.trail.as_mut() {
                 t.status = "running".into();
                 t.set_active(trail_idx, TrailState::Active);
-                let label = t.steps.get(trail_idx).map(|s| s.label.as_str()).unwrap_or(step.verb.as_str());
-                t.llm_text = Some(label.to_string());
+                if let Some(b) = self.brain_summary.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    t.llm_text = Some(overlay::scrub_text(b, None, 280));
+                } else {
+                    let label = t.steps.get(trail_idx).map(|s| s.label.as_str()).unwrap_or(step.verb.as_str());
+                    t.llm_text = Some(label.to_string());
+                }
             }
             self.paint_current_trail(None, None);
             let batch_reps = if !step.verb.is_surface_switch() {
@@ -474,6 +441,11 @@ impl Engine<'_> {
                 t.llm_text = self.brain_summary.as_deref().map(|b| overlay::scrub_text(b, None, 280));
             }
             self.paint_current_trail(None, None);
+        } else if report.halted_at.is_some() && report.user_steer.is_none() && self.overlay && !overlay::panel::is_stopped()
+            && let Some(poll) = overlay::panel::poll()
+            && let Some(text) = poll.steer
+        {
+            report.user_steer = Some(text);
         }
     }
 }

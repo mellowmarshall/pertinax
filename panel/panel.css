@@ -1,0 +1,605 @@
+@define-color ds-card rgba(17, 19, 24, 0.90);
+@define-color ds-well rgba(0, 0, 0, 0.22);
+@define-color ds-raised rgba(255, 255, 255, 0.07);
+@define-color ds-hover rgba(255, 255, 255, 0.11);
+@define-color ds-pressed rgba(255, 255, 255, 0.04);
+@define-color ds-ink-1 #F3F5F9;
+@define-color ds-ink-2 #B9C1CF;
+@define-color ds-ink-3 #98A2B3;
+@define-color ds-blue #7DB8FF;
+@define-color ds-yellow #F2C94C;
+@define-color ds-violet #C0AEFF;
+@define-color ds-coral #FF8F86;
+@define-color ds-green #6FD9A4;
+
+.ds-root, .ds-root * {
+    all: unset;
+}
+
+window, window.background {
+    background-color: rgba(0, 0, 0, 0);
+    border: none;
+}
+
+tooltip, tooltip * {
+    background-color: #1A1D24;
+    color: @ds-ink-1;
+    border-radius: 8px;
+    font-family: "Inter", "Ubuntu", sans-serif;
+    font-size: 13px;
+}
+tooltip decoration, tooltip box {
+    padding: 4px 8px;
+}
+
+@keyframes ds-spin {
+    from { -gtk-icon-transform: rotate(0deg); }
+    to { -gtk-icon-transform: rotate(360deg); }
+}
+
+@keyframes ds-pulse {
+    0% { opacity: 1.0; }
+    50% { opacity: 0.42; }
+    100% { opacity: 1.0; }
+}
+
+@keyframes ds-blink {
+    0% { opacity: 0.18; }
+    20% { opacity: 0.18; }
+    50% { opacity: 1.0; }
+    100% { opacity: 1.0; }
+}
+
+@keyframes ds-pop {
+    0% { -gtk-icon-transform: scale(0.72); }
+    65% { -gtk-icon-transform: scale(1.14); }
+    100% { -gtk-icon-transform: scale(1.0); }
+}
+
+@keyframes ds-flash-done {
+    0% { background-color: rgba(111, 217, 164, 0.22); }
+    100% { background-color: rgba(0, 0, 0, 0.0); }
+}
+
+.ds-card {
+    background-color: @ds-card;
+    color: @ds-ink-1;
+    border-radius: 0px 0px 0px 14px;
+    box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.06), 0 4px 14px rgba(0, 0, 0, 0.42), 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+.ds-card.ds-dock-left {
+    border-radius: 0px 0px 14px 0px;
+}
+.ds-card.ds-dock-right {
+    border-radius: 0px 0px 0px 14px;
+}
+
+.ds-header {
+    padding: 12px 12px 12px 16px;
+    min-height: 22px;
+}
+
+.ds-pill {
+    padding: 0px;
+    background-color: transparent;
+}
+.ds-ink-blue { color: @ds-blue; }
+.ds-ink-yellow { color: @ds-yellow; }
+.ds-ink-violet { color: @ds-violet; }
+.ds-ink-coral { color: @ds-coral; }
+.ds-ink-green { color: @ds-green; }
+.ds-ink-grey { color: @ds-ink-3; }
+
+.ds-pill-planning, .ds-pill-working, .ds-pill-running, .ds-pill-active, .ds-pill-visual { color: @ds-blue; }
+.ds-pill-thinking, .ds-pill-retrying { color: @ds-yellow; }
+.ds-pill-paused, .ds-pill-takeover { color: @ds-violet; }
+.ds-pill-approve, .ds-pill-needs_input, .ds-pill-confirm, .ds-pill-step_failed, .ds-pill-failed, .ds-pill-stopped { color: @ds-coral; }
+.ds-pill-done { color: @ds-green; }
+.ds-pill-idle, .ds-pill-offline { color: @ds-ink-3; }
+
+.ds-glyph {
+    min-width: 18px;
+    min-height: 18px;
+    color: inherit;
+}
+.ds-spin {
+    animation-name: ds-spin;
+    animation-duration: 1100ms;
+    animation-timing-function: linear;
+    animation-iteration-count: infinite;
+}
+.ds-pulse {
+    animation-name: ds-pulse;
+    animation-duration: 1600ms;
+    animation-timing-function: ease-in-out;
+    animation-iteration-count: infinite;
+}
+.ds-pop {
+    animation-name: ds-pop;
+    animation-duration: 240ms;
+    animation-timing-function: cubic-bezier(0.2, 0.0, 0.0, 1.0);
+    animation-iteration-count: 1;
+}
+.ds-ell-dot {
+    font-family: "Inter", "Ubuntu", sans-serif;
+    font-size: 15px;
+    font-weight: 600;
+    color: @ds-yellow;
+    animation-name: ds-blink;
+    animation-duration: 1200ms;
+    animation-timing-function: ease-in-out;
+    animation-iteration-count: infinite;
+}
+.ds-ell-2 { animation-delay: 200ms; }
+.ds-ell-3 { animation-delay: 400ms; }
+
+.ds-status {
+    font-family: "Inter", "Ubuntu", sans-serif;
+    font-size: 15px;
+    font-weight: 600;
+    color: inherit;
+}
+
+.ds-top-prog, .ds-top-prog trough, .ds-top-prog progress {
+    min-height: 2px;
+    border-radius: 0px;
+    background-image: none;
+}
+.ds-top-prog trough { background-color: rgba(255, 255, 255, 0.08); }
+.ds-top-prog progress { background-color: @ds-blue; }
+.ds-top-prog.ds-prog-done progress { background-color: @ds-green; }
+.ds-top-prog.ds-prog-failed progress { background-color: @ds-coral; }
+.ds-top-prog.ds-prog-violet progress { background-color: @ds-violet; }
+.ds-top-prog.ds-prog-yellow progress { background-color: @ds-yellow; }
+.ds-top-prog.ds-prog-grey progress { background-color: @ds-ink-3; }
+
+.ds-icon-btn, .ds-close {
+    background-image: none;
+    background-color: transparent;
+    color: @ds-ink-2;
+    border-radius: 8px;
+    min-width: 28px;
+    min-height: 28px;
+    padding: 4px;
+    transition: background-color 120ms ease, color 120ms ease;
+}
+.ds-icon-btn:hover {
+    background-color: @ds-hover;
+    color: @ds-ink-1;
+}
+.ds-close:hover {
+    background-color: rgba(255, 143, 134, 0.18);
+    color: @ds-coral;
+}
+.ds-icon-btn.ds-press, .ds-close.ds-press {
+    background-color: @ds-pressed;
+}
+.ds-icon-btn:focus, .ds-close:focus {
+    box-shadow: inset 0 0 0 2px @ds-blue;
+}
+.ds-dock-left .ds-dock-icon {
+    -gtk-icon-transform: scaleX(-1);
+}
+
+.ds-goal-box {
+    padding: 12px 16px 8px 16px;
+}
+.ds-goal-text {
+    font-family: "Inter", "Ubuntu", sans-serif;
+    font-size: 20px;
+    font-weight: 700;
+    color: @ds-ink-1;
+}
+.ds-goal-placeholder {
+    color: @ds-ink-3;
+}
+.ds-meta-row {
+    padding: 0px 16px 8px 16px;
+}
+.ds-prog {
+    font-family: "Inter", "Ubuntu", sans-serif;
+    font-size: 14px;
+    font-weight: 600;
+    color: @ds-ink-2;
+}
+.ds-timer {
+    font-family: "Inter", "Ubuntu", sans-serif;
+    font-size: 13px;
+    font-weight: 500;
+    color: @ds-ink-3;
+}
+
+.ds-slot-wrap {
+    margin: 0px 16px 12px 16px;
+    min-height: 76px;
+    background-color: @ds-well;
+    border-radius: 8px;
+    padding: 8px 12px;
+}
+.ds-slot-stack {
+    min-height: 60px;
+}
+.ds-detail-scroll, .ds-steps-scroll {
+    background-color: transparent;
+}
+.ds-detail-scroll scrollbar, .ds-steps-scroll scrollbar {
+    background-color: transparent;
+    min-width: 4px;
+}
+.ds-detail-scroll scrollbar slider, .ds-steps-scroll scrollbar slider {
+    min-width: 4px;
+    min-height: 24px;
+    background-image: none;
+    background-color: rgba(255, 255, 255, 0.22);
+    border-radius: 999px;
+}
+.ds-detail-scroll scrollbar slider:hover, .ds-steps-scroll scrollbar slider:hover {
+    background-color: rgba(255, 255, 255, 0.36);
+}
+.ds-detail {
+    font-family: "Inter", "Ubuntu", sans-serif;
+    font-size: 14px;
+    font-weight: 400;
+    color: @ds-ink-2;
+}
+.ds-detail-muted { color: @ds-ink-3; }
+.ds-detail-failed, .ds-detail-step_failed, .ds-detail-approve, .ds-detail-needs_input, .ds-detail-stopped { color: @ds-ink-1; }
+.ds-slot-caption {
+    font-family: "Inter", "Ubuntu", sans-serif;
+    font-size: 13px;
+    font-weight: 500;
+    color: @ds-ink-3;
+}
+.ds-slot-reason {
+    font-family: "Inter", "Ubuntu", sans-serif;
+    font-size: 14px;
+    font-weight: 400;
+    color: @ds-coral;
+}
+.ds-slot-link-btn {
+    background-image: none;
+    background-color: @ds-raised;
+    color: @ds-ink-1;
+    border-radius: 8px;
+    padding: 4px 12px;
+    font-family: "Inter", "Ubuntu", sans-serif;
+    font-size: 13px;
+    font-weight: 600;
+    transition: background-color 120ms ease;
+}
+.ds-slot-link-btn:hover { background-color: @ds-hover; }
+.ds-slot-link-btn.ds-press { background-color: @ds-pressed; }
+
+.ds-confirm-bar, .ds-done-bar, .ds-takeover-bar {
+    background-color: transparent;
+}
+.ds-confirm-lbl {
+    font-family: "Inter", "Ubuntu", sans-serif;
+    font-size: 14px;
+    font-weight: 600;
+    color: @ds-ink-1;
+}
+.ds-confirm-detail {
+    font-family: "Inter", "Ubuntu", sans-serif;
+    font-size: 13px;
+    font-weight: 500;
+    color: @ds-ink-2;
+}
+.ds-btn-approve {
+    background-image: none;
+    background-color: @ds-coral;
+    color: #171215;
+    border-radius: 8px;
+    padding: 4px 12px;
+    min-height: 28px;
+    font-family: "Inter", "Ubuntu", sans-serif;
+    font-size: 13px;
+    font-weight: 600;
+    transition: background-color 120ms ease;
+}
+.ds-btn-approve:hover { background-color: #FFA59E; }
+.ds-btn-approve.ds-press { background-color: #E57A71; }
+.ds-btn-deny {
+    background-image: none;
+    background-color: @ds-raised;
+    color: @ds-ink-1;
+    border-radius: 8px;
+    padding: 4px 12px;
+    min-height: 28px;
+    font-family: "Inter", "Ubuntu", sans-serif;
+    font-size: 13px;
+    font-weight: 600;
+    transition: background-color 120ms ease;
+}
+.ds-btn-deny:hover { background-color: @ds-hover; }
+.ds-btn-deny.ds-press { background-color: @ds-pressed; }
+.ds-done-lbl {
+    font-family: "Inter", "Ubuntu", sans-serif;
+    font-size: 14px;
+    font-weight: 500;
+    color: @ds-ink-1;
+}
+.ds-done-prog trough {
+    min-height: 4px;
+    border-radius: 999px;
+    background-image: none;
+    background-color: rgba(255, 255, 255, 0.10);
+}
+.ds-done-prog progress {
+    min-height: 4px;
+    border-radius: 999px;
+    background-image: none;
+    background-color: @ds-green;
+}
+
+.ds-steps-box {
+    padding: 4px 12px 12px 12px;
+}
+.ds-row {
+    padding: 8px 8px;
+    border-radius: 8px;
+    margin-bottom: 4px;
+    background-color: transparent;
+    color: @ds-ink-1;
+    transition: background-color 120ms ease;
+}
+.ds-row-hover {
+    background-color: @ds-raised;
+}
+.ds-row-just-done {
+    animation-name: ds-flash-done;
+    animation-duration: 600ms;
+    animation-timing-function: ease-out;
+    animation-iteration-count: 1;
+}
+.ds-row-failed { color: @ds-ink-1; }
+.ds-row-pending { color: @ds-ink-2; }
+.ds-row-done { color: @ds-ink-2; }
+
+.ds-badge {
+    min-width: 18px;
+    min-height: 18px;
+    color: @ds-ink-3;
+}
+.ds-badge-done { color: @ds-green; }
+.ds-badge-inferred { color: @ds-ink-3; }
+.ds-badge-active, .ds-badge-working, .ds-badge-planning, .ds-badge-visual { color: @ds-blue; }
+.ds-badge-thinking, .ds-badge-retrying { color: @ds-yellow; }
+.ds-badge-paused, .ds-badge-takeover { color: @ds-violet; }
+.ds-badge-failed, .ds-badge-confirm, .ds-badge-approve, .ds-badge-needs_input, .ds-badge-stopped { color: @ds-coral; }
+.ds-badge-pending { color: @ds-ink-3; }
+
+.ds-row-text {
+    font-family: "Inter", "Ubuntu", sans-serif;
+    font-size: 15px;
+    font-weight: 600;
+    color: @ds-ink-1;
+}
+.ds-row-pending .ds-row-text, .ds-row-done .ds-row-text {
+    color: @ds-ink-2;
+    font-weight: 500;
+}
+.ds-task-caption {
+    font-family: "Inter", "Ubuntu", sans-serif;
+    font-size: 13px;
+    font-weight: 500;
+    color: @ds-ink-3;
+}
+.ds-task-reason {
+    font-family: "Inter", "Ubuntu", sans-serif;
+    font-size: 13px;
+    font-weight: 500;
+    color: @ds-coral;
+}
+.ds-task-meta {
+    font-family: "Inter", "Ubuntu", sans-serif;
+    font-size: 13px;
+    font-weight: 500;
+    color: @ds-ink-3;
+}
+.ds-task-meta-failed { color: @ds-coral; }
+.ds-task-meta-retrying { color: @ds-yellow; }
+
+.ds-chevron {
+    min-width: 16px;
+    min-height: 16px;
+    color: @ds-ink-3;
+    transition: -gtk-icon-transform 180ms cubic-bezier(0.2, 0.0, 0.0, 1.0);
+}
+.ds-chevron-open {
+    -gtk-icon-transform: rotate(90deg);
+}
+
+.ds-sub-box {
+    margin-left: 16px;
+    margin-bottom: 8px;
+    padding-left: 12px;
+    border-left: 2px solid rgba(255, 255, 255, 0.12);
+}
+.ds-sub-row {
+    padding: 4px 8px;
+    border-radius: 8px;
+    margin-bottom: 2px;
+    background-color: transparent;
+}
+.ds-sub-done { color: @ds-ink-2; }
+.ds-sub-active, .ds-sub-working, .ds-sub-planning, .ds-sub-visual { color: @ds-ink-1; }
+.ds-sub-thinking, .ds-sub-retrying { color: @ds-ink-1; }
+.ds-sub-paused, .ds-sub-takeover { color: @ds-ink-2; }
+.ds-sub-failed, .ds-sub-confirm, .ds-sub-stopped { color: @ds-coral; }
+.ds-sub-pending { color: @ds-ink-3; }
+.ds-sub-you { color: @ds-ink-2; }
+.ds-sub-glyph {
+    min-width: 14px;
+    min-height: 14px;
+    color: @ds-ink-3;
+}
+.ds-sub-glyph-done { color: @ds-green; }
+.ds-sub-glyph-active, .ds-sub-glyph-working, .ds-sub-glyph-planning, .ds-sub-glyph-visual { color: @ds-blue; }
+.ds-sub-glyph-thinking, .ds-sub-glyph-retrying { color: @ds-yellow; }
+.ds-sub-glyph-paused, .ds-sub-glyph-takeover, .ds-sub-glyph-you { color: @ds-violet; }
+.ds-sub-glyph-failed, .ds-sub-glyph-confirm, .ds-sub-glyph-stopped { color: @ds-coral; }
+.ds-sub-text {
+    font-family: "Inter", "Ubuntu", sans-serif;
+    font-size: 14px;
+    font-weight: 400;
+    color: inherit;
+}
+
+.ds-footer {
+    background-color: rgba(0, 0, 0, 0.14);
+    border-radius: 0px 0px 0px 14px;
+}
+.ds-dock-left .ds-footer {
+    border-radius: 0px 0px 14px 0px;
+}
+.ds-dock-right .ds-footer {
+    border-radius: 0px 0px 0px 14px;
+}
+
+.ds-toggles {
+    padding: 8px 16px 4px 16px;
+    min-height: 32px;
+}
+.ds-toggle-btn {
+    background-image: none;
+    background-color: transparent;
+    border-radius: 8px;
+    padding: 4px 8px;
+    min-height: 28px;
+    transition: background-color 120ms ease;
+}
+.ds-toggle-btn:hover { background-color: @ds-raised; }
+.ds-toggle-btn.ds-press { background-color: @ds-pressed; }
+.ds-toggle-btn:focus { box-shadow: inset 0 0 0 2px @ds-blue; }
+.ds-toggle-lbl {
+    font-family: "Inter", "Ubuntu", sans-serif;
+    font-size: 13px;
+    font-weight: 500;
+    color: @ds-ink-3;
+}
+.ds-toggle-on .ds-toggle-lbl { color: @ds-ink-1; }
+.ds-sw-track {
+    min-width: 32px;
+    min-height: 16px;
+    padding: 2px;
+    border-radius: 999px;
+    background-color: rgba(255, 255, 255, 0.14);
+    transition: background-color 140ms cubic-bezier(0.2, 0.0, 0.0, 1.0);
+}
+.ds-toggle-auto.ds-toggle-on .ds-sw-track { background-color: @ds-blue; }
+.ds-toggle-focus.ds-toggle-on .ds-sw-track { background-color: @ds-blue; }
+.ds-sw-thumb {
+    min-width: 16px;
+    min-height: 16px;
+    margin-left: 0px;
+    border-radius: 999px;
+    background-color: @ds-ink-2;
+    transition: margin-left 140ms cubic-bezier(0.2, 0.0, 0.0, 1.0), background-color 140ms ease;
+}
+.ds-toggle-on .ds-sw-thumb {
+    margin-left: 16px;
+    background-color: #111318;
+}
+
+.ds-drawer {
+    padding: 8px 16px 4px 16px;
+}
+.ds-entry {
+    background-color: @ds-well;
+    color: @ds-ink-1;
+    caret-color: @ds-blue;
+    border-radius: 8px;
+    padding: 8px 12px;
+    min-height: 20px;
+    font-family: "Inter", "Ubuntu", sans-serif;
+    font-size: 14px;
+    box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.10);
+}
+.ds-entry:focus {
+    box-shadow: inset 0 0 0 2px @ds-blue;
+}
+.ds-entry selection {
+    background-color: rgba(125, 184, 255, 0.35);
+    color: @ds-ink-1;
+}
+.ds-btn-send {
+    background-image: none;
+    background-color: @ds-blue;
+    color: #111318;
+    border-radius: 8px;
+    min-width: 36px;
+    min-height: 36px;
+    padding: 4px;
+    transition: background-color 120ms ease;
+}
+.ds-btn-send:hover { background-color: #99C8FF; }
+.ds-btn-send.ds-press { background-color: #5FA2F5; }
+
+.ds-controls {
+    padding: 8px 16px 12px 16px;
+    min-height: 36px;
+}
+.ds-btn {
+    background-image: none;
+    background-color: @ds-raised;
+    color: @ds-ink-1;
+    border-radius: 8px;
+    padding: 8px 12px;
+    min-height: 20px;
+    font-family: "Inter", "Ubuntu", sans-serif;
+    font-size: 13px;
+    font-weight: 600;
+    transition: background-color 120ms ease, color 120ms ease;
+}
+.ds-btn:hover { background-color: @ds-hover; }
+.ds-btn.ds-press { background-color: @ds-pressed; }
+.ds-btn:focus { box-shadow: inset 0 0 0 2px @ds-blue; }
+.ds-btn:disabled {
+    opacity: 0.40;
+}
+.ds-btn-primary-violet {
+    background-color: @ds-violet;
+    color: #14111D;
+}
+.ds-btn-primary-violet:hover { background-color: #CFC0FF; }
+.ds-btn-primary-violet.ds-press { background-color: #A691F5; }
+.ds-btn-primary-green {
+    background-color: @ds-green;
+    color: #0D1B14;
+}
+.ds-btn-primary-green:hover { background-color: #8BE3B6; }
+.ds-btn-primary-green.ds-press { background-color: #58C790; }
+.ds-btn-primary-coral {
+    background-color: @ds-coral;
+    color: #1C1011;
+}
+.ds-btn-primary-coral:hover { background-color: #FFA59E; }
+.ds-btn-primary-coral.ds-press { background-color: #E57A71; }
+.ds-btn-primary-grey {
+    background-color: @ds-ink-2;
+    color: #111318;
+}
+.ds-btn-stop:hover {
+    background-color: rgba(255, 143, 134, 0.18);
+    color: @ds-coral;
+}
+
+.ds-collapsed-pill {
+    padding: 8px 12px;
+    background-color: @ds-card;
+    border-radius: 999px;
+    box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.06), 0 4px 14px rgba(0, 0, 0, 0.42), 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+.ds-collapsed-status {
+    font-family: "Inter", "Ubuntu", sans-serif;
+    font-size: 14px;
+    font-weight: 600;
+    color: inherit;
+}
+.ds-collapsed-prog {
+    font-family: "Inter", "Ubuntu", sans-serif;
+    font-size: 14px;
+    font-weight: 600;
+    color: @ds-ink-2;
+}

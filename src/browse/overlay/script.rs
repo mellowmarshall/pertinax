@@ -169,9 +169,11 @@ pub const RENDER_JS: &str = r#"(_el, arg)=>{
       let fg='#6EE7B7',label='Running',pulse=true,ell=false;
       if(s==='planning'){fg='#7DD3FC';label='Planning';pulse=true;ell=true;}
       else if(s==='thinking'){fg='#F2C94C';label='Thinking';pulse=true;ell=true;}
-      else if(s==='paused'){fg='#E5C07B';label='Paused';pulse=false;}
-      else if(s==='confirm'){fg='#F28B82';label='Confirmation needed';pulse=false;}
-      else if(s==='stopped'){fg='#F28B82';label='Stopped';pulse=false;}
+      else if(s==='paused'){fg='#C0AEFF';label='Paused';pulse=false;}
+      else if(s==='takeover'){fg='#C0AEFF';label="You're in control";pulse=false;}
+      else if(s==='confirm'){fg='#FF8F86';label='Confirmation needed';pulse=false;}
+      else if(s==='failed'){fg='#FF8F86';label='Failed';pulse=false;}
+      else if(s==='stopped'){fg='#FF8F86';label='Stopped';pulse=false;}
       else if(s==='visual'){fg='#C4B5FD';label='Visual';pulse=true;}
       else if(s==='done'){fg='#6EE7B7';label='Done';pulse=false;}
       const argNow=host.__domstepLastArg||{};
@@ -201,8 +203,8 @@ pub const RENDER_JS: &str = r#"(_el, arg)=>{
       else if(is==='active'){color='#FAFAFA';weight='560';bg='rgba(255,255,255,.07)';dotColor='#6EE7B7';pulse=true;}
       else if(is==='planning'){color='#7DD3FC';weight='560';bg='rgba(125,211,252,.08)';dotColor='#7DD3FC';pulse=true;}
       else if(is==='thinking'){color='#F2C94C';weight='560';bg='rgba(242,201,76,.08)';dotColor='#F2C94C';pulse=true;}
-      else if(is==='paused'){color='#E5C07B';weight='550';bg='rgba(229,192,123,.08)';dotColor='#E5C07B';}
-      else if(is==='confirm'||is==='stopped'){color='#F28B82';weight='560';bg='rgba(242,139,130,.08)';dotColor='#F28B82';}
+      else if(is==='paused'||is==='takeover'){color='#C0AEFF';weight='550';bg='rgba(192,174,255,.08)';dotColor='#C0AEFF';}
+      else if(is==='confirm'||is==='failed'||is==='stopped'){color='#FF8F86';weight='560';bg='rgba(255,143,134,.08)';dotColor='#FF8F86';}
       row.style.cssText=`display:flex;align-items:flex-start;gap:8px;padding:6px 8px;border-radius:8px;background:${bg};color:${color};font-weight:${weight};flex-shrink:0;`;
       while(row.firstChild)row.removeChild(row.firstChild);
       const ic=mk('span','width:16px;flex-shrink:0;display:inline-flex;align-items:center;justify-content:center;padding-top:2px;font-size:10.5px;color:inherit;');
@@ -369,7 +371,7 @@ pub const STATUS_JS: &str = r#"(_el, arg)=>{
   if(arg.llm_text!==undefined&&arg.llm_text!==null)next.llm_text=arg.llm_text;
   if(Array.isArray(next.steps)&&next.steps.length){
     const idx=Math.max(0,Math.min(next.steps.length-1,Number(next.active_index||0)));
-    const st=arg.status==='planning'?'planning':(arg.status==='thinking'?'thinking':(arg.status==='paused'?'paused':(arg.status==='done'?'done':(arg.status==='stopped'?'stopped':(arg.status==='confirm'?'confirm':'active')))));
+    const st=arg.status==='planning'?'planning':(arg.status==='thinking'?'thinking':(arg.status==='paused'?'paused':(arg.status==='takeover'?'takeover':(arg.status==='done'?'done':(arg.status==='failed'?'failed':(arg.status==='stopped'?'stopped':(arg.status==='confirm'?'confirm':'active')))))));
     if(next.steps[idx]){
       next.steps=next.steps.slice();
       next.steps[idx]=arg.active_step?Object.assign({},next.steps[idx],{label:arg.active_step,state:st}):Object.assign({},next.steps[idx],{state:st});
