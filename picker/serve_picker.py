@@ -21,6 +21,7 @@ apply_rocm_gpu_safety_env()
 import torch  # noqa: E402
 import uvicorn  # noqa: E402
 
+from gpu_backend import serve_health_info  # noqa: E402
 from pick_batch import BatchPickRequest, BatchQuery, pick_batch  # noqa: E402
 from pick_service import Candidate, PickRequest, PickerEngine, create_picker_app  # noqa: E402
 from unix_socket import bind_unix_socket, cleanup_unix_socket  # noqa: E402
@@ -78,9 +79,10 @@ def main() -> int:
         resv = torch.cuda.memory_reserved()
     else:
         alloc = resv = 0
+    dt, bk = serve_health_info(picker.device, picker.use_gpu, getattr(picker, "backend", None), getattr(picker, "serve_dtype", None))
     print(
         f"Picker ready: bundle={picker.bundle_id} models={picker.loaded_models} "
-        f"allocated={alloc} reserved={resv}",
+        f"dtype={dt} backend={bk} allocated={alloc} reserved={resv}",
         flush=True,
     )
     asyncio.run(_serve(create_picker_app(picker), args.sock))

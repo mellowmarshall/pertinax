@@ -11,19 +11,26 @@ import safetensors
 import torch
 from transformers import AutoModel, AutoModelForSequenceClassification, AutoTokenizer
 
+from gpu_backend import (
+    cast_module_dtype,
+    configure_modernbert_gpu,
+    gpu_serve_dtype,
+    prepare_cuda_runtime,
+    uses_rocm_triton,
+)
 from listwise_model import (
     HYBRID_MODEL_NAME,
     LISTWISE_MODEL_NAME,
     apply_global_attn_override,
-    cast_listwise_fp16,
+    cast_listwise_dtype,
     file_sha256,
     format_query,
     load_listwise_bundle,
     pack_batch,
     strip_specials,
 )
-from pointwise_model import PointwiseConfig, PointwiseEttinPicker, cast_pointwise_fp16
-from rocm_guard import patch_modernbert_triton, preserve_rope_fp32
+from pointwise_model import PointwiseConfig, PointwiseEttinPicker, cast_pointwise_dtype
+from rocm_guard import preserve_rope_fp32
 from v5_format import format_v5_row
 
 _HEX64_RE = re.compile(r"^[0-9a-fA-F]{64}$")
@@ -41,19 +48,6 @@ def is_listwise_bundle(bundle_dir: Path | None) -> bool:
     except Exception:
         return False
     return manifest.get("picker_model") in (LISTWISE_MODEL_NAME, HYBRID_MODEL_NAME)
-
-
-def _cast_gte_fp16(model: torch.nn.Module) -> None:
-    for p in model.parameters():
-        if p.is_floating_point() and p.dtype != torch.float16:
-            p.data = p.data.to(torch.float16)
-    for name, b in model.named_buffers():
-        if name.endswith("inv_freq"):
-            if b.is_floating_point() and b.dtype != torch.float32:
-                b.data = b.data.to(torch.float32)
-            continue
-        if b.is_floating_point() and b.dtype != torch.float16:
-            b.data = b.data.to(torch.float16)
 
 
 def load_hybrid_gte(
@@ -101,9 +95,11 @@ def load_hybrid_gte(
     gte.load_state_dict({k: v.to(dtype=expected_sd[k].dtype) for k, v in tensors.items()}, strict=True)
     preserve_rope_fp32(gte)
     if use_gpu:
-        _cast_gte_fp16(gte)
+        dtype = gpu_serve_dtype(device)
+        prepare_cuda_runtime(device)
+        cast_module_dtype(gte, dtype)
         gte.eval().to(device)
-        patch_modernbert_triton(gte.model)
+        configure_modernbert_gpu(gte.model, device, dtype)
     else:
         gte.eval().to(device)
     return gte, gte_tok, gte_specials, w_lw, w_gte
@@ -161,9 +157,11 @@ def load_hybrid_pointwise(
     pw.load_state_dict({k: v.to(dtype=expected_sd[k].dtype) for k, v in tensors.items()}, strict=True)
     preserve_rope_fp32(pw)
     if use_gpu:
-        cast_pointwise_fp16(pw)
+        dtype = gpu_serve_dtype(device)
+        prepare_cuda_runtime(device)
+        cast_pointwise_dtype(pw, dtype)
         pw.eval().to(device)
-        patch_modernbert_triton(pw.encoder)
+        configure_modernbert_gpu(pw.encoder, device, dtype)
     else:
         pw.eval().to(device)
     return pw, pw_tok, pw_specials, w_lw, w_pw
@@ -172,12 +170,15 @@ def load_hybrid_pointwise(
 class ListwiseRunner:
     gte_model: Any = None
     pw_model: Any = None
+    use_triton: bool = False
 
     def __init__(self, bundle_dir: Path, model_root: Path, device: str, use_gpu: bool) -> None:
         self.model, self.tok, self.specials, self.bundle_id = load_listwise_bundle(bundle_dir, model_root)
         self.model.cfg.max_seq_len = max(self.model.cfg.max_seq_len, 2048)
         self.device = torch.device(device)
         self.use_gpu = use_gpu
+        self.use_triton = use_gpu and uses_rocm_triton(self.device)
+        self.serve_dtype = gpu_serve_dtype(self.device) if use_gpu else torch.float32
         self.gte_model: Any = None
         self.gte_tok: Any = None
         self.gte_specials: tuple[str, ...] = ()
@@ -207,11 +208,13 @@ class ListwiseRunner:
             self.bundle_mode = "listwise"
 
         if use_gpu:
-            cast_listwise_fp16(self.model)
+            prepare_cuda_runtime(self.device)
+            cast_listwise_dtype(self.model, self.serve_dtype)
             self.model.eval().to(self.device)
-            patch_modernbert_triton(self.model.encoder)
+            self.backend = configure_modernbert_gpu(self.model.encoder, self.device, self.serve_dtype)
         else:
             self.model.float().eval().to(self.device)
+            self.backend = "cpu_fp32"
 
     @torch.inference_mode()
     def _score_chunk_guarded(
@@ -228,7 +231,7 @@ class ListwiseRunner:
                 enc["marker_pos"].to(self.device),
                 enc["span_ids"].to(self.device),
                 enc["slot_mask"].to(self.device),
-                use_triton=self.use_gpu,
+                use_triton=self.use_triton,
             )[0, : 1 + len(cands)].float().cpu()
         if not torch.isfinite(raw).all():
             raise RuntimeError("non-finite logits from listwise model")
@@ -259,7 +262,7 @@ class ListwiseRunner:
             with guard():
                 ids = enc["input_ids"].to(self.device)
                 mask = enc["attention_mask"].to(self.device)
-                if self.use_gpu:
+                if self.use_triton:
                     lens = mask.sum(dim=1).to(torch.int32)
                     mask_arg: Any = {"full_attention": lens, "sliding_attention": lens}
                 else:
@@ -303,7 +306,7 @@ class ListwiseRunner:
                 chunk = self.pw_model(
                     enc["input_ids"].to(self.device),
                     enc["attention_mask"].to(self.device),
-                    use_triton=self.use_gpu,
+                    use_triton=self.use_triton,
                 ).float().cpu()
             if not torch.isfinite(chunk).all():
                 raise RuntimeError("non-finite logits from hybrid pointwise model")

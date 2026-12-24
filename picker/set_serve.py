@@ -6,10 +6,10 @@ from typing import Any, Callable
 
 import torch
 
-from rocm_guard import patch_modernbert_triton
+from gpu_backend import configure_modernbert_gpu, gpu_serve_dtype, prepare_cuda_runtime, uses_rocm_triton
 from set_model import (
     PAIRS_PER_CHUNK,
-    cast_set_fp16,
+    cast_set_dtype,
     collate_pairs,
     format_pairs,
     is_set_bundle,
@@ -35,16 +35,20 @@ class SetRunner:
         self.model, self.tok, self.specials, self.bundle_id = load_set_bundle(bundle_dir, model_root)
         self.device = torch.device(device)
         self.use_gpu = use_gpu
+        self.use_triton = use_gpu and uses_rocm_triton(self.device)
+        self.serve_dtype = gpu_serve_dtype(self.device) if use_gpu else torch.float32
         self.tight_buckets = tight_buckets
         self.pairs_per_chunk = max(1, int(pairs_per_chunk))
         self.model_name = set_model_name(self.model.cfg.base_model)
         self.bundle_mode = "set"
         if use_gpu:
-            cast_set_fp16(self.model)
+            prepare_cuda_runtime(self.device)
+            cast_set_dtype(self.model, self.serve_dtype)
             self.model.eval().to(self.device)
-            patch_modernbert_triton(self.model.encoder)
+            self.backend = configure_modernbert_gpu(self.model.encoder, self.device, self.serve_dtype)
         else:
             self.model.float().eval().to(self.device)
+            self.backend = "cpu_fp32"
 
     @torch.inference_mode()
     def score(
@@ -59,8 +63,8 @@ class SetRunner:
         pairs = format_pairs(query, cand_texts, self.specials, self.model.cfg, within=None, verb=verb)
         chunks, restore = collate_pairs(pairs, self.tok, self.model.cfg.max_length, self.pairs_per_chunk, tight_buckets=self.tight_buckets)
         with guard():
-            moved = [(ids.to(self.device), mask if self.use_gpu else mask.to(self.device)) for ids, mask in chunks]
-            logits = self.model(moved, restore.to(self.device), [len(cand_texts)], use_triton=self.use_gpu)[0][0].float().cpu()
+            moved = [(ids.to(self.device), mask if self.use_triton else mask.to(self.device)) for ids, mask in chunks]
+            logits = self.model(moved, restore.to(self.device), [len(cand_texts)], use_triton=self.use_triton)[0][0].float().cpu()
         if not torch.isfinite(logits).all():
             raise RuntimeError("non-finite logits from set model")
         return relative_scores([float(x) for x in logits.tolist()])
@@ -88,8 +92,8 @@ class SetRunner:
             tight_buckets=self.tight_buckets,
         )
         with guard():
-            moved = [(ids.to(self.device), mask if self.use_gpu else mask.to(self.device)) for ids, mask in chunks]
-            logits = self.model(moved, restore.to(self.device), sizes, use_triton=self.use_gpu)[0].float().cpu()
+            moved = [(ids.to(self.device), mask if self.use_triton else mask.to(self.device)) for ids, mask in chunks]
+            logits = self.model(moved, restore.to(self.device), sizes, use_triton=self.use_triton)[0].float().cpu()
         if not torch.isfinite(logits).all():
             raise RuntimeError("non-finite logits from set model")
         for row_idx, (orig_idx, _, _, _) in enumerate(active):

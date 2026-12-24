@@ -64,20 +64,24 @@ class PointwiseEttinPicker(nn.Module):
             return self.scorer(self.head_norm(pooled)).squeeze(-1)
 
 
-def cast_pointwise_fp16(model: PointwiseEttinPicker) -> None:
+def cast_pointwise_dtype(model: PointwiseEttinPicker, dtype: torch.dtype) -> None:
     head_ids = {id(p) for m in (model.head_norm, model.scorer) for p in m.parameters()}
     for p in model.parameters():
         if id(p) in head_ids:
             if p.is_floating_point() and p.dtype != torch.float32:
                 p.data = p.data.to(torch.float32)
-        elif p.is_floating_point() and p.dtype != torch.float16:
-            p.data = p.data.to(torch.float16)
+        elif p.is_floating_point() and p.dtype != dtype:
+            p.data = p.data.to(dtype)
     for name, b in model.named_buffers():
         if name.endswith("inv_freq"):
             if b.is_floating_point() and b.dtype != torch.float32:
                 b.data = b.data.to(torch.float32)
-        elif b.is_floating_point() and b.dtype != torch.float16:
-            b.data = b.data.to(torch.float16)
+        elif b.is_floating_point() and b.dtype != dtype:
+            b.data = b.data.to(dtype)
+
+
+def cast_pointwise_fp16(model: PointwiseEttinPicker) -> None:
+    cast_pointwise_dtype(model, torch.float16)
 
 
 @torch.inference_mode()

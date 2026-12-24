@@ -21,11 +21,12 @@ from pydantic import BaseModel, Field
 from transformers import AutoModel, AutoModelForSequenceClassification, AutoTokenizer
 
 from bundle_full import load_bundle
+from gpu_backend import cast_module_dtype, configure_modernbert_gpu, gpu_serve_dtype, prepare_cuda_runtime, serve_health_info, uses_rocm_triton
 from listwise_serve import ListwiseRunner, is_listwise_bundle
 from lora_bundle import resolve_bundle_dir
 from pick_batch import register_batch_route
 from pointwise_serve import PointwiseRunner, is_pointwise_bundle
-from rocm_guard import assert_rocm_blas_safe, patch_modernbert_triton, preserve_rope_fp32, rocm_preflight
+from rocm_guard import assert_rocm_blas_safe, preserve_rope_fp32, rocm_preflight
 from set_serve import SetRunner, is_set_bundle
 
 GTE_BATCH_SIZE = 64
@@ -79,19 +80,6 @@ def _strip_special_tokens(text: str, specials: tuple[str, ...]) -> str:
     return out
 
 
-def _cast_to_fp16(model: torch.nn.Module) -> None:
-    for p in model.parameters():
-        if p.is_floating_point() and p.dtype != torch.float16:
-            p.data = p.data.to(torch.float16)
-    for name, b in model.named_buffers():
-        if name.endswith("inv_freq"):
-            if b.is_floating_point() and b.dtype != torch.float32:
-                b.data = b.data.to(torch.float32)
-            continue
-        if b.is_floating_point() and b.dtype != torch.float16:
-            b.data = b.data.to(torch.float16)
-
-
 class PickerEngine:
     def __init__(
         self,
@@ -107,6 +95,9 @@ class PickerEngine:
         self.lock_timeout = lock_timeout
         self.device = device
         self.use_gpu = not device.startswith("cpu")
+        self.use_triton = self.use_gpu and uses_rocm_triton(device)
+        self.serve_dtype = gpu_serve_dtype(device) if self.use_gpu else torch.float32
+        self.backend = "cpu_fp32"
         self.max_length = max_length
         self.gte_name = "gte-reranker-modernbert-base"
         self.laya_name = "laya-browser"
@@ -139,6 +130,8 @@ class PickerEngine:
             self.bundle_mode = self.listwise.bundle_mode
             self.primary_name = self.listwise.model_name
             self.default_mode = self.listwise.bundle_mode
+            self.serve_dtype = getattr(self.listwise, "serve_dtype", self.serve_dtype)
+            self.backend = getattr(self.listwise, "backend", self.backend)
             self.gte_tok = None
             self.gte_model = None
             self._gte_specials = ()
@@ -161,13 +154,14 @@ class PickerEngine:
                 self.bundle_id, self.bundle_mode = load_bundle(gte, active_bundle, self.gte_name)
         else:
             gte = AutoModelForSequenceClassification.from_pretrained(
-                str(gte_path), local_files_only=True, dtype=torch.float16
+                str(gte_path), local_files_only=True, dtype=self.serve_dtype
             )
 
         if self.use_gpu:
-            _cast_to_fp16(gte)
+            prepare_cuda_runtime(device)
+            cast_module_dtype(gte, self.serve_dtype)
             gte = gte.eval().to(device)
-            patch_modernbert_triton(gte.model)
+            self.backend = configure_modernbert_gpu(gte.model, device, self.serve_dtype)
         else:
             preserve_rope_fp32(gte)
             gte = gte.eval().to(device)
@@ -188,10 +182,10 @@ class PickerEngine:
             ).eval()
             laya._tok = self.laya_tok
             if self.use_gpu:
-                laya.config.amp_dtype = "fp16"
-                _cast_to_fp16(laya)
+                laya.config.amp_dtype = "bf16" if self.serve_dtype == torch.bfloat16 else "fp16"
+                cast_module_dtype(laya, self.serve_dtype)
                 laya.to(device)
-                patch_modernbert_triton(laya.encoder)
+                configure_modernbert_gpu(laya.encoder, device, self.serve_dtype)
             else:
                 laya.float()
                 preserve_rope_fp32(laya)
@@ -244,7 +238,7 @@ class PickerEngine:
             with self._gpu_guard():
                 input_ids = enc["input_ids"].to(self.device, non_blocking=False)
                 attention_mask = enc["attention_mask"].to(self.device, non_blocking=False)
-                if self.use_gpu:
+                if self.use_triton:
                     seq_lens = attention_mask.sum(dim=1).to(torch.int32)
                     mask_arg = {"full_attention": seq_lens, "sliding_attention": seq_lens}
                 else:
@@ -302,7 +296,7 @@ class PickerEngine:
             d_mpos = t_mpos.to(self.device)
             d_mmask = t_mmask.to(self.device)
             d_qt = t_qt.to(self.device)
-            if self.use_gpu:
+            if self.use_triton:
                 seq_lens = torch.tensor([seq_len], device=self.device, dtype=torch.int32)
                 mask_arg = {"full_attention": seq_lens, "sliding_attention": seq_lens}
             else:
@@ -479,15 +473,16 @@ def create_picker_app(engine: PickerEngine) -> FastAPI:
 
     @app.get("/healthz")
     def healthz() -> dict:
+        dt, bk = serve_health_info(engine.device, engine.use_gpu, getattr(engine, "backend", None), getattr(engine, "serve_dtype", None))
         return {
             "ok": True,
             "model": engine.primary_name,
             "models": engine.loaded_models,
             "bundle_id": engine.bundle_id,
             "bundle_mode": engine.bundle_mode,
-            "dtype": "fp16" if engine.use_gpu else "fp32",
+            "dtype": dt,
             "device": engine.device,
-            "backend": "triton_flash_fused" if engine.use_gpu else "cpu_fp32",
+            "backend": bk,
             "last_error": engine.last_error,
         }
 

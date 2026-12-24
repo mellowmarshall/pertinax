@@ -7,13 +7,13 @@ from typing import Any, Callable
 
 import torch
 
+from gpu_backend import configure_modernbert_gpu, gpu_serve_dtype, prepare_cuda_runtime, uses_rocm_triton
 from listwise_model import strip_specials
 from pointwise_model import (
     POINTWISE_MODEL_NAME,
-    cast_pointwise_fp16,
+    cast_pointwise_dtype,
     load_pointwise_bundle,
 )
-from rocm_guard import patch_modernbert_triton
 from v5_format import format_v5_row
 
 _PW_BATCH_SIZE = 64
@@ -37,14 +37,18 @@ class PointwiseRunner:
         self.model, self.tok, self.specials, self.bundle_id = load_pointwise_bundle(bundle_dir, model_root)
         self.device = torch.device(device)
         self.use_gpu = use_gpu
+        self.use_triton = use_gpu and uses_rocm_triton(self.device)
+        self.serve_dtype = gpu_serve_dtype(self.device) if use_gpu else torch.float32
         self.model_name = POINTWISE_MODEL_NAME
         self.bundle_mode = "pointwise"
         if use_gpu:
-            cast_pointwise_fp16(self.model)
+            prepare_cuda_runtime(self.device)
+            cast_pointwise_dtype(self.model, self.serve_dtype)
             self.model.eval().to(self.device)
-            patch_modernbert_triton(self.model.encoder)
+            self.backend = configure_modernbert_gpu(self.model.encoder, self.device, self.serve_dtype)
         else:
             self.model.float().eval().to(self.device)
+            self.backend = "cpu_fp32"
 
     @torch.inference_mode()
     def score(
@@ -75,7 +79,7 @@ class PointwiseRunner:
                 chunk = self.model(
                     enc["input_ids"].to(self.device),
                     enc["attention_mask"].to(self.device),
-                    use_triton=self.use_gpu,
+                    use_triton=self.use_triton,
                 ).float().cpu()
             if not torch.isfinite(chunk).all():
                 raise RuntimeError("non-finite logits from pointwise model")
