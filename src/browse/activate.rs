@@ -59,6 +59,24 @@ pub struct ClickProbe {
     pub frames: bool,
 }
 
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq)]
+pub struct ElementViewportPos {
+    pub vx: f64,
+    pub vy: f64,
+    pub vw: f64,
+    pub vh: f64,
+    pub w: f64,
+    pub h: f64,
+    #[serde(default)]
+    pub outer_w: f64,
+}
+
+const VIEWPORT_POS: &str = "(e)=>{if(!e||!e.isConnected)return null;e.scrollIntoView({block:'center',inline:'center'});const r=e.getBoundingClientRect();const vw=window.innerWidth||0,vh=window.innerHeight||0;if(!r||r.width<=1||r.height<=1||r.bottom<=0||r.right<=0||r.top>=vh||r.left>=vw)return null;return {vx:r.left+r.width/2,vy:r.top+r.height/2,vw,vh,w:r.width,h:r.height,outer_w:window.outerWidth||0};}";
+
+pub fn viewport_pos(d: &mut dyn Driver, tab: &str, ref_id: &str) -> Option<ElementViewportPos> {
+    serde_json::from_value(eval(d, tab, Some(ref_id), VIEWPORT_POS, None)?).ok()
+}
+
 impl ClickProbe {
     pub fn actionable(&self) -> bool {
         self.connected && self.visible && self.enabled && self.uncovered && self.stable

@@ -4,7 +4,6 @@ use super::report::{self, ResolveReport, RunReport, StepCtx, StepReport};
 use super::resolve::{self, Halt};
 use super::retry;
 use crate::browse::act::{self, Driver, Readback};
-use crate::browse::activate::Activation;
 use crate::browse::overlay::{self, TrailState};
 use crate::browse::snapshot::Snapshot;
 use crate::desktop::gnome::GnomeDesktop;
@@ -403,43 +402,9 @@ impl<'a> Engine<'a> {
             self.last_filled_search = false;
             return Err(Box::new((h, Some(rb), Some(d))));
         }
-        if outcome == Outcome::NoEffect && d.is_empty() && !rb.url_changed {
-            if self.overlay {
-                overlay::set_acting(self.driver, &self.tab, true);
-            }
-            let redel = deliver::redeliver(self.driver, &self.tab, &job, &rb);
-            if self.overlay {
-                overlay::set_acting(self.driver, &self.tab, false);
-            }
-            if let Some(act) = redel {
-            match act {
-                Activation::NotActionable => {}
-                Activation::Error(e) => {
-                    rb.activation = Some("dom_fallback");
-                    let h = Halt { page_text: Some(e), ..Halt::new(Reason::ToolError, "dom fallback failed; not retried".to_string()) };
-                    return Err(Box::new((Box::new(h), Some(rb), Some(d))));
-                }
-                Activation::Dialog(t) => {
-                    rb.activation = Some("dom_fallback");
-                    rb.dialog = Some(t.clone());
-                    let h = Halt { page_text: Some(t), ..Halt::new(Reason::JsDialog, "dom fallback opened a dialog".to_string()) };
-                    return Err(Box::new((Box::new(h), Some(rb), Some(d))));
-                }
-                Activation::Done => {
-                    rb.activation = Some("dom_fallback");
-                    self.refresh_url();
-                    let now = self.url.clone();
-                    if expect.url.is_none() && before_url.as_deref().and_then(origin) != now.as_deref().and_then(origin) && !self.click_nav_allowed(step.verb, now.as_deref()) {
-                        self.last_filled_search = false;
-                        let to = now.as_deref().map(strip_url).unwrap_or_default();
-                        return Err(Box::new((halt(Reason::UnexpectedNav, &format!("navigated to {to}")), Some(rb), None)));
-                    }
-                    (after, d) = self.observe(&before, scoped.as_ref(), truncated, (before_url.as_deref(), now.as_deref())).map_err(|h| Box::new((h, Some(rb.clone()), None)))?;
-                    rb.url_changed = d.url_changed;
-                    outcome = diff::classify_with_before(step.verb, &expect, before_held, &d, &rb, &after, now.as_deref());
-                }
-            }
-        }
+        if let Err(h) = self.recover_no_effect(step, &job, &before, scoped.as_ref(), truncated, before_url.as_deref(), before_held, &mut rb, &mut after, &mut d, &mut outcome) {
+            self.last_filled_search = false;
+            return Err(Box::new((h, Some(rb), Some(d))));
         }
         match outcome {
             Outcome::NoEffect => {
@@ -490,6 +455,7 @@ impl<'a> Engine<'a> {
 
 mod batch;
 mod control;
+mod recover;
 mod scope;
 pub mod surface;
 mod trail;

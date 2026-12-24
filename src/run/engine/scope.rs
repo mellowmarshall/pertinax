@@ -26,7 +26,7 @@ impl Engine<'_> {
         if *outcome != Outcome::NoEffect || !d.is_empty() || rb.url_changed || !rb.ok || !matches!(step.verb, Verb::Click | Verb::Press) {
             return Ok(());
         }
-        let delays: &[u64] = if cfg!(test) { &[0] } else { &[350, 550] };
+        let delays: &[u64] = if cfg!(test) { &[0] } else { &[350, 550, 700] };
         let expect = step.expect();
         for &ms in delays {
             if crate::browse::overlay::panel::is_stopped() {
