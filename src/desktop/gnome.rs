@@ -13,7 +13,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-pub use super::window_focus::{MaximizeWatcher, is_chrome_window};
+pub use super::window_focus::is_chrome_window;
 
 pub(super) const CALL_TIMEOUT: Duration = Duration::from_secs(10);
 const LAUNCH_POLL_MS: u64 = 50;
