@@ -1,13 +1,10 @@
 #!/usr/bin/env python3
-"""Persistent flush left-docked GTK3 status and control panel for domstep."""
+"""Browser-scoped flush left-edge GTK3 overlay panel for domstep (no desktop struts)."""
 
 from __future__ import annotations
 
-import json
 import os
 import signal
-import socket
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -17,6 +14,7 @@ if __name__ == "__main__":
     os.environ.setdefault("GDK_BACKEND", "x11")
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from panel_ipc import PanelServer
 from panel_theme import (
     MAX_PRIOR_TRAIL,
     PANEL_CSS,
@@ -24,11 +22,15 @@ from panel_theme import (
     STATE_META,
     default_socket_path,
     format_status_title,
+    list_windows_dbus,
+    overlay_bounds_for_window,
+    pid_alive,
     query_workarea,
+    should_auto_quit,
 )
 
 
-def run_panel(sock_path: Path, hint_mode: str = "dock") -> None:
+def run_panel(sock_path: Path) -> None:
     import gi
 
     gi.require_version("Gtk", "3.0")
@@ -38,21 +40,28 @@ def run_panel(sock_path: Path, hint_mode: str = "dock") -> None:
     class DomstepPanel:
         def __init__(self) -> None:
             self.status = "planning"
+            self.goal = ""
             self.llm_text = "Preparing panel…"
             self.steps: list[dict[str, Any]] = []
             self.prior_trail: list[str] = []
+            self.roadmap_locked = False
             self.active_index = 0
             self.last_scrolled_idx = -1
             self.paused = False
             self.auto_paused = False
             self.prev_paused = False
             self.stopped = False
+            self.stop_quit_id = 0
             self.steer: str | None = None
             self.steer_open = False
             self.ell_step = 0
             self.anim_id = 0
+            self.owner_pid = int(os.environ.get("DOMSTEP_PANEL_OWNER_PID") or 0)
+            self.target_window_id: int | None = None
+            self.dbus_proxy: Any = None
+            self.last_activity_ts = time.monotonic()
             self.row_widgets: list[tuple[Gtk.Box, Gtk.Label, Gtk.Label]] = []
-            self.clients: dict[int, tuple[socket.socket, bytes, int]] = {}
+            self.quitting = False
 
             display = Gdk.Display.get_default()
             monitor = (display.get_primary_monitor() or display.get_monitor(0)) if display else None
@@ -78,56 +87,61 @@ def run_panel(sock_path: Path, hint_mode: str = "dock") -> None:
             self.win.set_decorated(False)
             self.win.set_resizable(False)
             self.win.set_keep_above(True)
-            self.win.stick()
             self.win.set_skip_taskbar_hint(True)
             self.win.set_skip_pager_hint(True)
             self.win.set_accept_focus(False)
+            self.win.set_type_hint(Gdk.WindowTypeHint.UTILITY)
             self.win.set_app_paintable(True)
             screen = self.win.get_screen()
             visual = screen.get_rgba_visual()
             if visual and screen.is_composited():
                 self.win.set_visual(visual)
-            if hint_mode == "utility":
-                self.win.set_type_hint(Gdk.WindowTypeHint.UTILITY)
-            elif hint_mode == "dock":
-                self.win.set_type_hint(Gdk.WindowTypeHint.DOCK)
             self.win.set_size_request(PANEL_WIDTH, wh)
             self.win.set_default_size(PANEL_WIDTH, wh)
             self.win.connect("delete-event", lambda *_: (self.quit(), True)[1])
 
-            self.build_ui(Gtk, Gdk, Pango)
+            self.build_ui()
             self.win.realize()
             self.win.show_all()
             self.drawer.hide()
+            self.goal_box.hide()
             self.win.move(wx, wy)
             self.win.resize(PANEL_WIDTH, wh)
-            if hint_mode == "dock":
-                self.apply_strut()
             self.apply_header()
-            self.start_server()
+            self.server = PanelServer(sock_path, GLib, self.handle_msg)
+            self.server.start()
             GLib.timeout_add(350, self.tick_ellipsis)
+            GLib.timeout_add(400, self.track_target_window)
+            GLib.timeout_add(1000, self.check_watchdog)
 
-        def build_ui(self, Gtk: Any, Gdk: Any, Pango: Any) -> None:
+        def build_ui(self) -> None:
             root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
             root.get_style_context().add_class("ds-root")
             self.win.add(root)
 
             header = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
             header.get_style_context().add_class("ds-header")
-            status_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            status_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
             self.dot_lbl = Gtk.Label(label="●")
             self.dot_lbl.get_style_context().add_class("ds-dot")
             self.status_lbl = Gtk.Label(label="Planning…")
             self.status_lbl.set_xalign(0.0)
             self.status_lbl.set_line_wrap(True)
             self.status_lbl.get_style_context().add_class("ds-status")
+            close_btn = Gtk.Button(label="×")
+            close_btn.set_tooltip_text("Close overlay")
+            close_btn.set_valign(Gtk.Align.START)
+            close_btn.get_style_context().add_class("ds-close")
+            close_btn.connect("clicked", lambda *_: self.close_now())
             status_row.pack_start(self.dot_lbl, False, False, 0)
             status_row.pack_start(self.status_lbl, True, True, 0)
+            status_row.pack_end(close_btn, False, False, 0)
             header.pack_start(status_row, False, False, 0)
 
             detail_scroll = Gtk.ScrolledWindow()
             detail_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-            detail_scroll.set_max_content_height(115)
+            detail_scroll.set_min_content_height(52)
+            detail_scroll.set_max_content_height(130)
             detail_scroll.set_propagate_natural_height(True)
             detail_scroll.get_style_context().add_class("ds-detail-scroll")
             self.detail_lbl = Gtk.Label(label=self.llm_text)
@@ -139,6 +153,21 @@ def run_panel(sock_path: Path, hint_mode: str = "dock") -> None:
             detail_scroll.add(self.detail_lbl)
             header.pack_start(detail_scroll, False, False, 0)
             root.pack_start(header, False, False, 0)
+
+            self.goal_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            self.goal_box.get_style_context().add_class("ds-goal-box")
+            gk = Gtk.Label(label="OBJECTIVE")
+            gk.set_xalign(0.0)
+            gk.get_style_context().add_class("ds-goal-kicker")
+            self.goal_lbl = Gtk.Label(label="")
+            self.goal_lbl.set_xalign(0.0)
+            self.goal_lbl.set_line_wrap(True)
+            self.goal_lbl.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+            self.goal_lbl.get_style_context().add_class("ds-goal-text")
+            self.goal_box.pack_start(gk, False, False, 0)
+            self.goal_box.pack_start(self.goal_lbl, False, False, 0)
+            self.goal_box.set_no_show_all(True)
+            root.pack_start(self.goal_box, False, False, 0)
 
             self.steps_scroll = Gtk.ScrolledWindow()
             self.steps_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
@@ -159,7 +188,10 @@ def run_panel(sock_path: Path, hint_mode: str = "dock") -> None:
             self.steer_entry.set_placeholder_text("Tell the model what to do…")
             self.steer_entry.get_style_context().add_class("ds-entry")
             self.steer_entry.connect("activate", lambda *_: self.submit_steer())
-            self.steer_entry.connect("key-press-event", lambda _w, ev: (self.close_drawer(True), True)[1] if ev.keyval == Gdk.KEY_Escape else False)
+            self.steer_entry.connect(
+                "key-press-event",
+                lambda _w, ev: (self.close_drawer(True), True)[1] if ev.keyval == Gdk.KEY_Escape else False,
+            )
             send_btn = Gtk.Button(label="Send")
             send_btn.get_style_context().add_class("ds-btn-send")
             send_btn.connect("clicked", lambda *_: self.submit_steer())
@@ -190,23 +222,13 @@ def run_panel(sock_path: Path, hint_mode: str = "dock") -> None:
             ctrls.pack_start(self.stop_btn, True, True, 0)
             root.pack_start(ctrls, False, False, 0)
 
-        def apply_strut(self) -> None:
-            gdk_win = self.win.get_window()
-            if gdk_win is None or not hasattr(gdk_win, "get_xid"):
-                return
-            xid = gdk_win.get_xid()
-            wx, wy, _w, wh = self.geom
-            left = (wx + PANEL_WIDTH) * self.scale
-            sy = wy * self.scale
-            ey = (wy + wh - 1) * self.scale
-            strut = f"{left},0,0,0,{sy},{ey},0,0,0,0,0,0"
-            try:
-                subprocess.run(
-                    ["xprop", "-id", hex(xid), "-f", "_NET_WM_STRUT_PARTIAL", "32c", "-set", "_NET_WM_STRUT_PARTIAL", strut],
-                    capture_output=True, timeout=2, check=False,
-                )
-            except Exception:
-                pass
+        def set_goal(self, goal: str) -> None:
+            self.goal = goal.strip()
+            if self.goal:
+                self.goal_lbl.set_text(self.goal)
+                self.goal_box.show_all()
+            else:
+                self.goal_box.hide()
 
         def set_status_classes(self, widget: Gtk.Widget, cls: str) -> None:
             sc = widget.get_style_context()
@@ -220,7 +242,7 @@ def run_panel(sock_path: Path, hint_mode: str = "dock") -> None:
             self.set_status_classes(self.dot_lbl, st_cls)
             self.set_status_classes(self.status_lbl, st_cls)
             self.status_lbl.set_text(title)
-            self.detail_lbl.set_text(self.llm_text or ("Inspecting page and preparing steps…" if st_cls == "planning" else ""))
+            self.detail_lbl.set_text(self.llm_text or ("Reading page and preparing steps…" if st_cls == "planning" else ""))
             self.pause_btn.set_label("Resume" if self.paused else "Pause")
             psc = self.pause_btn.get_style_context()
             psc.add_class("ds-btn-paused") if self.paused else psc.remove_class("ds-btn-paused")
@@ -229,6 +251,42 @@ def run_panel(sock_path: Path, hint_mode: str = "dock") -> None:
             if not self.stopped and not self.paused and self.status in ("planning", "thinking", "visual"):
                 self.ell_step = (self.ell_step + 1) % 3
                 self.apply_header()
+            return not self.quitting
+
+        def track_target_window(self) -> bool:
+            if self.quitting:
+                return False
+            if self.target_window_id is None:
+                return True
+            self.dbus_proxy, wins = list_windows_dbus(self.dbus_proxy)
+            if wins is None:
+                return True
+            match = next((w for w in wins if w.get("id") == self.target_window_id), None)
+            if match is None:
+                self.quit()
+                return False
+            if match.get("focused") or self.steer_open:
+                nx, ny, nw, nh = overlay_bounds_for_window(
+                    (int(match.get("x", 0)), int(match.get("y", 0)), int(match.get("w", 2560)), int(match.get("h", 1392))),
+                    self.workarea,
+                )
+                if not self.win.get_visible():
+                    self.win.show()
+                if (nx, ny, nw, nh) != self.geom:
+                    self.geom = (nx, ny, nw, nh)
+                    self.win.set_size_request(nw, nh)
+                    self.win.move(nx, ny)
+                    self.win.resize(nw, nh)
+            elif self.win.get_visible():
+                self.win.hide()
+            return True
+
+        def check_watchdog(self) -> bool:
+            if self.quitting:
+                return False
+            if should_auto_quit(self.status, time.monotonic() - self.last_activity_ts, pid_alive(self.owner_pid), self.paused, self.stopped):
+                self.quit()
+                return False
             return True
 
         def update_row(self, row: Gtk.Box, icon: Gtk.Label, txt: Gtk.Label, item: dict[str, Any], idx: int) -> None:
@@ -322,60 +380,92 @@ def run_panel(sock_path: Path, hint_mode: str = "dock") -> None:
             text = self.steer_entry.get_text().strip()
             if not text:
                 return
-            self.steer = text
+            self.steer, self.last_activity_ts = text, time.monotonic()
             self.steer_entry.set_text("")
             self.paused = self.auto_paused = False
             self.close_drawer(False)
 
         def toggle_pause(self) -> None:
-            self.paused = not self.paused
-            self.auto_paused = False
+            self.paused, self.auto_paused, self.last_activity_ts = not self.paused, False, time.monotonic()
             if not self.paused and self.steer_open:
                 self.close_drawer(False)
             if self.paused:
                 self.llm_text = "Paused — act on the page, steer, or click Resume"
             self.apply_header()
 
+        def schedule_quit(self, delay_ms: int) -> None:
+            if self.stop_quit_id:
+                GLib.source_remove(self.stop_quit_id)
+            self.stop_quit_id = GLib.timeout_add(delay_ms, self.quit)
+
         def do_stop(self) -> None:
-            self.stopped, self.paused = True, False
+            self.stopped, self.paused, self.last_activity_ts = True, False, time.monotonic()
             if self.steer_open:
                 self.close_drawer(False)
-            self.llm_text = "Stopping after current check…"
+            self.llm_text = "Stopping…"
             self.apply_header()
+            self.schedule_quit(1000)
+
+        def close_now(self) -> None:
+            self.stopped = True
+            self.quit()
 
         def handle_msg(self, req: dict[str, Any]) -> dict[str, Any]:
             cmd = req.get("cmd")
-            if cmd == "state":
-                st = req.get("state") or {}
-                self.status = str(st.get("status") or "running")
-                if st.get("llm_text") is not None:
-                    self.llm_text = str(st["llm_text"])
-                if isinstance(st.get("steps"), list):
-                    self.steps = st["steps"]
-                if isinstance(st.get("active_index"), int):
-                    self.active_index = st["active_index"]
-                self.apply_header()
-                self.render_steps()
+            if cmd != "poll":
+                self.last_activity_ts = time.monotonic()
+            if cmd == "owner":
+                if isinstance(req.get("pid"), int):
+                    self.owner_pid = req["pid"]
                 return {"ok": True}
-            if cmd == "status":
+            if cmd == "target_window":
+                wid = req.get("window_id")
+                self.target_window_id = int(wid) if isinstance(wid, int) else None
+                GLib.idle_add(self.track_target_window)
+                return {"ok": True}
+            if cmd == "goal":
+                self.set_goal(str(req.get("goal") or ""))
+                return {"ok": True}
+            if cmd == "roadmap":
+                self.roadmap_locked = True
+                if "goal" in req:
+                    self.set_goal(str(req.get("goal") or ""))
                 if req.get("status"):
                     self.status = str(req["status"])
                 if req.get("llm_text") is not None:
                     self.llm_text = str(req["llm_text"])
                 if isinstance(req.get("steps"), list):
                     self.steps = req["steps"]
-                elif req.get("active_step"):
-                    lbl = str(req["active_step"])
-                    rst = self.status if self.status in ("planning", "thinking", "paused", "done", "confirm", "stopped") else "active"
-                    if self.steps and 0 <= self.active_index < len(self.steps):
-                        self.steps[self.active_index] = {"label": lbl, "state": rst}
-                    else:
-                        self.steps, self.active_index = [{"label": lbl, "state": rst}], 0
+                if isinstance(req.get("active_index"), int):
+                    self.active_index = req["active_index"]
+                self.apply_header()
+                self.render_steps()
+                return {"ok": True}
+            if cmd in ("state", "status"):
+                st = (req.get("state") or {}) if cmd == "state" else req
+                if st.get("status"):
+                    self.status = str(st["status"])
+                if st.get("llm_text") is not None:
+                    self.llm_text = str(st["llm_text"])
+                if not self.roadmap_locked:
+                    if isinstance(st.get("steps"), list):
+                        self.steps = st["steps"]
+                    elif cmd == "status" and st.get("active_step"):
+                        lbl = str(st["active_step"])
+                        rst = self.status if self.status in ("planning", "thinking", "paused", "done", "confirm", "stopped") else "active"
+                        if self.steps and 0 <= self.active_index < len(self.steps):
+                            self.steps[self.active_index] = {"label": lbl, "state": rst}
+                        else:
+                            self.steps, self.active_index = [{"label": lbl, "state": rst}], 0
+                    if isinstance(st.get("active_index"), int):
+                        self.active_index = st["active_index"]
                 self.apply_header()
                 self.render_steps()
                 return {"ok": True}
             if cmd == "poll":
                 steer, self.steer = self.steer, None
+                if self.stopped:
+                    self.schedule_quit(200)
                 return {"ok": True, "paused": self.paused, "auto_paused": self.auto_paused, "stopped": self.stopped, "steer": steer}
             if cmd == "prior_trail":
                 return {"ok": True, "labels": list(self.prior_trail)}
@@ -387,90 +477,22 @@ def run_panel(sock_path: Path, hint_mode: str = "dock") -> None:
                 self.paused = self.auto_paused = self.stopped = False
                 self.steer = None
                 if req.get("reset_trail"):
-                    self.prior_trail, self.last_scrolled_idx = [], -1
+                    self.prior_trail, self.last_scrolled_idx, self.roadmap_locked = [], -1, False
                 self.apply_header()
                 return {"ok": True}
             if cmd == "geometry":
                 wx, wy, w, h = self.geom
-                return {"ok": True, "x": wx, "y": wy, "w": w, "h": h, "workarea": list(self.workarea), "scale": self.scale}
+                return {"ok": True, "pid": os.getpid(), "x": wx, "y": wy, "w": w, "h": h, "workarea": list(self.workarea), "scale": self.scale}
             if cmd == "close":
                 GLib.idle_add(self.quit)
                 return {"ok": True}
             return {"ok": False, "error": f"unknown cmd: {cmd}"}
 
-        def start_server(self) -> None:
-            sock_path.parent.mkdir(parents=True, exist_ok=True)
-            os.chmod(sock_path.parent, 0o700)
-            sock_path.unlink(missing_ok=True)
-            self.srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            self.srv.bind(str(sock_path))
-            os.chmod(sock_path, 0o600)
-            self.srv.listen(16)
-            self.srv.setblocking(False)
-            GLib.io_add_watch(self.srv.fileno(), GLib.IO_IN, self.on_accept)
-
-        def on_accept(self, _fd: int, _cond: int) -> bool:
-            try:
-                conn, _ = self.srv.accept()
-                conn.setblocking(False)
-                wid = GLib.io_add_watch(conn.fileno(), GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, self.on_client)
-                self.clients[conn.fileno()] = (conn, b"", wid)
-            except OSError:
-                pass
-            return True
-
-        def close_client(self, fd: int) -> None:
-            entry = self.clients.pop(fd, None)
-            if entry:
-                conn, _buf, wid = entry
-                GLib.source_remove(wid)
-                try:
-                    conn.close()
-                except OSError:
-                    pass
-
-        def on_client(self, fd: int, cond: int) -> bool:
-            entry = self.clients.get(fd)
-            if not entry:
-                return False
-            conn, buf, wid = entry
-            if cond & GLib.IO_IN:
-                try:
-                    chunk = conn.recv(65536)
-                except BlockingIOError:
-                    return True
-                except OSError:
-                    self.close_client(fd)
-                    return False
-                if not chunk:
-                    self.close_client(fd)
-                    return False
-                buf += chunk
-                while b"\n" in buf:
-                    line, buf = buf.split(b"\n", 1)
-                    try:
-                        resp = self.handle_msg(json.loads(line.decode("utf-8")))
-                    except Exception as exc:
-                        resp = {"ok": False, "error": str(exc)}
-                    try:
-                        conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
-                    except OSError:
-                        self.close_client(fd)
-                        return False
-                self.clients[fd] = (conn, buf, wid)
-            if cond & (GLib.IO_HUP | GLib.IO_ERR):
-                self.close_client(fd)
-                return False
-            return True
-
         def quit(self) -> bool:
-            for fd in list(self.clients):
-                self.close_client(fd)
-            try:
-                self.srv.close()
-            except Exception:
-                pass
-            sock_path.unlink(missing_ok=True)
+            if self.quitting:
+                return False
+            self.quitting = True
+            self.server.close()
             Gtk.main_quit()
             return False
 
@@ -481,4 +503,4 @@ def run_panel(sock_path: Path, hint_mode: str = "dock") -> None:
 
 
 if __name__ == "__main__":
-    run_panel(default_socket_path(), hint_mode=os.environ.get("DOMSTEP_PANEL_HINT", "dock"))
+    run_panel(default_socket_path())

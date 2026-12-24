@@ -1,7 +1,8 @@
-"""Theme CSS, status metadata, and dock-aware workarea math for domstep-panel."""
+"""Theme CSS, status metadata, dock-aware workarea math, and window helpers for domstep-panel."""
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -24,17 +25,17 @@ STATE_META = {
 
 PANEL_CSS = b"""
 window, window.background {
-    background-color: rgba(16, 17, 20, 0.96);
+    background-color: rgba(16, 17, 20, 0.95);
     border-right: 1px solid rgba(255, 255, 255, 0.14);
     border-radius: 0px;
 }
 .ds-root {
-    background-color: rgba(16, 17, 20, 0.96);
+    background-color: rgba(16, 17, 20, 0.95);
     color: #F4F4F5;
     border-right: 1px solid rgba(255, 255, 255, 0.14);
 }
 .ds-header {
-    padding: 18px 16px 14px 16px;
+    padding: 14px 14px 12px 16px;
     border-bottom: 1px solid rgba(255, 255, 255, 0.10);
 }
 .ds-dot { font-size: 16px; }
@@ -44,9 +45,45 @@ window, window.background {
     font-weight: 700;
     letter-spacing: -0.02em;
 }
+.ds-close {
+    background-image: none;
+    background-color: transparent;
+    color: rgba(244, 244, 245, 0.68);
+    border: 1px solid transparent;
+    border-radius: 6px;
+    padding: 0px 8px;
+    min-width: 28px;
+    min-height: 28px;
+    font-size: 18px;
+    font-weight: 600;
+    box-shadow: none;
+}
+.ds-close:hover {
+    background-color: rgba(242, 139, 130, 0.22);
+    border-color: rgba(242, 139, 130, 0.40);
+    color: #F28B82;
+}
+.ds-goal-box {
+    padding: 10px 14px;
+    background-color: rgba(255, 255, 255, 0.04);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.10);
+}
+.ds-goal-kicker {
+    font-family: "Inter", "Ubuntu", sans-serif;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    color: rgba(125, 211, 252, 0.90);
+}
+.ds-goal-text {
+    font-family: "Inter", "Ubuntu", sans-serif;
+    font-size: 13.5px;
+    font-weight: 500;
+    color: rgba(244, 244, 245, 0.92);
+}
 .ds-detail {
     font-family: "Inter", "Ubuntu", sans-serif;
-    font-size: 16px;
+    font-size: 15px;
     font-weight: 400;
     color: rgba(244, 244, 245, 0.90);
 }
@@ -214,3 +251,69 @@ def format_status_title(status: str, steps: list[dict[str, Any]], dots: int) -> 
     prog = f" · {done_cnt}/{total}" if total > 0 and st != "planning" else ""
     ell = "." * ((dots % 3) + 1) if has_ell else ""
     return (st, f"{label}{prog}{ell}")
+
+
+def pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return True
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def overlay_bounds_for_window(
+    win_geom: tuple[int, int, int, int],
+    workarea: tuple[int, int, int, int],
+    width: int = PANEL_WIDTH,
+) -> tuple[int, int, int, int]:
+    x, y, _w, h = win_geom
+    wx, wy, _ww, wh = workarea
+    ox = max(x, wx)
+    oy = max(y, wy)
+    oh = max(240, min(h, wy + wh - oy))
+    return (ox, oy, width, oh)
+
+
+def should_auto_quit(
+    status: str,
+    idle_sec: float,
+    owner_alive: bool,
+    paused: bool,
+    stopped: bool,
+) -> bool:
+    if not owner_alive:
+        return True
+    if stopped and idle_sec >= 1.0:
+        return True
+    if status in ("stopped", "done") and idle_sec >= 10.0:
+        return True
+    if not paused and idle_sec >= 60.0:
+        return True
+    return False
+
+
+def list_windows_dbus(proxy: Any = None) -> tuple[Any, list[dict[str, Any]] | None]:
+    try:
+        if proxy is None:
+            from gi.repository import Gio
+
+            proxy = Gio.DBusProxy.new_for_bus_sync(
+                Gio.BusType.SESSION,
+                Gio.DBusProxyFlags.NONE,
+                None,
+                "org.gnome.Shell",
+                "/org/devtools/Greenshot",
+                "org.devtools.Greenshot",
+                None,
+            )
+        res = proxy.call_sync("ListWindows", None, 0, 500, None)
+        raw = res.unpack()[0]
+        data = json.loads(raw) if isinstance(raw, str) else raw
+        wins = data.get("windows", data) if isinstance(data, dict) else data
+        return (proxy, wins if isinstance(wins, list) else None)
+    except Exception:
+        return (proxy, None)

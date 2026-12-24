@@ -22,6 +22,17 @@ class TestDomstepPanel(unittest.TestCase):
         wa_fb = pt.compute_workarea((0, 0, 5120, 2784), (0, 0, 2560, 1440), scale=2, left_dock_px=68)
         self.assertEqual(wa_fb, (68, 0, 2492, 1392))
 
+    def test_overlay_bounds_respects_left_dock_without_resizing_screen(self):
+        self.assertEqual(pt.overlay_bounds_for_window((0, 0, 2560, 1392), (0, 0, 2560, 1392)), (0, 0, 320, 1392))
+        self.assertEqual(pt.overlay_bounds_for_window((0, 0, 2560, 1392), (64, 27, 2496, 1365)), (64, 27, 320, 1365))
+
+    def test_watchdog_auto_quit_rules(self):
+        self.assertTrue(pt.should_auto_quit("running", 0.1, False, False, False))
+        self.assertTrue(pt.should_auto_quit("stopped", 1.2, True, False, True))
+        self.assertTrue(pt.should_auto_quit("done", 11.0, True, False, False))
+        self.assertFalse(pt.should_auto_quit("running", 5.0, True, False, False))
+        self.assertFalse(pt.should_auto_quit("paused", 120.0, True, True, False))
+
     def test_format_status_title_progress_and_ellipsis(self):
         steps = [{"label": "a", "state": "done"}, {"label": "b", "state": "active"}]
         self.assertEqual(pt.format_status_title("planning", steps, 0), ("planning", "Planning."))
