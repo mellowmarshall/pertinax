@@ -10,7 +10,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(10);
@@ -115,6 +117,18 @@ fn match_window(wins: &[DesktopWindow], query: &str) -> Option<DesktopWindow> {
         .cloned()
 }
 
+pub struct MaximizeWatcher {
+    stop: Arc<AtomicBool>,
+    handle: Option<JoinHandle<Option<DesktopWindow>>>,
+}
+
+impl MaximizeWatcher {
+    pub fn finish(mut self) -> Option<DesktopWindow> {
+        self.stop.store(true, Ordering::Relaxed);
+        self.handle.take().and_then(|h| h.join().ok().flatten())
+    }
+}
+
 impl GnomeDesktop {
     pub fn from_env() -> Option<GnomeDesktop> {
         let bin = tool_path("DOMSTEP_GNOME_DESKTOP", "gnome-desktop");
@@ -182,23 +196,54 @@ impl GnomeDesktop {
     }
 
     pub fn maximize_window(&self, window_id: u64) -> Option<DesktopWindow> {
-        if !self.activate_window(window_id).unwrap_or(false) {
-            std::thread::sleep(Duration::from_millis(80));
-            let _ = self.activate_window(window_id);
-        }
-        std::thread::sleep(Duration::from_millis(80));
         let (sw, sh) = self
             .call("get_screen_size", json!({}), CALL_TIMEOUT)
             .map(|v| (v["width"].as_i64().unwrap_or(2560), v["height"].as_i64().unwrap_or(1440)))
             .unwrap_or((2560, 1440));
-        let cur = self.list_windows().ok().and_then(|ws| ws.into_iter().find(|w| w.window_id == window_id));
-        if cur.as_ref().is_none_or(|w| w.w < sw - 40 || w.h < sh - 120) {
-            let _ = self.call("press_key", json!({"window_id": window_id, "keys": "alt+f10"}), CALL_TIMEOUT);
-            std::thread::sleep(Duration::from_millis(160));
+        let is_max = |w: &DesktopWindow| w.w >= sw - 40 && w.h >= sh - 120;
+        let mut last = None;
+        for _ in 0..3 {
+            let cur = self.list_windows().ok().and_then(|ws| ws.into_iter().find(|w| w.window_id == window_id));
+            if let Some(ref w) = cur {
+                if is_max(w) {
+                    return Some(w.clone());
+                }
+                last = Some(w.clone());
+            }
             let _ = self.activate_window(window_id);
-            return self.list_windows().ok().and_then(|ws| ws.into_iter().find(|w| w.window_id == window_id)).or(cur);
+            let _ = self.call("press_key", json!({"window_id": window_id, "keys": "alt+f10"}), CALL_TIMEOUT);
+            std::thread::sleep(Duration::from_millis(110));
+            if let Some(after) = self.list_windows().ok().and_then(|ws| ws.into_iter().find(|w| w.window_id == window_id)) {
+                if is_max(&after) {
+                    return Some(after);
+                }
+                last = Some(after);
+            }
         }
-        cur
+        last
+    }
+
+    pub fn watch_maximize_new_chrome(&self, before: HashSet<u64>) -> MaximizeWatcher {
+        let desktop = self.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let handle = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while !stop_bg.load(Ordering::Relaxed) && Instant::now() < deadline {
+                if let Ok(ws) = desktop.list_windows()
+                    && let Some(found) = ws.into_iter().find(|w| is_chrome_window(w) && !before.contains(&w.window_id) && w.w > 0 && w.h > 0)
+                {
+                    let win = desktop.maximize_window(found.window_id).unwrap_or(found);
+                    if crate::browse::overlay::panel::enabled() {
+                        crate::browse::overlay::panel::set_target_window(win.window_id, Some([win.x, win.y, win.w, win.h]));
+                    }
+                    return Some(win);
+                }
+                std::thread::sleep(Duration::from_millis(35));
+            }
+            None
+        });
+        MaximizeWatcher { stop, handle: Some(handle) }
     }
 
     pub fn focus_window_if_unfocused(&self, window_id: u64) -> Option<DesktopWindow> {
@@ -442,43 +487,4 @@ impl GnomeDesktop {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_gnome_windows_and_matches_normalized_names() {
-        let raw = json!({"windows": [
-            {"id": 11, "pid": 42, "app": "Calculator", "wm_class": "org.gnome.Calculator", "title": "Calculator", "x": 100, "y": 80, "w": 360, "h": 540, "focused": true, "minimized": false}
-        ]});
-        let wins = parse_windows(&raw);
-        assert_eq!(wins.len(), 1);
-        assert_eq!(wins[0].window_id, 11);
-        assert_eq!(match_window(&wins, "gnome-calculator").unwrap().window_id, 11);
-        assert_eq!(match_window(&wins, "org.gnome.Calculator").unwrap().window_id, 11);
-    }
-
-    #[test]
-    fn parses_atspi_tree_markdown_with_roles_values_bounds_and_ancestors() {
-        let tree = "\
-[0] application \"Calculator\" path=[]
-  [1] frame \"Calculator\" @(280,350) path=[0]
-  [2] text \"\" value=\"7+5\" @(280,150) path=[0,0]
-  [3] panel \"\" path=[0,1]
-    [4] push button \"7\" actions=['click'] @(180,260) path=[0,1,0]
-    [5] label \"7\" actions=['clipboard.copy'] @(180,260) path=[0,1,0,0]
-    [6] check box \"Scientific\" actions=['toggle'] @(220,260) path=[0,1,1]
-    [7] panel \"\" path=[0,1,2]
-";
-        let cands = parse_tree_markdown(tree);
-        assert_eq!(cands.len(), 3);
-        assert_eq!(cands[0].role, "textbox");
-        assert_eq!(cands[0].value.as_deref(), Some("7+5"));
-        assert_eq!(cands[0].ancestor, "Calculator");
-        assert_eq!(cands[1].id, "4");
-        assert_eq!(cands[1].role, "button");
-        assert_eq!(cands[1].name, "7");
-        assert_eq!(cands[1].ancestor, "Calculator");
-        assert_eq!(cands[1].state, "");
-        assert_eq!(cands[2].role, "checkbox");
-    }
-}
+mod tests;

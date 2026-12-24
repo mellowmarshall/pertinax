@@ -92,7 +92,7 @@ pub fn tab_title(d: &mut dyn Driver, tab: &str) -> Option<String> {
 }
 
 pub fn open_tab_opts(d: &mut dyn Driver, url: &str, allow: &[String], keep_visible: bool) -> Result<(String, String), String> {
-    let mut args = json!({"url": url, "group": "domstep", "waitUntil": "settle"});
+    let mut args = json!({"url": url, "group": "domstep", "waitUntil": "load"});
     if keep_visible {
         args["keepVisible"] = json!(true);
         if !has_group_tab(d, "domstep") {
@@ -126,7 +126,7 @@ pub fn open_tab_opts(d: &mut dyn Driver, url: &str, allow: &[String], keep_visib
 }
 
 pub fn navigate_tab(d: &mut dyn Driver, tab: &str, url: &str) -> Result<String, String> {
-    let args = json!({"tab": tab, "url": url, "waitUntil": "settle"});
+    let args = json!({"tab": tab, "url": url, "waitUntil": "load"});
     let out = d.call("navigate", args, 30_000).map_err(|e| e.to_string())?;
     if out.is_error {
         return Err(out.text);
@@ -301,8 +301,18 @@ pub fn type_text(d: &mut dyn Driver, tab: &str, text: &str, delay_ms: Option<u64
     rb
 }
 
+pub fn normalize_key(k: &str) -> &str {
+    const MAP: &[(&str, &str)] = &[
+        ("enter", "Enter"), ("return", "Enter"), ("esc", "Escape"), ("escape", "Escape"),
+        ("tab", "Tab"), ("backspace", "Backspace"), ("delete", "Delete"), ("space", " "),
+        ("up", "ArrowUp"), ("arrowup", "ArrowUp"), ("down", "ArrowDown"), ("arrowdown", "ArrowDown"),
+        ("left", "ArrowLeft"), ("arrowleft", "ArrowLeft"), ("right", "ArrowRight"), ("arrowright", "ArrowRight"),
+    ];
+    MAP.iter().find(|(a, _)| k.eq_ignore_ascii_case(a)).map_or(k, |(_, v)| v)
+}
+
 pub fn press_key(d: &mut dyn Driver, tab: &str, key: &str, timeout_ms: u64, before_url: Option<&str>) -> Readback {
-    readback(d.call("press", json!({"tab": tab, "key": key, "timeout": timeout_ms}), timeout_ms), before_url)
+    readback(d.call("press", json!({"tab": tab, "key": normalize_key(key), "timeout": timeout_ms}), timeout_ms), before_url)
 }
 
 pub fn opaque_surfaces(d: &mut dyn Driver, tab: &str) -> Vec<OpaqueSurface> {
@@ -376,7 +386,7 @@ pub fn dispatch(d: &mut dyn Driver, tab: &str, a: Act<'_>, before_url: Option<&s
             "select"
         }
         Verb::Press => {
-            args["key"] = json!(value.unwrap_or("Enter"));
+            args["key"] = json!(normalize_key(value.unwrap_or("Enter")));
             "press"
         }
         Verb::Scroll => {
