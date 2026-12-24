@@ -38,7 +38,7 @@ fn starved(frames: bool) -> Option<ClickProbe> {
 }
 
 fn click<'a>(role: &'a str, expect_url: Option<&'a str>) -> Delivery<'a> {
-    Delivery { verb: Verb::Click, ref_id: Some("e4"), value: None, role, probe: starved(false), timeout_ms: 5_000, expect_url }
+    Delivery { verb: Verb::Click, ref_id: Some("e4"), value: None, role, probe: starved(false), timeout_ms: 5_000, expect_url, natural: false }
 }
 
 fn tools(p: &Page) -> Vec<&str> {
@@ -94,7 +94,7 @@ fn link_without_expectation_settles_briefly_only_while_url_is_unchanged() {
 }
 
 fn fill<'a>(role: &'a str, frames: bool) -> Delivery<'a> {
-    Delivery { verb: Verb::Fill, ref_id: Some("e5"), value: Some("ada@x.test\"s3cr3t"), role, probe: starved(frames), timeout_ms: 5_000, expect_url: None }
+    Delivery { verb: Verb::Fill, ref_id: Some("e5"), value: Some("ada@x.test\"s3cr3t"), role, probe: starved(frames), timeout_ms: 5_000, expect_url: None, natural: false }
 }
 
 #[test]
@@ -118,4 +118,41 @@ fn painting_tabs_and_refused_direct_fills_use_trusted_fill() {
         let rb = send(&mut p, "1", &fill(role, frames), Some(BEFORE));
         assert_eq!((rb.activation, tools(&p)), (None, want), "{role} {frames} {reply}");
     }
+}
+
+#[test]
+fn natural_fill_clicks_and_types_key_by_key_without_browse_fill() {
+    struct NatPage {
+        existing: &'static str,
+        calls: Vec<(String, Value)>,
+    }
+    impl Driver for NatPage {
+        fn call(&mut self, tool: &str, args: Value, _t: u64) -> Result<ToolOutput, ClientError> {
+            self.calls.push((tool.to_string(), args.clone()));
+            let out = match tool {
+                "click" => json!({"clicked": "textbox", "url": BEFORE}),
+                "eval" => json!({"value": self.existing}),
+                "press" => json!({"url": BEFORE}),
+                "type" => json!({"url": BEFORE}),
+                other => return Err(ClientError::Protocol(format!("unexpected {other}"))),
+            };
+            Ok(ToolOutput { text: String::new(), structured: Some(out), is_error: false })
+        }
+    }
+    let job = Delivery { verb: Verb::Fill, ref_id: Some("e5"), value: Some("Ada"), role: "textbox", probe: starved(false), timeout_ms: 5_000, expect_url: None, natural: true };
+    let mut empty = NatPage { existing: "", calls: Vec::new() };
+    let rb = send(&mut empty, "1", &job, Some(BEFORE));
+    assert!(rb.ok && rb.filled && rb.activation.is_none());
+    let names: Vec<&str> = empty.calls.iter().map(|(t, _)| t.as_str()).collect();
+    assert_eq!(names, vec!["click", "eval", "type"]);
+    let delay = empty.calls[2].1["delay"].as_u64().unwrap();
+    assert!((26..=42).contains(&delay), "delay={delay}");
+
+    let mut pre = NatPage { existing: "old", calls: Vec::new() };
+    let rb2 = send(&mut pre, "1", &job, Some(BEFORE));
+    assert!(rb2.ok && rb2.filled && rb2.activation.is_none());
+    let names2: Vec<&str> = pre.calls.iter().map(|(t, _)| t.as_str()).collect();
+    assert_eq!(names2, vec!["click", "eval", "press", "press", "type"]);
+    assert_eq!(pre.calls[2].1["key"], json!("Control+A"));
+    assert_eq!(pre.calls[3].1["key"], json!("Backspace"));
 }

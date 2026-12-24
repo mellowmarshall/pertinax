@@ -347,7 +347,7 @@ impl<'a> Engine<'a> {
             overlay::set_acting(self.driver, &self.tab, true);
         }
         let probe = deliver::probe_for(self.driver, &self.tab, step.verb, resolved.ref_id.as_deref(), &role);
-        let job = Delivery { verb: step.verb, ref_id: resolved.ref_id.as_deref(), value: value.as_deref(), role: &role, probe, timeout_ms: step.timeout(), expect_url: expect.url.as_deref() };
+        let job = Delivery { verb: step.verb, ref_id: resolved.ref_id.as_deref(), value: value.as_deref(), role: &role, probe, timeout_ms: step.timeout(), expect_url: expect.url.as_deref(), natural: self.foreground };
         let mut rb = deliver::send(self.driver, &self.tab, &job, before_url.as_deref());
         if let Some(r) = escalate::from_readback(&rb) {
             if self.overlay {

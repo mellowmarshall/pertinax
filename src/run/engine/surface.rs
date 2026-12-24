@@ -162,12 +162,15 @@ impl Engine<'_> {
                     })
                 {
                     self.web_window_id = Some(w.window_id);
-                    let _ = d.activate_window(w.window_id);
-                    std::thread::sleep(Duration::from_millis(120));
+                    d.maximize_window(w.window_id);
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(40));
             }
+        }
+        if self.overlay {
+            let note = self.brain_summary.as_deref().unwrap_or("Inspecting page and preparing steps");
+            let _ = crate::browse::overlay::set_status(self.driver, &tab, "planning", Some(note), Some("Preparing plan"));
         }
         Ok((tab, final_url))
     }

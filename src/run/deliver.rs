@@ -14,6 +14,7 @@ pub struct Delivery<'a> {
     pub probe: Option<ClickProbe>,
     pub timeout_ms: u64,
     pub expect_url: Option<&'a str>,
+    pub natural: bool,
 }
 
 impl Delivery<'_> {
@@ -22,13 +23,56 @@ impl Delivery<'_> {
     }
 
     fn direct(&self) -> bool {
-        self.click_ref().is_some() && self.probe.is_some_and(|p| !p.frames) && activate::may_fallback(self.role, self.probe.as_ref())
+        !self.natural && self.click_ref().is_some() && self.probe.is_some_and(|p| !p.frames) && activate::may_fallback(self.role, self.probe.as_ref())
     }
 
     fn fill_direct(&self) -> Option<(&str, &str)> {
+        if self.natural {
+            return None;
+        }
         let starved = self.probe.is_some_and(|p| !p.frames && p.actionable());
         (self.verb == Verb::Fill && starved && activate::fillable(self.role)).then_some((self.ref_id?, self.value?))
     }
+}
+
+fn jitter_range(min: u64, max: u64) -> u64 {
+    let span = max.saturating_sub(min) + 1;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .subsec_nanos() as u64;
+    min + (nanos % span)
+}
+
+fn natural_fillable(role: &str) -> bool {
+    matches!(role, "textbox" | "searchbox" | "spinbutton" | "combobox")
+}
+
+fn natural_fill(d: &mut dyn Driver, tab: &str, job: &Delivery<'_>, before_url: Option<&str>) -> Readback {
+    let (Some(r), Some(val)) = (job.ref_id, job.value) else {
+        return trusted(d, tab, job, before_url);
+    };
+    std::thread::sleep(std::time::Duration::from_millis(jitter_range(140, 280)));
+    let click_rb = act::dispatch(
+        d,
+        tab,
+        Act { verb: Verb::Click, ref_id: Some(r), value: None, timeout_ms: job.timeout_ms, force: false },
+        before_url,
+    );
+    if !click_rb.ok {
+        return click_rb;
+    }
+    std::thread::sleep(std::time::Duration::from_millis(jitter_range(70, 130)));
+    if act::field_value(d, tab, r).is_some_and(|v| !v.is_empty()) {
+        let _ = act::press_key(d, tab, "Control+A", 3_000, before_url);
+        let _ = act::press_key(d, tab, "Backspace", 3_000, before_url);
+    }
+    if val.is_empty() {
+        return Readback { ok: true, filled: true, url: click_rb.url, ..Readback::default() };
+    }
+    let scaled_timeout = job.timeout_ms.max(10_000 + (val.chars().count() as u64) * 300);
+    let delay_ms = jitter_range(26, 42);
+    act::type_text(d, tab, val, delay_ms, scaled_timeout, before_url)
 }
 
 pub fn probe_for(d: &mut dyn Driver, tab: &str, verb: Verb, ref_id: Option<&str>, role: &str) -> Option<ClickProbe> {
@@ -41,6 +85,12 @@ pub fn probe_for(d: &mut dyn Driver, tab: &str, verb: Verb, ref_id: Option<&str>
 }
 
 pub fn send(d: &mut dyn Driver, tab: &str, job: &Delivery<'_>, before_url: Option<&str>) -> Readback {
+    if job.natural && job.verb == Verb::Fill && job.ref_id.is_some() && natural_fillable(job.role) {
+        return natural_fill(d, tab, job, before_url);
+    }
+    if job.natural {
+        std::thread::sleep(std::time::Duration::from_millis(jitter_range(140, 280)));
+    }
     if let Some((r, v)) = job.fill_direct()
         && activate::dom_fill(d, tab, r, v)
     {

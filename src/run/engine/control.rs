@@ -379,7 +379,10 @@ impl Engine<'_> {
             if let Some(t) = self.trail.as_mut() {
                 t.status = "running".into();
                 t.set_active(trail_idx, TrailState::Active);
+                let label = t.steps.get(trail_idx).map(|s| s.label.as_str()).unwrap_or(step.verb.as_str());
+                t.llm_text = Some(format!("Step {}/{}: {label}", i + 1, plan.steps.len()));
             }
+            self.paint_current_trail(None, None);
             let batch_reps = if !step.verb.is_surface_switch() {
                 match super::surface::resolve_step_surface(step, &self.active_surface, !self.tab.is_empty(), plan.surface) {
                     crate::grammar::step::Surface::Desktop | crate::grammar::step::Surface::Visual => {
