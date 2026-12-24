@@ -13,7 +13,7 @@ class TestDomstepPanel(unittest.TestCase):
         self.assertGreaterEqual(pt.PANEL_WIDTH, 360)
         self.assertIn(".ds-goal-text {\n    font-family: \"Inter\", \"Ubuntu\", sans-serif;\n    font-size: 20px;", css)
         self.assertIn(".ds-status {\n    font-family: \"Inter\", \"Ubuntu\", sans-serif;\n    font-size: 15px;", css)
-        self.assertIn(".ds-prog {\n    font-family: \"JetBrains Mono\", \"DejaVu Sans Mono\", monospace;\n    font-size: 15px;", css)
+        self.assertIn(".ds-prog {\n    font-family: \"JetBrains Mono\", \"DejaVu Sans Mono\", monospace;\n    font-size: 14px;", css)
         self.assertIn(".ds-row-text {\n    font-family: \"Inter\", \"Ubuntu\", sans-serif;\n    font-size: 15px;", css)
         self.assertIn(".ds-sub-box", css)
 
