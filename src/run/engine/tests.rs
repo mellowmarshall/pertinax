@@ -682,3 +682,32 @@ fn unrelated_risky_sibling_does_not_block_safe_pick() {
     let r_low = Engine::new(&mut low_risky_tab, &mut low_risky_picker, &NoHint, None, Policy::builtin()).run(&plan);
     assert_eq!((r_low.completed, reason(&r_low), low_risky_tab.clicked.as_deref()), (0, Some(Reason::ConfirmRequired), None), "{r_low:?}");
 }
+
+#[test]
+fn page_redirect_between_steps_does_not_trigger_user_takeover() {
+    struct RedirectTab;
+    impl Driver for RedirectTab {
+        fn call(&mut self, tool: &str, args: serde_json::Value, _timeout_ms: u64) -> Result<ToolOutput, ClientError> {
+            let v = match tool {
+                "eval" if args["expression"].as_str().unwrap_or("").contains("human_actions") => {
+                    json!({"paused": false, "auto_paused": false, "stopped": false, "steer": null, "human_actions": [], "idle_ms": null})
+                }
+                "eval" if args["expression"].as_str().unwrap_or("").contains("location.href") => {
+                    json!({"value": "https://en.wikipedia.org/wiki/Windowing_system"})
+                }
+                _ => json!({"ok": true}),
+            };
+            Ok(ToolOutput { text: String::new(), structured: Some(v), is_error: false })
+        }
+    }
+    let mut tab = RedirectTab;
+    let mut picker = FakePicker;
+    let plan: Plan = serde_json::from_value(json!({
+        "tab": "1", "overlay": true, "overlay_hold_ms": 0,
+        "steps": [{"verb": "assert_url", "value": "en.wikipedia.org/wiki/Windowing_system"}]
+    })).unwrap();
+    let mut eng = Engine::new(&mut tab, &mut picker, &NoHint, None, Policy::builtin());
+    eng.url = Some("https://en.wikipedia.org/wiki/Display_server".into());
+    let rep = eng.run(&plan);
+    assert_eq!((rep.completed, rep.halted_at, reason(&rep)), (1, None, None), "{rep:?}");
+}

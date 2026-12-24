@@ -79,7 +79,15 @@ fn path_has_segment(path: &str, seg: &str) -> bool {
         return path == "/";
     }
     let needle = format!("/{trimmed}");
-    path == needle || path.starts_with(&format!("{needle}/")) || path.ends_with(&needle) || path.contains(&format!("{needle}/"))
+    let mut start = 0;
+    while let Some(rel) = path[start..].find(&needle) {
+        let end = start + rel + needle.len();
+        if end == path.len() || matches!(path.as_bytes()[end], b'/' | b'_' | b'-') {
+            return true;
+        }
+        start += rel + 1;
+    }
+    false
 }
 
 pub fn url_matches(url: &str, want: &str) -> bool {
@@ -272,5 +280,8 @@ mod tests {
         assert!(url_matches("https://books.toscrape.com/catalogue/book_1/index.html", "catalogue/"));
         assert!(url_matches("https://books.toscrape.com/catalogue/book_1/index.html", "catalogue/book_1"));
         assert!(!url_matches("https://books.toscrape.com/mycatalogue/book_1/index.html", "catalogue/"));
+        assert!(url_matches("https://books.toscrape.com/catalogue/category/books/travel_2/index.html", "category/books/travel"));
+        assert!(url_matches("https://books.toscrape.com/catalogue/category/books/mystery_3/index.html", "category/books/mystery"));
+        assert!(!url_matches("https://books.toscrape.com/catalogue/category/books/traveling/index.html", "category/books/travel"));
     }
 }

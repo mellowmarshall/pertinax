@@ -22,7 +22,7 @@ impl Policy {
     }
 
     pub fn from_store_root(root: &Path) -> Policy {
-        match Store::open_existing(root).and_then(|s| s.map(|s| s.current()).transpose().map(Option::flatten)) {
+        match Store::open_existing(root).and_then(|s| s.map(|s| s.current_manifest()).transpose().map(Option::flatten)) {
             Ok(Some(m)) => Policy::from_manifest(&m),
             Ok(None) => Policy::builtin(),
             Err(e) => {
@@ -30,6 +30,13 @@ impl Policy {
                 Policy::builtin()
             }
         }
+    }
+
+    pub fn from_picker_socket(path: &Path) -> Option<Policy> {
+        let raw = super::wire::get(path, "/v1/policy", std::time::Duration::from_millis(500)).ok()?;
+        let m: Manifest = serde_json::from_slice(&raw).ok()?;
+        m.validate().ok()?;
+        Some(Policy::from_manifest(&m))
     }
 
     pub fn with_overrides(mut self, platt: Option<&str>, mode: Option<&str>) -> Policy {
@@ -45,7 +52,17 @@ impl Policy {
     }
 
     pub fn active() -> Policy {
-        let base = default_root().map(|r| Policy::from_store_root(&r)).unwrap_or_else(Policy::builtin);
+        let from_store = default_root()
+            .and_then(|r| match Store::open_existing(&r).and_then(|s| s.map(|s| s.current_manifest()).transpose().map(Option::flatten)) {
+                Ok(m) => m.map(|m| Policy::from_manifest(&m)),
+                Err(e) => {
+                    eprintln!("domstep: ignoring bundle store: {e}");
+                    None
+                }
+            });
+        let base = from_store
+            .or_else(|| super::wire::default_socket().as_deref().and_then(Policy::from_picker_socket))
+            .unwrap_or_else(Policy::builtin);
         let platt = std::env::var("DOMSTEP_PLATT").ok();
         let mode = std::env::var("DOMSTEP_PICKER_MODE").ok();
         base.with_overrides(platt.as_deref(), mode.as_deref())
@@ -81,5 +98,37 @@ mod tests {
         std::os::unix::fs::symlink("/etc", root.join("current")).unwrap();
         assert_eq!(Policy::from_store_root(&root), Policy::builtin());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn policy_fetches_manifest_from_picker_socket() {
+        use std::io::{Read, Write};
+        use std::os::unix::net::UnixListener;
+
+        let dir = scratch("policy-sock");
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("picker.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let mut m = sample("b9-set", 0.92, 0.08);
+        m.listwise = Some(ListwiseCal { temperature: 1.31, lexical_weight: 0.75, logit_floor: -0.25 });
+        m.thresholds = Thresholds { tau_abs: 0.62, tau_margin: 0.55, tau_none: 0.2 };
+        let body = serde_json::to_vec(&m).unwrap();
+        let body_clone = body.clone();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut req = [0u8; 512];
+            let n = stream.read(&mut req).unwrap();
+            let req_str = String::from_utf8_lossy(&req[..n]);
+            assert!(req_str.starts_with("GET /v1/policy HTTP/1.1\r\n"), "{req_str}");
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body_clone.len());
+            stream.write_all(head.as_bytes()).unwrap();
+            stream.write_all(&body_clone).unwrap();
+        });
+        let got = Policy::from_picker_socket(&sock).expect("policy from socket");
+        handle.join().unwrap();
+        assert_eq!(got.bundle_id.as_deref(), Some("b9-set"));
+        assert_eq!(got.listwise, m.listwise);
+        assert_eq!(got.thresholds, m.thresholds);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -143,6 +143,10 @@ impl Store {
         self.current_id()?.map(|id| self.get(&id)).transpose()
     }
 
+    pub fn current_manifest(&self) -> Result<Option<Manifest>, String> {
+        self.current_id()?.map(|id| self.read_manifest(&id)).transpose()
+    }
+
     pub fn frozen(&self) -> Option<Frozen> {
         let path = self.root.join(FROZEN);
         let marker = |reason: &str| Frozen { reason: reason.into(), ts_ms: 0, rolled_back_from: None, restored: None };
