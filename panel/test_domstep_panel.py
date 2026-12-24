@@ -208,11 +208,76 @@ class TestDomstepPanel(unittest.TestCase):
         src = (Path(__file__).resolve().parent / "domstep_panel.py").read_text(encoding="utf-8")
         self.assertIn('close_btn.connect("button-press-event"', src)
         self.assertIn('self.stop_btn.connect("button-press-event"', src)
+        self.assertIn('self.pause_btn.connect("button-press-event"', src)
+        self.assertIn('self.steer_btn.connect("button-press-event"', src)
+        self.assertIn('send_btn.connect("button-press-event"', src)
+        self.assertIn('cancel_btn.connect("button-press-event"', src)
+        self.assertIn("present_and_focus_entry(self.win, self.steer_entry, Gdk, GLib, ev_time)", src)
         self.assertIn('self.win.connect("delete-event", lambda *_: (self.close_now(), True)[1])', src)
         self.assertIn("write_stop(self.sock_path, self.session_id, self.owner_pid, self.target_window_id)", src)
         self.assertIn("write_dismiss(self.sock_path, self.session_id, self.owner_pid, self.target_window_id)", src)
         self.assertIn("self.win.hide()", src)
         self.assertIn("self.win.destroy()", src)
+
+    def test_clear_paused_and_ctrl_sync_and_poll_peek(self):
+        import panel_ctrl
+
+        tree = TaskTree()
+        tree.apply_plan("Order pizza", ["Sign in", "Checkout"])
+        tree.apply_run_state("r1", [{"label": "Click Sign In", "state": "paused"}], 0, "paused", "Paused", "Sign in")
+        self.assertEqual((tree.status, tree.tasks[0]["state"], tree.tasks[0]["subtasks"][0]["state"]), ("paused", "paused", "paused"))
+        tree.clear_paused("Resuming…")
+        self.assertEqual((tree.status, tree.tasks[0]["state"], tree.tasks[0]["subtasks"][0]["state"], tree.llm_text), ("thinking", "active", "active", "Resuming…"))
+
+        class DummyBtn:
+            def __init__(self, label):
+                self._label = label
+            def get_label(self):
+                return self._label
+
+        class DummyEntry:
+            def has_focus(self):
+                return True
+
+        class DummyBox:
+            def get_visible(self):
+                return True
+
+        class DummyPanel:
+            def __init__(self):
+                self.tree = TaskTree()
+                self.owner_pid = 10
+                self.session_id = "s-10-1"
+                self.paused = False
+                self.auto_paused = False
+                self.stopped = False
+                self.steer = "pick west coast"
+                self.steer_open = True
+                self.stop_quit_id = 0
+                self.last_poll_ts = 0.0
+                self.pause_btn = DummyBtn("Resume")
+                self.steer_entry = DummyEntry()
+                self.goal_box = DummyBox()
+
+        p = DummyPanel()
+        err = panel_ctrl.apply_state_cmd(p, "status", {"status": "paused", "llm_text": "Wait"})
+        self.assertIsNone(err)
+        self.assertTrue(p.paused)
+        p.paused = False
+        err = panel_ctrl.apply_state_cmd(p, "state", {"state": {"status": "paused", "steps": [{"label": "s", "state": "paused"}]}})
+        self.assertIsNone(err)
+        self.assertFalse(p.paused)
+        p.paused = True
+
+        peeked = panel_ctrl.handle_query_cmd(p, "poll", {"peek": True}, None, 30)
+        self.assertEqual(peeked["steer"], "pick west coast")
+        self.assertEqual(p.steer, "pick west coast")
+        self.assertGreater(p.last_poll_ts, 0.0)
+        popped = panel_ctrl.handle_query_cmd(p, "poll", {"peek": False}, None, 30)
+        self.assertEqual(popped["steer"], "pick west coast")
+        self.assertIsNone(p.steer)
+        snap = panel_ctrl.handle_query_cmd(p, "snapshot", {}, None, 30)
+        self.assertEqual((snap["paused"], snap["pause_label"], snap["steer_open"], snap["steer_focused"]), (True, "Resume", True, True))
 
 
 if __name__ == "__main__":

@@ -70,6 +70,44 @@ pub fn origin(url: &str) -> Option<String> {
     parse_origin(url).map(|o| o.serialize())
 }
 
+const MULTI_LABEL_SUFFIXES: &[&str] = &[
+    "co.uk", "org.uk", "gov.uk", "ac.uk", "com.au", "net.au", "org.au",
+    "co.nz", "co.jp", "ne.jp", "or.jp", "com.br", "com.mx", "co.in",
+    "com.cn", "co.za", "com.sg", "com.hk", "com.tw",
+];
+
+fn site_key(host: &str) -> Option<&str> {
+    if host.is_empty()
+        || host.starts_with('[')
+        || host == "localhost"
+        || host.bytes().all(|c| c.is_ascii_digit() || c == b'.')
+    {
+        return None;
+    }
+    let labels: Vec<&str> = host.split('.').collect();
+    if labels.len() < 2 {
+        return None;
+    }
+    let last2 = format!("{}.{}", labels[labels.len() - 2], labels[labels.len() - 1]);
+    let take = if labels.len() >= 3 && MULTI_LABEL_SUFFIXES.contains(&last2.as_str()) { 3 } else { 2 };
+    let start = labels.len() - take;
+    let prefix_len: usize = labels[..start].iter().map(|l| l.len() + 1).sum();
+    Some(&host[prefix_len..])
+}
+
+pub fn same_site(a: &str, b: &str) -> bool {
+    let (Some(oa), Some(ob)) = (parse_origin(a), parse_origin(b)) else {
+        return false;
+    };
+    if !oa.is_web() || !ob.is_web() || oa.scheme != ob.scheme || oa.port != ob.port {
+        return false;
+    }
+    if oa.host == ob.host {
+        return true;
+    }
+    matches!((site_key(&oa.host), site_key(&ob.host)), (Some(ka), Some(kb)) if ka == kb)
+}
+
 pub fn strip_url(url: &str) -> String {
     let url = url.trim();
     let Some((scheme, rest)) = split_scheme(url) else {
@@ -200,6 +238,17 @@ mod tests {
         assert_eq!(origin("https://a.test:99999/"), None);
         assert_eq!(origin("about:blank"), None);
         assert_eq!(origin("javascript://good.test/%0aalert(1)").map(|o| o.starts_with("javascript")), Some(true));
+    }
+
+    #[test]
+    fn same_site_allows_subdomains_and_blocks_lookalikes() {
+        assert!(same_site("https://auth.littlecaesars.com/oauth2", "https://littlecaesars.com/"));
+        assert!(same_site("https://littlecaesars.com/", "https://order.littlecaesars.com/en-us/"));
+        assert!(same_site("https://shop.a.co.uk/", "https://auth.a.co.uk/"));
+        assert!(!same_site("https://a.co.uk/", "https://b.co.uk/"));
+        assert!(!same_site("https://littlecaesars.com/", "https://evil-littlecaesars.com/"));
+        assert!(!same_site("https://littlecaesars.com:443/", "https://order.littlecaesars.com:8443/"));
+        assert!(!same_site("http://littlecaesars.com/", "https://order.littlecaesars.com/"));
     }
 
     #[test]

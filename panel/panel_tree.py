@@ -237,6 +237,23 @@ class TaskTree:
             rst = self.status if self.status in ("planning", "done", *ESCALATION_STATES) else "active"
             self.flat_runs.append(("__status__", [{"run_id": "__status__", "label": str(active_step), "state": rst}]))
 
+    def clear_paused(self, llm_text: str | None = None) -> None:
+        if self.status == "paused":
+            self.status = "thinking"
+        if llm_text is not None:
+            self.llm_text = str(llm_text)
+        if self.tasks and 0 <= self.active_task_idx < len(self.tasks):
+            cur = self.tasks[self.active_task_idx]
+            if cur["state"] == "paused":
+                cur["state"] = "active"
+            for sub in cur["subtasks"]:
+                if sub.get("state") == "paused":
+                    sub["state"] = "active"
+        for _, rows in self.flat_runs:
+            for row in rows:
+                if row.get("state") == "paused":
+                    row["state"] = "active"
+
     def display_tasks(self) -> list[dict[str, Any]]:
         if self.tasks:
             return self.tasks

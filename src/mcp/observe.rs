@@ -12,11 +12,14 @@ impl Server {
         let tab_arg = args["tab"].as_str().map(str::trim).filter(|s| !s.is_empty());
         let url_arg = args["url"].as_str().map(str::trim).filter(|s| !s.is_empty());
         self.sync_and_check_stopped(tab_arg, false)?;
+        let steer = self.check_panel_pause_or_steer(tab_arg)?;
         if tab_arg.is_some() || url_arg.is_some() {
             if tab_arg.is_none() && url_arg.is_some() {
                 self.begin_new_session(true, None);
             }
-            return self.web_observe(args, tab_arg, url_arg);
+            let mut out = self.web_observe(args, tab_arg, url_arg)?;
+            super::guard::attach_steer(&mut out, steer);
+            return Ok(out);
         }
         let desktop = self.desktop.clone().or_else(GnomeDesktop::from_env).ok_or("desktop backend unavailable")?;
         let windows = desktop.list_windows()?;
@@ -32,7 +35,9 @@ impl Server {
         } else {
             None
         };
-        Ok(json!({"windows": windows, "snapshot": snapshot}))
+        let mut out = json!({"windows": windows, "snapshot": snapshot});
+        super::guard::attach_steer(&mut out, steer);
+        Ok(out)
     }
 
     fn web_observe(&mut self, args: &Value, tab_arg: Option<&str>, url_arg: Option<&str>) -> Result<Value, String> {

@@ -76,6 +76,35 @@ def apply_owner_update(
     return (new_pid, new_sid)
 
 
+def present_and_focus_entry(
+    win: Any,
+    entry: Any,
+    gdk_mod: Any,
+    glib_mod: Any,
+    ev_time: int = 0,
+) -> None:
+    ts = int(ev_time) if ev_time else gdk_mod.CURRENT_TIME
+    gdk_win = win.get_window()
+    if ts == gdk_mod.CURRENT_TIME and gdk_win is not None:
+        try:
+            import gi
+
+            gi.require_version("GdkX11", "3.0")
+            from gi.repository import GdkX11
+
+            ts = int(GdkX11.x11_get_server_time(gdk_win))
+        except Exception:
+            ts = gdk_mod.CURRENT_TIME
+    win.set_accept_focus(True)
+    win.present_with_time(ts)
+    if gdk_win is not None:
+        try:
+            gdk_win.focus(ts)
+        except Exception:
+            pass
+    glib_mod.idle_add(lambda: (entry.grab_focus(), False)[1])
+
+
 def handle_query_cmd(
     panel: Any,
     cmd: Any,
@@ -97,11 +126,20 @@ def handle_query_cmd(
             "pid": os.getpid(),
             "owner_pid": panel.owner_pid,
             "session_id": panel.session_id,
+            "paused": bool(panel.paused),
+            "pause_label": panel.pause_btn.get_label(),
+            "steer_open": bool(panel.steer_open),
+            "steer_pending": panel.steer,
+            "steer_focused": bool(panel.steer_entry.has_focus()),
             "goal_visible": bool(panel.goal_box.get_visible()),
             **panel.tree.snapshot(),
         }
     if cmd == "poll":
-        steer, panel.steer = panel.steer, None
+        panel.last_poll_ts = time.monotonic()
+        if req.get("peek"):
+            steer = panel.steer
+        else:
+            steer, panel.steer = panel.steer, None
         if panel.stopped and not panel.stop_quit_id:
             panel.schedule_quit(250)
         return {"ok": True, "paused": panel.paused, "auto_paused": panel.auto_paused, "stopped": panel.stopped, "steer": steer}
@@ -140,16 +178,20 @@ def apply_state_cmd(panel: Any, cmd: Any, req: dict[str, Any]) -> dict[str, Any]
     elif cmd == "state":
         st = req.get("state") or {}
         steps = st.get("steps") if isinstance(st.get("steps"), list) else []
+        st_name = str(st.get("status") or "running")
         panel.tree.apply_run_state(
             st.get("run_id"),
             steps,
             int(st.get("active_index") or 0),
-            str(st.get("status") or "running"),
+            st_name,
             st.get("llm_text"),
             st.get("task"),
         )
     elif cmd == "status":
-        panel.tree.apply_status(str(req.get("status") or "thinking"), req.get("llm_text"), req.get("active_step"))
+        st_name = str(req.get("status") or "thinking")
+        panel.tree.apply_status(st_name, req.get("llm_text"), req.get("active_step"))
+        if st_name == "paused" and not panel.stopped:
+            panel.paused = True
     elif cmd == "clear_ctrl":
         req_sid = str(req.get("session_id") or "").strip()
         if panel.stopped and (not req_sid or req_sid == panel.session_id):

@@ -148,8 +148,8 @@ pub fn send_status_to(path: &Path, status: &str, text: Option<&str>, active_step
     if r["ok"].as_bool() == Some(true) { Ok(()) } else { Err(r["error"].as_str().unwrap_or("panel rejected status").into()) }
 }
 
-pub fn poll_from(path: &Path) -> Result<ControlPoll, String> {
-    let r = exchange(path, &json!({"cmd": "poll"}))?;
+pub fn poll_from_opts(path: &Path, peek: bool) -> Result<ControlPoll, String> {
+    let r = exchange(path, &json!({"cmd": "poll", "peek": peek}))?;
     Ok(ControlPoll {
         paused: r["paused"].as_bool().unwrap_or(false),
         auto_paused: r["auto_paused"].as_bool().unwrap_or(false),
@@ -158,6 +158,10 @@ pub fn poll_from(path: &Path) -> Result<ControlPoll, String> {
         human_actions: Vec::new(),
         idle_ms: None,
     })
+}
+
+pub fn poll_from(path: &Path) -> Result<ControlPoll, String> {
+    poll_from_opts(path, false)
 }
 
 pub fn read_prior_trail_from(path: &Path) -> Vec<String> {

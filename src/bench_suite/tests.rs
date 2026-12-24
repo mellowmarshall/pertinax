@@ -18,7 +18,7 @@ fn step(reason: Option<Reason>, dispatched: bool, would: Option<&str>) -> StepRe
 }
 
 fn report(s: StepReport, halted: bool) -> RunReport {
-    RunReport { run_id: "r".into(), tab: None, mode: Mode::Shadow, completed: 0, halted_at: halted.then_some(0), steps: vec![s], ledger: None, error: None }
+    RunReport { run_id: "r".into(), tab: None, mode: Mode::Shadow, completed: 0, halted_at: halted.then_some(0), steps: vec![s], ledger: None, error: None, user_steer: None }
 }
 
 #[test]

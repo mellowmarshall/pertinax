@@ -14,7 +14,7 @@ if __name__ == "__main__":
     os.environ.setdefault("GDK_BACKEND", "x11")
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from panel_ctrl import apply_state_cmd, clear_glib_source, handle_query_cmd, write_dismiss, write_stop
+from panel_ctrl import apply_state_cmd, clear_glib_source, handle_query_cmd, present_and_focus_entry, write_dismiss, write_stop
 from panel_ipc import PanelServer
 from panel_steps import StepListView
 from panel_layout import detail_display_text, ease_out_cubic
@@ -54,6 +54,7 @@ def run_panel(sock_path: Path) -> None:
             self.target_window_id: int | None = None
             self.dbus_proxy: Any = None
             self.last_activity_ts = time.monotonic()
+            self.last_poll_ts = 0.0
             self.quitting = False
 
             display = Gdk.Display.get_default()
@@ -205,9 +206,13 @@ def run_panel(sock_path: Path) -> None:
             )
             send_btn = Gtk.Button(label="Send")
             send_btn.get_style_context().add_class("ds-btn-send")
+            send_btn.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+            send_btn.connect("button-press-event", lambda _w, ev: (self.submit_steer(), True)[1] if ev.button == 1 else False)
             send_btn.connect("clicked", lambda *_: self.submit_steer())
             cancel_btn = Gtk.Button(label="Cancel")
             cancel_btn.get_style_context().add_class("ds-btn")
+            cancel_btn.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+            cancel_btn.connect("button-press-event", lambda _w, ev: (self.close_drawer(True), True)[1] if ev.button == 1 else False)
             cancel_btn.connect("clicked", lambda *_: self.close_drawer(True))
             erow.pack_start(self.steer_entry, True, True, 0)
             erow.pack_start(send_btn, False, False, 0)
@@ -219,9 +224,13 @@ def run_panel(sock_path: Path) -> None:
             ctrls.get_style_context().add_class("ds-controls")
             self.steer_btn = Gtk.Button(label="Steer")
             self.steer_btn.get_style_context().add_class("ds-btn")
+            self.steer_btn.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+            self.steer_btn.connect("button-press-event", lambda _w, ev: (self.toggle_steer(int(ev.time)), True)[1] if ev.button == 1 else False)
             self.steer_btn.connect("clicked", lambda *_: self.toggle_steer())
             self.pause_btn = Gtk.Button(label="Pause")
             self.pause_btn.get_style_context().add_class("ds-btn")
+            self.pause_btn.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+            self.pause_btn.connect("button-press-event", lambda _w, ev: (self.toggle_pause(), True)[1] if ev.button == 1 else False)
             self.pause_btn.connect("clicked", lambda *_: self.toggle_pause())
             self.stop_btn = Gtk.Button(label="Stop")
             self.stop_btn.get_style_context().add_class("ds-btn")
@@ -365,15 +374,13 @@ def run_panel(sock_path: Path) -> None:
             self.sync_goal_ui()
             self.refresh_height()
 
-        def toggle_steer(self) -> None:
+        def toggle_steer(self, ev_time: int = 0) -> None:
             if self.steer_open:
                 self.close_drawer(True)
                 return
             self.prev_paused, self.paused, self.auto_paused, self.steer_open = self.paused, True, False, True
             self.drawer.show_all()
-            self.win.set_accept_focus(True)
-            self.win.present()
-            self.steer_entry.grab_focus()
+            present_and_focus_entry(self.win, self.steer_entry, Gdk, GLib, ev_time)
             self.refresh_height()
             self.apply_header()
 
@@ -393,13 +400,19 @@ def run_panel(sock_path: Path) -> None:
             self.steer, self.last_activity_ts = text, time.monotonic()
             self.steer_entry.set_text("")
             self.paused = self.auto_paused = False
+            self.tree.clear_paused(f"Steering: {text[:120]}")
             self.close_drawer(False)
+            self.render_steps()
+            self.apply_header()
 
         def toggle_pause(self) -> None:
             self.paused, self.auto_paused, self.last_activity_ts = not self.paused, False, time.monotonic()
-            if not self.paused and self.steer_open:
-                self.close_drawer(False)
-            if self.paused:
+            if not self.paused:
+                if self.steer_open:
+                    self.close_drawer(False)
+                self.tree.clear_paused("Resuming…")
+                self.render_steps()
+            else:
                 self.tree.llm_text = "Paused — act on the page, steer, or click Resume"
             self.apply_header()
 
@@ -428,7 +441,7 @@ def run_panel(sock_path: Path) -> None:
             self.resize_anim_id = clear_glib_source(GLib, self.resize_anim_id)
             self.stop_quit_id = clear_glib_source(GLib, self.stop_quit_id)
             write_dismiss(self.sock_path, self.session_id, self.owner_pid, self.target_window_id)
-            if self.paused:
+            if self.paused and (time.monotonic() - self.last_poll_ts) < 5.0:
                 self.stopped = True
                 write_stop(self.sock_path, self.session_id, self.owner_pid, self.target_window_id)
             self.quit()

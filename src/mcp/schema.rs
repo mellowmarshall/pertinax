@@ -102,7 +102,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "web_overlay",
-            "description": "Update the left-docked overlay panel status, objective, top-level tasks, active task, completed tasks, and live thinking text. Declare tasks once at state=\"planning\"; pass task on computer_run calls so steps nest as subtasks; pass state=\"done\" (or done_tasks) when complete.",
+            "description": "Update the left-docked overlay panel status, objective, top-level tasks, active task, completed tasks, and live thinking text. Declare tasks once at state=\"planning\"; pass task on computer_run calls so steps nest as subtasks; pass state=\"done\" (or done_tasks) when complete. When state=\"paused\", waits for user Resume, Steer, or Stop (up to timeout_ms, default 50000ms) and returns resumed, optional user_steer, and url.",
             "inputSchema": {"type": "object", "properties": {
                 "tab": {"type": "string", "description": "Optional browse tab id (not required when native panel is active)"},
                 "state": {"type": "string", "enum": ["planning", "thinking", "active", "paused", "done", "failed", "confirm", "stopped", "visual", "clear"], "default": "thinking"},
@@ -113,7 +113,9 @@ pub fn tools() -> Value {
                 "task": {"type": "string", "description": "Optional active top-level task title"},
                 "done_tasks": {"type": "array", "items": {"type": "string"}, "description": "Optional completed top-level task titles"},
                 "failed_tasks": {"type": "array", "items": {"type": "string"}, "description": "Optional failed top-level task titles"},
-                "upcoming": {"type": "array", "items": {"type": "string"}, "description": "Alias for tasks"}
+                "upcoming": {"type": "array", "items": {"type": "string"}, "description": "Alias for tasks"},
+                "wait_for_resume": {"type": "boolean", "default": true, "description": "When state=\"paused\", block until user clicks Resume, sends Steer, clicks Stop, or timeout_ms expires"},
+                "timeout_ms": {"type": "integer", "minimum": 1000, "maximum": 300000, "default": 50000, "description": "Max wait in ms when state=\"paused\" with wait_for_resume=true"}
             }}
         }
     ])
