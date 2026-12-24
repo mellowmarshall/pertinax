@@ -148,8 +148,12 @@ impl Server {
         if args.get("auto_accept").is_none() && default_auto {
             plan.auto_accept = true;
         }
-        plan.overlay |= std::env::var("DOMSTEP_OVERLAY").ok().as_deref() == Some("1");
-        plan.foreground |= std::env::var("DOMSTEP_FOREGROUND").ok().as_deref() == Some("1");
+        if args.get("foreground").is_none() && std::env::var("DOMSTEP_FOREGROUND").ok().as_deref() == Some("1") {
+            plan.foreground = true;
+        }
+        if args.get("overlay").is_none() && std::env::var("DOMSTEP_OVERLAY").ok().as_deref() == Some("1") && (plan.foreground || !plan_needs_web(&plan)) {
+            plan.overlay = true;
+        }
         match &self.policy {
             Some(server) => {
                 if plan.allow_origins.is_empty() && server.iter().any(|s| matches!(s.trim(), "*" | "https://*")) {
@@ -182,8 +186,11 @@ impl Server {
         engine.visual = self.visual.as_mut().map(|v| v as &mut dyn VisualTier);
         engine.desktop = self.desktop.clone().or_else(GnomeDesktop::from_env);
         let report = engine.run(&plan);
-        if close && plan.tab.is_none() && let Some(t) = &report.tab && let Some(client) = self.browse.as_mut() {
+        if close && let Some(t) = report.tab.as_deref().or(plan.tab.as_deref()) && let Some(client) = self.browse.as_mut() {
             act::close_tab(client, t);
+            if plan.overlay {
+                crate::browse::overlay::panel::close();
+            }
         }
         serde_json::to_value(report).map_err(|e| e.to_string())
     }
@@ -213,8 +220,7 @@ impl Server {
 
     fn web_observe(&mut self, args: &Value, tab_arg: Option<&str>, url_arg: Option<&str>) -> Result<Value, String> {
         self.ensure_client()?;
-        let fg = args["foreground"].as_bool().unwrap_or(false)
-            || std::env::var("DOMSTEP_FOREGROUND").ok().as_deref() == Some("1");
+        let fg = args["foreground"].as_bool().unwrap_or_else(|| std::env::var("DOMSTEP_FOREGROUND").ok().as_deref() == Some("1"));
         let desktop = (fg && tab_arg.is_none())
             .then(|| self.desktop.clone().or_else(GnomeDesktop::from_env))
             .flatten();
@@ -264,10 +270,20 @@ impl Server {
             }
             (crate::browse::snapshot::Snapshot::parse(&out.text), out.text)
         };
+        let include_text = args["include_text"].as_bool().unwrap_or(false) || raw.contains("visible text block");
+        let page_text = include_text
+            .then(|| {
+                client
+                    .call("eval", json!({"tab": tab, "expression": "(document.body&&document.body.innerText||'').trim().slice(0,6000)"}), 3_000)
+                    .ok()
+                    .and_then(|o| (!o.is_error).then_some(o.structured)?.and_then(|s| s.get("value")?.as_str().map(String::from)))
+            })
+            .flatten();
         Ok(json!({
             "tab": tab,
             "url": url,
             "snapshot": raw,
+            "page_text": page_text,
             "interactive_count": snap.interactive_count(),
             "truncated": act::truncated(&raw),
             "has_collapsed": act::has_collapsed(&raw),
@@ -436,6 +452,26 @@ mod tests {
         assert!(ok["result"]["content"][0]["text"].as_str().unwrap().contains("native panel is unavailable"), "{ok}");
         let bad = s.handle_line(r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"web_overlay","arguments":{"state":"bogus"}}}"#).unwrap();
         assert!(bad["result"]["content"][0]["text"].as_str().unwrap().contains("invalid state"), "{bad}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn explicit_foreground_false_and_overlay_false_override_env() {
+        let (s, root) = server(Some(vec!["*".into()]));
+        unsafe {
+            std::env::set_var("DOMSTEP_FOREGROUND", "1");
+            std::env::set_var("DOMSTEP_OVERLAY", "1");
+        }
+        let p_bg = s.plan_with_default(&json!({"url": "https://a.test/", "foreground": false, "steps": []}), true).unwrap();
+        let p_no_ov = s.plan_with_default(&json!({"url": "https://a.test/", "foreground": true, "overlay": false, "steps": []}), true).unwrap();
+        let p_def = s.plan_with_default(&json!({"url": "https://a.test/", "steps": []}), true).unwrap();
+        unsafe {
+            std::env::remove_var("DOMSTEP_FOREGROUND");
+            std::env::remove_var("DOMSTEP_OVERLAY");
+        }
+        assert!(!p_bg.foreground && !p_bg.overlay);
+        assert!(p_no_ov.foreground && !p_no_ov.overlay);
+        assert!(p_def.foreground && p_def.overlay);
         let _ = std::fs::remove_dir_all(root);
     }
 }

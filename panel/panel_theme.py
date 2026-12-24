@@ -9,18 +9,19 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-PANEL_WIDTH = 288
+PANEL_WIDTH = 304
+PANEL_INSET = (8, 8, 12, 14)  # top, left, right, bottom transparent shadow gutter
 MAX_PRIOR_TRAIL = 30
 STATE_META = {
-    "planning": ("#7DD3FC", "Planning", True),
-    "running": ("#6EE7B7", "Running", False),
-    "active": ("#6EE7B7", "Running", False),
-    "thinking": ("#F2C94C", "Thinking", True),
-    "paused": ("#E5C07B", "Paused", False),
-    "confirm": ("#F28B82", "Confirm needed", False),
-    "stopped": ("#F28B82", "Stopped", False),
-    "visual": ("#C4B5FD", "Visual", True),
-    "done": ("#6EE7B7", "Done", False),
+    "planning": ("#38BDF8", "PLANNING", True),
+    "running": ("#34D399", "RUNNING", False),
+    "active": ("#34D399", "RUNNING", False),
+    "thinking": ("#FBBF24", "THINKING", True),
+    "paused": ("#F59E0B", "PAUSED", False),
+    "confirm": ("#F87171", "CONFIRM", False),
+    "stopped": ("#F87171", "STOPPED", False),
+    "visual": ("#A78BFA", "VISUAL", True),
+    "done": ("#34D399", "DONE", False),
 }
 
 PANEL_CSS = b"""
@@ -28,146 +29,180 @@ window, window.background {
     background-color: rgba(0, 0, 0, 0);
     border: none;
 }
-.ds-root {
-    background-color: rgba(14, 16, 20, 0.66);
-    color: #F4F4F5;
-    border-right: 1px solid rgba(255, 255, 255, 0.18);
-    border-bottom: 1px solid rgba(255, 255, 255, 0.18);
-    border-radius: 0px 0px 12px 0px;
+.ds-card {
+    background-color: rgba(15, 17, 23, 0.94);
+    color: #F1F5F9;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 14px;
 }
 .ds-header {
-    padding: 12px 12px 10px 14px;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+    padding: 12px 10px 10px 12px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 }
-.ds-dot { font-size: 16px; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85); }
-.ds-status {
-    font-family: "Inter", "Ubuntu", sans-serif;
-    font-size: 24px;
-    font-weight: 700;
-    letter-spacing: -0.02em;
-    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.90);
-}
-.ds-close {
-    background-image: none;
-    background-color: transparent;
-    color: rgba(244, 244, 245, 0.68);
-    border: 1px solid transparent;
-    border-radius: 6px;
-    padding: 0px 8px;
-    min-width: 28px;
-    min-height: 28px;
-    font-size: 18px;
-    font-weight: 600;
-    box-shadow: none;
-}
-.ds-close:hover {
-    background-color: rgba(242, 139, 130, 0.22);
-    border-color: rgba(242, 139, 130, 0.40);
-    color: #F28B82;
-}
-.ds-goal-box {
-    padding: 8px 14px;
+.ds-pill {
+    padding: 4px 10px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
     background-color: rgba(255, 255, 255, 0.06);
-    border-bottom: 1px solid rgba(255, 255, 255, 0.12);
 }
-.ds-goal-kicker {
+.ds-pill-planning { background-color: rgba(56, 189, 248, 0.14); border-color: rgba(56, 189, 248, 0.34); color: #38BDF8; }
+.ds-pill-running, .ds-pill-active, .ds-pill-done { background-color: rgba(52, 211, 153, 0.14); border-color: rgba(52, 211, 153, 0.34); color: #34D399; }
+.ds-pill-thinking { background-color: rgba(251, 191, 36, 0.14); border-color: rgba(251, 191, 36, 0.36); color: #FBBF24; }
+.ds-pill-paused { background-color: rgba(245, 158, 11, 0.14); border-color: rgba(245, 158, 11, 0.36); color: #F59E0B; }
+.ds-pill-confirm, .ds-pill-stopped { background-color: rgba(248, 113, 113, 0.16); border-color: rgba(248, 113, 113, 0.38); color: #F87171; }
+.ds-pill-visual { background-color: rgba(167, 139, 250, 0.16); border-color: rgba(167, 139, 250, 0.36); color: #A78BFA; }
+.ds-dot { font-size: 9px; }
+.ds-status {
     font-family: "Inter", "Ubuntu", sans-serif;
     font-size: 11px;
     font-weight: 700;
     letter-spacing: 0.08em;
-    color: rgba(125, 211, 252, 0.95);
-    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
+}
+.ds-prog {
+    font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
+    font-size: 12px;
+    font-weight: 600;
+    color: #CBD5E1;
+    padding: 0 4px;
+}
+.ds-close {
+    background-image: none;
+    background-color: transparent;
+    color: rgba(203, 213, 225, 0.65);
+    border: 1px solid transparent;
+    border-radius: 7px;
+    padding: 0px 6px;
+    min-width: 26px;
+    min-height: 26px;
+    font-size: 16px;
+    font-weight: 600;
+    box-shadow: none;
+}
+.ds-close:hover {
+    background-color: rgba(248, 113, 113, 0.18);
+    border-color: rgba(248, 113, 113, 0.35);
+    color: #F87171;
+}
+.ds-goal-box {
+    padding: 9px 14px 10px 12px;
+    background-color: rgba(255, 255, 255, 0.03);
+    border-left: 3px solid #38BDF8;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+.ds-goal-kicker {
+    font-family: "Inter", "Ubuntu", sans-serif;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.10em;
+    color: #7DD3FC;
 }
 .ds-goal-text {
     font-family: "Inter", "Ubuntu", sans-serif;
     font-size: 13.5px;
-    font-weight: 500;
-    color: rgba(244, 244, 245, 0.95);
-    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.90);
+    font-weight: 600;
+    color: #F8FAFC;
 }
+.ds-detail-wrap { padding: 7px 14px 8px 14px; border-bottom: 1px solid rgba(255, 255, 255, 0.07); }
 .ds-detail {
     font-family: "Inter", "Ubuntu", sans-serif;
-    font-size: 15px;
+    font-size: 12.5px;
     font-weight: 400;
-    color: rgba(244, 244, 245, 0.95);
-    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.90);
+    color: #B4BCCB;
 }
+.ds-detail-thinking { color: #FCD34D; }
+.ds-detail-confirm, .ds-detail-stopped { color: #FCA5A5; }
 .ds-detail-scroll, .ds-steps-scroll { background-color: transparent; }
-.ds-steps-box { padding: 10px 10px 12px 10px; }
-.ds-row { padding: 8px 10px; border-radius: 8px; margin-bottom: 4px; }
-.ds-row-done { background-color: rgba(110, 231, 183, 0.12); color: #6EE7B7; }
-.ds-row-active { background-color: rgba(255, 255, 255, 0.14); color: #FAFAFA; }
-.ds-row-planning { background-color: rgba(125, 211, 252, 0.16); color: #7DD3FC; }
-.ds-row-thinking { background-color: rgba(242, 201, 76, 0.16); color: #F2C94C; }
-.ds-row-paused { background-color: rgba(229, 192, 123, 0.16); color: #E5C07B; }
-.ds-row-confirm, .ds-row-stopped { background-color: rgba(242, 139, 130, 0.18); color: #F28B82; }
-.ds-row-pending { background-color: transparent; color: rgba(244, 244, 245, 0.72); }
-.ds-row-icon {
-    font-family: "Inter", "Ubuntu", sans-serif;
-    font-size: 13px;
-    font-weight: 700;
-    min-width: 20px;
-    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.90);
+.ds-steps-scroll scrollbar, .ds-detail-scroll scrollbar { background-color: transparent; border: none; }
+.ds-steps-scroll scrollbar slider, .ds-detail-scroll scrollbar slider {
+    min-width: 4px;
+    min-height: 24px;
+    background-color: rgba(255, 255, 255, 0.20);
+    border-radius: 4px;
+    border: none;
 }
+.ds-steps-box { padding: 8px 10px 10px 10px; }
+.ds-row {
+    padding: 7px 9px;
+    border-radius: 9px;
+    margin-bottom: 4px;
+    border: 1px solid transparent;
+}
+.ds-row-done { background-color: rgba(52, 211, 153, 0.07); color: #86EFAC; }
+.ds-row-active { background-color: rgba(255, 255, 255, 0.08); border-color: rgba(255, 255, 255, 0.14); color: #F8FAFC; }
+.ds-row-planning { background-color: rgba(56, 189, 248, 0.10); border-color: rgba(56, 189, 248, 0.24); color: #BAE6FD; }
+.ds-row-thinking { background-color: rgba(251, 191, 36, 0.12); border-color: rgba(251, 191, 36, 0.28); color: #FDE68A; }
+.ds-row-paused { background-color: rgba(245, 158, 11, 0.12); border-color: rgba(245, 158, 11, 0.28); color: #FCD34D; }
+.ds-row-confirm, .ds-row-stopped { background-color: rgba(248, 113, 113, 0.14); border-color: rgba(248, 113, 113, 0.30); color: #FCA5A5; }
+.ds-row-pending { background-color: transparent; color: #CBD5E1; }
+.ds-badge {
+    min-width: 22px;
+    min-height: 22px;
+    border-radius: 999px;
+    font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 0px 4px;
+}
+.ds-badge-done { background-color: rgba(52, 211, 153, 0.20); color: #34D399; }
+.ds-badge-active { background-color: rgba(56, 189, 248, 0.22); color: #7DD3FC; }
+.ds-badge-planning { background-color: rgba(56, 189, 248, 0.22); color: #38BDF8; }
+.ds-badge-thinking { background-color: rgba(251, 191, 36, 0.22); color: #FBBF24; }
+.ds-badge-paused { background-color: rgba(245, 158, 11, 0.22); color: #F59E0B; }
+.ds-badge-confirm, .ds-badge-stopped { background-color: rgba(248, 113, 113, 0.24); color: #F87171; }
+.ds-badge-pending { background-color: rgba(255, 255, 255, 0.08); color: #94A3B8; }
 .ds-row-text {
     font-family: "Inter", "Ubuntu", sans-serif;
-    font-size: 14px;
+    font-size: 13px;
     font-weight: 500;
-    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.90);
 }
 .ds-drawer {
     padding: 10px 12px 8px 12px;
-    background-color: rgba(14, 16, 20, 0.84);
-    border-top: 1px solid rgba(255, 255, 255, 0.14);
+    background-color: rgba(11, 13, 18, 0.96);
+    border-top: 1px solid rgba(255, 255, 255, 0.10);
 }
-.ds-drawer-title { font-size: 13px; font-weight: 600; color: rgba(244, 244, 245, 0.85); }
+.ds-drawer-title { font-size: 12px; font-weight: 600; color: #CBD5E1; }
 .ds-entry {
-    background-color: rgba(255, 255, 255, 0.08);
-    color: #FAFAFA;
-    border: 1px solid rgba(255, 255, 255, 0.18);
-    border-radius: 7px;
+    background-color: rgba(255, 255, 255, 0.06);
+    color: #F8FAFC;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 8px;
     padding: 6px 10px;
-    font-size: 14px;
+    font-size: 13px;
 }
-.ds-controls { padding: 10px 10px 12px 10px; border-top: 1px solid rgba(255, 255, 255, 0.10); }
+.ds-controls { padding: 9px 10px 10px 10px; border-top: 1px solid rgba(255, 255, 255, 0.08); }
 .ds-btn {
     background-image: none;
-    background-color: rgba(255, 255, 255, 0.07);
-    color: #F4F4F5;
-    border: 1px solid rgba(255, 255, 255, 0.12);
+    background-color: rgba(255, 255, 255, 0.06);
+    color: #E2E8F0;
+    border: 1px solid rgba(255, 255, 255, 0.11);
     border-radius: 8px;
-    padding: 8px 10px;
+    padding: 6px 10px;
     font-family: "Inter", "Ubuntu", sans-serif;
-    font-size: 13px;
+    font-size: 12.5px;
     font-weight: 600;
     box-shadow: none;
 }
-.ds-btn:hover { background-color: rgba(255, 255, 255, 0.14); }
+.ds-btn:hover { background-color: rgba(255, 255, 255, 0.13); color: #F8FAFC; }
 .ds-btn-paused {
-    background-color: rgba(110, 231, 183, 0.16);
-    border-color: rgba(110, 231, 183, 0.36);
-    color: #6EE7B7;
+    background-color: rgba(52, 211, 153, 0.16);
+    border-color: rgba(52, 211, 153, 0.36);
+    color: #34D399;
 }
 .ds-btn-stop:hover {
-    background-color: rgba(242, 139, 130, 0.18);
-    border-color: rgba(242, 139, 130, 0.36);
-    color: #F28B82;
+    background-color: rgba(248, 113, 113, 0.18);
+    border-color: rgba(248, 113, 113, 0.38);
+    color: #F87171;
 }
 .ds-btn-send {
     background-image: none;
-    background-color: #F4F4F5;
-    color: #101114;
+    background-color: #38BDF8;
+    color: #0B1120;
     border: none;
-    border-radius: 7px;
+    border-radius: 8px;
     padding: 6px 12px;
+    font-size: 12.5px;
     font-weight: 700;
 }
-.st-planning { color: #7DD3FC; }
-.st-running, .st-active, .st-done { color: #6EE7B7; }
-.st-thinking { color: #F2C94C; }
-.st-paused { color: #E5C07B; }
-.st-confirm, .st-stopped { color: #F28B82; }
-.st-visual { color: #C4B5FD; }
 """
 
 
@@ -259,19 +294,20 @@ def query_workarea(geom: tuple[int, int, int, int], scale: int) -> tuple[int, in
     return compute_workarea(nw, geom, scale, left_dock)
 
 
-def compute_panel_height(step_count: int, has_goal: bool, drawer_open: bool, max_h: int) -> int:
-    base = 128 + (74 if has_goal else 0) + 56 + (88 if drawer_open else 0)
-    steps_h = max(48, max(0, step_count) * 52 + 26)
-    cap = max(260, int(max_h * 0.78))
-    return max(210, min(cap, base + steps_h))
+def compute_panel_height(step_count: int, has_goal: bool, drawer_open: bool, max_h: int, has_detail: bool = False) -> int:
+    pad_y = PANEL_INSET[0] + PANEL_INSET[3]
+    base = pad_y + 58 + (44 if has_detail else 0) + (68 if has_goal else 0) + 52 + (84 if drawer_open else 0)
+    steps_h = max(44, max(0, step_count) * 44 + 18) if step_count > 0 else 20
+    cap = max(240, int(max_h * 0.78))
+    return max(172, min(cap, base + steps_h))
 
 
-def format_status_title(
+def format_status_badge(
     status: str,
     steps: list[dict[str, Any]],
     dots: int,
     active_index: int | None = None,
-) -> tuple[str, str]:
+) -> tuple[str, str, str]:
     st = status if status in STATE_META else "running"
     _color, label, has_ell = STATE_META[st]
     total = len(steps)
@@ -279,7 +315,7 @@ def format_status_title(
     if total == 0 or st == "planning":
         prog = ""
     elif st == "done":
-        prog = f" · {done_cnt}/{total}"
+        prog = f"{done_cnt} / {total}"
     else:
         active_states = ("active", "thinking", "paused", "confirm", "stopped")
         idx = next((i for i, s in enumerate(steps) if s.get("state") in active_states), None)
@@ -289,9 +325,19 @@ def format_status_title(
             cur = active_index + 1
         else:
             cur = min(total, done_cnt + 1)
-        prog = f" · {cur}/{total}"
+        prog = f"{cur} / {total}"
     ell = "." * ((dots % 3) + 1) if has_ell else ""
-    return (st, f"{label}{prog}{ell}")
+    return (st, f"{label}{ell}", prog)
+
+
+def format_status_title(
+    status: str,
+    steps: list[dict[str, Any]],
+    dots: int,
+    active_index: int | None = None,
+) -> tuple[str, str]:
+    st, pill, prog = format_status_badge(status, steps, dots, active_index)
+    return (st, f"{pill} · {prog}" if prog else pill)
 
 
 def pid_alive(pid: int) -> bool:
@@ -351,24 +397,52 @@ def merge_live_and_upcoming(
     return merged
 
 
-def list_windows_dbus(proxy: Any = None) -> tuple[Any, list[dict[str, Any]] | None]:
-    try:
-        if proxy is None:
-            from gi.repository import Gio
+def draw_card_shadow(cr: Any, alloc: Any, cairo_mod: Any) -> None:
+    import math
 
-            proxy = Gio.DBusProxy.new_for_bus_sync(
-                Gio.BusType.SESSION,
-                Gio.DBusProxyFlags.NONE,
-                None,
-                "org.gnome.Shell",
-                "/org/devtools/Greenshot",
-                "org.devtools.Greenshot",
-                None,
+    cr.set_operator(cairo_mod.OPERATOR_SOURCE)
+    cr.set_source_rgba(0.0, 0.0, 0.0, 0.0)
+    cr.paint()
+    cr.set_operator(cairo_mod.OPERATOR_OVER)
+    if alloc.width <= 10 or alloc.height <= 10:
+        return
+    for pad, dy, alpha in ((5, 4, 0.10), (3, 2, 0.14), (1, 1, 0.18)):
+        x, y = alloc.x - pad, alloc.y - pad + dy
+        w, h, r = alloc.width + pad * 2, alloc.height + pad * 2, 14 + pad
+        cr.new_sub_path()
+        cr.arc(x + w - r, y + r, r, -math.pi / 2, 0)
+        cr.arc(x + w - r, y + h - r, r, 0, math.pi / 2)
+        cr.arc(x + r, y + h - r, r, math.pi / 2, math.pi)
+        cr.arc(x + r, y + r, r, math.pi, 3 * math.pi / 2)
+        cr.close_path()
+        cr.set_source_rgba(0.0, 0.0, 0.0, alpha)
+        cr.fill()
+
+
+def list_windows_dbus(proxy: Any = None) -> tuple[Any, list[dict[str, Any]] | None]:
+    from gi.repository import Gio
+
+    endpoints = (
+        ("/org/devtools/DesktopBridge", "org.devtools.DesktopBridge"),
+        ("/org/devtools/Greenshot", "org.devtools.Greenshot"),
+    )
+    candidates = [proxy] if proxy is not None else []
+    for path, iface in endpoints:
+        try:
+            p = Gio.DBusProxy.new_for_bus_sync(
+                Gio.BusType.SESSION, Gio.DBusProxyFlags.NONE, None, "org.gnome.Shell", path, iface, None
             )
-        res = proxy.call_sync("ListWindows", None, 0, 500, None)
-        raw = res.unpack()[0]
-        data = json.loads(raw) if isinstance(raw, str) else raw
-        wins = data.get("windows", data) if isinstance(data, dict) else data
-        return (proxy, wins if isinstance(wins, list) else None)
-    except Exception:
-        return (proxy, None)
+            candidates.append(p)
+        except Exception:
+            continue
+    for p in candidates:
+        try:
+            res = p.call_sync("ListWindows", None, 0, 500, None)
+            raw = res.unpack()[0]
+            data = json.loads(raw) if isinstance(raw, str) else raw
+            wins = data.get("windows", data) if isinstance(data, dict) else data
+            if isinstance(wins, list):
+                return (p, wins)
+        except Exception:
+            continue
+    return (None, None)

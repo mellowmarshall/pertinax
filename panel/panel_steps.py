@@ -31,10 +31,14 @@ class StepListView:
         if st not in ROW_STATES:
             st = "pending"
         sc = row.get_style_context()
+        isc = icon.get_style_context()
         for c in ROW_STATES:
             sc.remove_class(f"ds-row-{c}")
+            isc.remove_class(f"ds-badge-{c}")
         sc.add_class(f"ds-row-{st}")
-        icon.set_text("✓" if st == "done" else ("●" if st != "pending" else str(idx + 1)))
+        isc.add_class(f"ds-badge-{st}")
+        glyph = {"done": "✓", "thinking": "…", "confirm": "!", "stopped": "!", "pending": str(idx + 1)}.get(st, "●")
+        icon.set_text(glyph)
         txt.set_text(str(item.get("label") or ""))
 
     def render(self, steps: list[dict[str, Any]], active_index: int) -> None:
@@ -46,14 +50,14 @@ class StepListView:
                 row = self.gtk.Box(orientation=self.gtk.Orientation.HORIZONTAL, spacing=8)
                 row.get_style_context().add_class("ds-row")
                 ic = self.gtk.Label()
-                ic.set_valign(self.gtk.Align.START)
-                ic.get_style_context().add_class("ds-row-icon")
+                ic.set_valign(self.gtk.Align.CENTER)
+                ic.get_style_context().add_class("ds-badge")
                 lbl = self.gtk.Label()
                 lbl.set_xalign(0.0)
                 lbl.set_line_wrap(True)
                 lbl.set_line_wrap_mode(self.pango.WrapMode.WORD_CHAR)
-                lbl.set_width_chars(18)
-                lbl.set_max_width_chars(24)
+                lbl.set_width_chars(20)
+                lbl.set_max_width_chars(26)
                 lbl.get_style_context().add_class("ds-row-text")
                 row.pack_start(ic, False, False, 0)
                 row.pack_start(lbl, True, True, 0)

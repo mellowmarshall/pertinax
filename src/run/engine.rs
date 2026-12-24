@@ -342,7 +342,9 @@ impl<'a> Engine<'a> {
             }
         }
         let before_url = self.url.clone();
-        let role = resolved.ref_id.as_deref().and_then(|r| ctx.candidates.iter().find(|c| c.id == r)).map(|c| c.role.clone()).unwrap_or_default();
+        let picked = resolved.ref_id.as_deref().and_then(|r| ctx.candidates.iter().find(|c| c.id == r));
+        let role = picked.map(|c| c.role.clone()).unwrap_or_default();
+        if let (Some(TargetSpec::Ref(_)), Some(c)) = (step.target.as_ref(), picked) { self.rename_active_trail(&c.name, step.verb); }
         if self.overlay {
             overlay::set_acting(self.driver, &self.tab, true);
         }
@@ -371,7 +373,7 @@ impl<'a> Engine<'a> {
         }
         let mut after_url = self.url.clone();
         let cross_origin = before_url.as_deref().and_then(origin) != after_url.as_deref().and_then(origin);
-        if rb.url_changed && expect.url.is_none() && (!(step.verb == Verb::Click || (step.verb == Verb::Press && self.last_filled_search)) || cross_origin) {
+        if rb.url_changed && expect.url.is_none() && (!(step.verb == Verb::Click || (step.verb == Verb::Press && self.last_filled_search)) || (cross_origin && !self.click_nav_allowed(step.verb, after_url.as_deref()))) {
             self.last_filled_search = false;
             let to = after_url.as_deref().map(strip_url).unwrap_or_default();
             return Err(Box::new((Box::new(Halt::new(Reason::UnexpectedNav, format!("navigated to {to}"))), Some(rb), None)));
@@ -389,7 +391,7 @@ impl<'a> Engine<'a> {
             rb.url_changed |= d.url_changed;
             rb.url = Some(now.clone());
             self.url = Some(now.clone());
-            if expect.url.is_none() && before_url.as_deref().and_then(origin) != origin(&now) {
+            if expect.url.is_none() && before_url.as_deref().and_then(origin) != origin(&now) && !self.click_nav_allowed(step.verb, Some(&now)) {
                 self.last_filled_search = false;
                 return Err(Box::new((halt(Reason::UnexpectedNav, &format!("navigated to {}", strip_url(&now))), Some(rb), Some(d))));
             }
@@ -426,7 +428,7 @@ impl<'a> Engine<'a> {
                     rb.activation = Some("dom_fallback");
                     self.refresh_url();
                     let now = self.url.clone();
-                    if expect.url.is_none() && before_url.as_deref().and_then(origin) != now.as_deref().and_then(origin) {
+                    if expect.url.is_none() && before_url.as_deref().and_then(origin) != now.as_deref().and_then(origin) && !self.click_nav_allowed(step.verb, now.as_deref()) {
                         self.last_filled_search = false;
                         let to = now.as_deref().map(strip_url).unwrap_or_default();
                         return Err(Box::new((halt(Reason::UnexpectedNav, &format!("navigated to {to}")), Some(rb), None)));
