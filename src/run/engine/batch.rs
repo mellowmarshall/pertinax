@@ -250,6 +250,15 @@ impl Engine<'_> {
         let mut out = Vec::new();
         for mut item in approved {
             let step = &steps[item.pos];
+            let stopped_now = overlay::panel::is_stopped()
+                || (self.overlay && !self.tab.is_empty() && overlay::poll_control(self.driver, &self.tab).is_ok_and(|p| p.stopped));
+            if stopped_now {
+                let secret = report::sensitive_value(step);
+                self.paint_escalation(trail_start + item.pos, Reason::UserStopped, Some("stopped by user"), Some(&item.ref_id), item.ctx.top_p, secret.as_deref());
+                item.rep.escalation = Some(self.web_halt_pkt(item.idx, step, Reason::UserStopped, "stopped by user".into(), &item.ctx, None));
+                out.push(self.finish_web_record(step, item.rep, &item.ctx, Some(Reason::UserStopped)));
+                return out;
+            }
             let step_t0 = Instant::now();
             if let Some(t) = self.trail.as_mut() {
                 t.status = "running".into();
@@ -393,5 +402,49 @@ mod tests {
             {"verb": "fill", "target": {"text": "Email"}, "value": "ada@example.org"}
         ])).unwrap();
         assert_eq!(batchable_web_len(&risky, Mode::AutoAccept), 1.min(0));
+    }
+
+    #[test]
+    fn web_batch_aborts_between_fields_when_stopped() {
+        struct StopOnFillDriver {
+            fills: usize,
+            guard: Option<crate::browse::overlay::latch::TestLatchGuard>,
+        }
+        impl act::Driver for StopOnFillDriver {
+            fn call(&mut self, tool: &str, args: Value, _: u64) -> Result<ToolOutput, ClientError> {
+                match tool {
+                    "snapshot" => Ok(ToolOutput { text: "- textbox \"Name\" [ref=e1]\n- textbox \"Email\" [ref=e2]\n".into(), structured: None, is_error: false }),
+                    "fill" => {
+                        self.fills += 1;
+                        self.guard = Some(crate::browse::overlay::latch::TestLatchGuard::stopped());
+                        Ok(ToolOutput { text: String::new(), structured: Some(json!({"filled": [{"target": "x"}], "url": "https://form.test/"})), is_error: false })
+                    }
+                    "eval" => {
+                        let expr = args["expression"].as_str().unwrap_or_default();
+                        let val = if expr.contains("location.href") { json!("https://form.test/") }
+                            else if expr.contains("requestAnimationFrame") || expr.contains("frames") { json!({"visible": true, "frames": true, "disabled": false, "inert": false}) }
+                            else if expr.contains("autocomplete") { json!({"type": "text", "autocomplete": "", "name": "f", "id": "", "label": "", "role": "textbox", "form_method": "", "form_action": ""}) }
+                            else { json!(null) };
+                        Ok(ToolOutput { text: String::new(), structured: Some(json!({"value": val})), is_error: false })
+                    }
+                    _ => Ok(ToolOutput { text: String::new(), structured: Some(json!({})), is_error: false }),
+                }
+            }
+        }
+        let mut drv = StopOnFillDriver { fills: 0, guard: None };
+        let mut pk = BatchMockPicker(0);
+        let mut eng = Engine::new(&mut drv, &mut pk, &NoHint, None, Policy::builtin());
+        eng.tab = "1".into();
+        eng.url = Some("https://form.test/".into());
+        eng.auto_accept = true;
+        eng.allow_origins = vec!["https://form.test".into()];
+        let steps: Vec<Step> = serde_json::from_value(json!([
+            {"verb": "fill", "target": {"text": "Name"}, "value": "Ada"},
+            {"verb": "fill", "target": {"text": "Email"}, "value": "ada@example.org"}
+        ])).unwrap();
+        let reps = eng.run_web_batch(0, 0, &steps);
+        assert_eq!(drv.fills, 1);
+        assert_eq!(reps.len(), 2);
+        assert_eq!(reps[1].escalation.as_ref().unwrap().reason, Reason::UserStopped);
     }
 }

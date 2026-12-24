@@ -1074,3 +1074,37 @@ fn async_spa_click_settles_on_reobserve_without_false_no_effect_or_redeliver() {
     let r = Engine::new(&mut tab, &mut pk, &NoHint, None, Policy::builtin()).run(&p);
     assert_eq!((r.completed, r.halted_at, r.steps[0].outcome, tab.clicks, tab.snaps), (1, None, Some(Outcome::Confirmed), 1, 3), "{r:?}");
 }
+
+#[test]
+fn settle_async_effect_aborts_when_user_stops() {
+    struct StopDuringSettleTab {
+        snaps: usize,
+        guard: Option<crate::browse::overlay::latch::TestLatchGuard>,
+    }
+    impl Driver for StopDuringSettleTab {
+        fn call(&mut self, tool: &str, args: Value, _timeout_ms: u64) -> Result<ToolOutput, ClientError> {
+            let ok = |v: Value| Ok(ToolOutput { text: String::new(), structured: Some(json!({"value": v})), is_error: false });
+            match tool {
+                "snapshot" => {
+                    self.snaps += 1;
+                    Ok(ToolOutput { text: "- button \"Check payment\" [ref=e5]\n".into(), structured: None, is_error: false })
+                }
+                "click" => {
+                    self.guard = Some(crate::browse::overlay::latch::TestLatchGuard::stopped());
+                    Ok(ToolOutput { text: String::new(), structured: Some(json!({"clicked": "button", "url": URL})), is_error: false })
+                }
+                "eval" if args["expression"].as_str().unwrap_or_default().contains("requestAnimationFrame") => {
+                    ok(json!({"connected": true, "visible": true, "enabled": true, "uncovered": true, "stable": true, "frames": true}))
+                }
+                "eval" => ok(json!(URL)),
+                other => Err(ClientError::Protocol(format!("unexpected tool {other}"))),
+            }
+        }
+    }
+    let p: Plan = serde_json::from_value(json!({"tab": "1", "steps": [{"verb": "click", "target": "e5", "confirmed": true}]})).unwrap();
+    let mut tab = StopDuringSettleTab { snaps: 0, guard: None };
+    let mut pk = FakePicker;
+    let r = Engine::new(&mut tab, &mut pk, &NoHint, None, Policy::builtin()).run(&p);
+    assert_eq!(reason(&r), Some(Reason::UserStopped), "{r:?}");
+    assert_eq!(tab.snaps, 2);
+}

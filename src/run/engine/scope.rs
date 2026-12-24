@@ -29,8 +29,17 @@ impl Engine<'_> {
         let delays: &[u64] = if cfg!(test) { &[0] } else { &[350, 550] };
         let expect = step.expect();
         for &ms in delays {
-            if ms > 0 {
-                std::thread::sleep(std::time::Duration::from_millis(ms));
+            if crate::browse::overlay::panel::is_stopped() {
+                return Err(halt(Reason::UserStopped, "stopped by user"));
+            }
+            let mut left = ms;
+            while left > 0 {
+                let slice = left.min(50);
+                std::thread::sleep(std::time::Duration::from_millis(slice));
+                if crate::browse::overlay::panel::is_stopped() {
+                    return Err(halt(Reason::UserStopped, "stopped by user"));
+                }
+                left -= slice;
             }
             if let Some(now) = act::current_url(self.driver, &self.tab) {
                 let url_changed = before_url.is_some_and(|b| b != now.as_str());

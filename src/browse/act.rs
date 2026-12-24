@@ -36,6 +36,8 @@ pub struct Readback {
     pub timed_out: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub activation: Option<&'static str>,
+    #[serde(skip)]
+    pub user_stopped: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -335,6 +337,7 @@ pub fn readback(res: Result<ToolOutput, ClientError>, before_url: Option<&str>) 
         error: None,
         timed_out: false,
         activation: None,
+        user_stopped: false,
     }
 }
 

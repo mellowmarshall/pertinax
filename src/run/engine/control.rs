@@ -122,10 +122,16 @@ impl Engine<'_> {
         if !self.overlay || ms == 0 {
             return None;
         }
+        if overlay::panel::is_stopped() {
+            return Some(ControlPoll { stopped: true, ..ControlPoll::default() });
+        }
         let deadline = Instant::now() + Duration::from_millis(ms.min(10_000));
         while Instant::now() < deadline {
-            let chunk = deadline.saturating_duration_since(Instant::now()).min(Duration::from_millis(100));
+            let chunk = deadline.saturating_duration_since(Instant::now()).min(Duration::from_millis(50));
             std::thread::sleep(chunk);
+            if overlay::panel::is_stopped() {
+                return Some(ControlPoll { stopped: true, ..ControlPoll::default() });
+            }
             if let Ok(poll) = overlay::poll_control(self.driver, &self.tab)
                 && (poll.stopped || poll.paused || poll.steer.is_some() || !poll.human_actions.is_empty())
             {
@@ -138,6 +144,9 @@ impl Engine<'_> {
     pub(super) fn check_controls(&mut self, trail_idx: &mut usize, initial: Option<ControlPoll>) -> ControlAction {
         if !self.overlay {
             return ControlAction::Continue;
+        }
+        if overlay::panel::is_stopped() {
+            return ControlAction::Halt(Reason::UserStopped, "stopped by user".into());
         }
         let start_url = self.url.clone();
         let pause_start = Instant::now();
@@ -436,7 +445,7 @@ impl Engine<'_> {
             }
             i += 1;
         }
-        if report.halted_at.is_none() && self.overlay && !self.tab.is_empty() {
+        if report.halted_at.is_none() && self.overlay && !self.tab.is_empty() && !overlay::panel::is_stopped() {
             if let Some(t) = self.trail.as_mut() {
                 t.status = "done".into();
                 t.llm_text = self.brain_summary.as_deref().map(|b| overlay::scrub_text(b, None, 280));

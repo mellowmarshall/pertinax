@@ -1,4 +1,5 @@
 pub mod control;
+pub mod latch;
 pub mod panel;
 mod script;
 

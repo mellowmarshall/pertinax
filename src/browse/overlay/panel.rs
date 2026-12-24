@@ -77,9 +77,26 @@ fn exchange(path: &Path, req: &Value) -> Result<Value, String> {
     serde_json::from_str(&resp).map_err(|e| e.to_string())
 }
 
+pub fn is_stopped() -> bool {
+    super::latch::is_stopped()
+}
+
+pub fn is_dismissed() -> bool {
+    super::latch::is_dismissed()
+}
+
+pub fn rotate_session() -> String {
+    super::latch::rotate_session(sock_path().as_deref())
+}
+
 pub fn ensure_running() -> Option<PathBuf> {
+    if is_stopped() || is_dismissed() {
+        return None;
+    }
     let path = sock_path()?;
+    let ctx = super::latch::current_session();
     if UnixStream::connect(&path).is_ok() {
+        let _ = exchange(&path, &json!({"cmd": "owner", "pid": ctx.owner_pid, "session_id": ctx.session_id}));
         return Some(path);
     }
     let bin = find_panel_bin()?;
@@ -93,6 +110,8 @@ pub fn ensure_running() -> Option<PathBuf> {
     crate::desktop::session_env::discover().apply_to(&mut cmd);
     cmd.env("GDK_BACKEND", "x11")
         .env("DOMSTEP_PANEL_SOCK", &path)
+        .env("DOMSTEP_PANEL_OWNER_PID", ctx.owner_pid.to_string())
+        .env("DOMSTEP_PANEL_SESSION_ID", &ctx.session_id)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -154,7 +173,8 @@ pub fn set_prior_trail_to(path: &Path, labels: &[String]) {
 }
 
 pub fn clear_ctrl_on(path: &Path, reset_trail: bool) {
-    let _ = exchange(path, &json!({"cmd": "clear_ctrl", "reset_trail": reset_trail}));
+    let sid = super::latch::current_session().session_id;
+    let _ = exchange(path, &json!({"cmd": "clear_ctrl", "reset_trail": reset_trail, "session_id": sid}));
 }
 
 pub fn close_on(path: &Path) -> Result<(), String> {
@@ -163,7 +183,7 @@ pub fn close_on(path: &Path) -> Result<(), String> {
 }
 
 pub fn send_state(state: &OverlayState) -> bool {
-    if !enabled() {
+    if !enabled() || is_stopped() || is_dismissed() {
         return false;
     }
     for _ in 0..2 {
@@ -177,11 +197,11 @@ pub fn send_state(state: &OverlayState) -> bool {
 }
 
 pub fn send_status(status: &str, text: Option<&str>, active_step: Option<&str>) -> bool {
-    if !enabled() {
-        return false;
-    }
     if status == "clear" {
         return close();
+    }
+    if !enabled() || is_stopped() || is_dismissed() {
+        return false;
     }
     for _ in 0..2 {
         if let Some(path) = ensure_running()
@@ -194,11 +214,18 @@ pub fn send_status(status: &str, text: Option<&str>, active_step: Option<&str>) 
 }
 
 pub fn poll() -> Option<ControlPoll> {
+    if is_stopped() {
+        return Some(ControlPoll { stopped: true, ..ControlPoll::default() });
+    }
     if !enabled() {
         return None;
     }
     let path = sock_path()?;
-    poll_from(&path).ok()
+    if path.exists() {
+        poll_from(&path).ok().or_else(|| Some(ControlPoll::default()))
+    } else {
+        Some(ControlPoll::default())
+    }
 }
 
 pub fn read_prior_trail() -> Option<Vec<String>> {
@@ -239,7 +266,7 @@ pub fn send_plan(
     active_task: Option<&str>,
     done_tasks: Option<&[String]>,
 ) -> bool {
-    if !enabled() {
+    if !enabled() || is_stopped() || is_dismissed() {
         return false;
     }
     if goal.is_none() && tasks.is_none() && active_task.is_none() && done_tasks.is_none() {
@@ -271,20 +298,20 @@ pub fn send_plan(
 }
 
 pub fn set_target_window(window_id: u64) -> bool {
-    if !enabled() {
+    super::latch::set_window_id(Some(window_id));
+    if !enabled() || is_stopped() || is_dismissed() {
         return false;
     }
     let Some(path) = sock_path() else { return false };
     if !path.exists() {
         return false;
     }
+    let ctx = super::latch::current_session();
+    let _ = exchange(&path, &json!({"cmd": "owner", "pid": ctx.owner_pid, "session_id": ctx.session_id}));
     exchange(&path, &json!({"cmd": "target_window", "window_id": window_id})).is_ok()
 }
 
 pub fn close() -> bool {
-    if !enabled() {
-        return false;
-    }
     let Some(path) = sock_path() else { return false };
     if !path.exists() {
         return true;

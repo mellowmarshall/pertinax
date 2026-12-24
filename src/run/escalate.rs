@@ -89,7 +89,9 @@ impl Reason {
 }
 
 pub fn from_readback(rb: &crate::browse::act::Readback) -> Option<Reason> {
-    if rb.challenge.is_some() {
+    if rb.user_stopped {
+        Some(Reason::UserStopped)
+    } else if rb.challenge.is_some() {
         Some(Reason::Challenge)
     } else if rb.dialog.is_some() {
         Some(Reason::JsDialog)

@@ -11,7 +11,11 @@ impl Server {
     pub(super) fn computer_observe(&mut self, args: &Value) -> Result<Value, String> {
         let tab_arg = args["tab"].as_str().map(str::trim).filter(|s| !s.is_empty());
         let url_arg = args["url"].as_str().map(str::trim).filter(|s| !s.is_empty());
+        self.sync_and_check_stopped(tab_arg, false)?;
         if tab_arg.is_some() || url_arg.is_some() {
+            if tab_arg.is_none() && url_arg.is_some() {
+                self.begin_new_session(true, None);
+            }
             return self.web_observe(args, tab_arg, url_arg);
         }
         let desktop = self.desktop.clone().or_else(GnomeDesktop::from_env).ok_or("desktop backend unavailable")?;
@@ -74,6 +78,8 @@ impl Server {
             }
             t
         };
+        self.sync_and_check_stopped(Some(&tab), false)?;
+        let client = self.browse.as_mut().ok_or("browse unavailable")?;
         let url = match act::current_url_result(client, &tab) {
             Ok(u) => u,
             Err(e)

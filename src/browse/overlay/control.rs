@@ -46,8 +46,11 @@ pub fn set_acting(d: &mut dyn Driver, tab: &str, acting: bool) {
 }
 
 pub fn poll_control(d: &mut dyn Driver, tab: &str) -> Result<ControlPoll, String> {
-    if let Some(p) = super::panel::poll() {
-        return Ok(p);
+    if super::panel::is_stopped() {
+        return Ok(ControlPoll { stopped: true, ..ControlPoll::default() });
+    }
+    if super::panel::enabled() {
+        return Ok(super::panel::poll().unwrap_or_default());
     }
     let out = d
         .call("eval", json!({"tab": tab, "expression": POLL_JS}), 2_000)
