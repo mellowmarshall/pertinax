@@ -8,10 +8,10 @@ from typing import Any
 
 from panel_ctrl import clear_glib_source, measure_panel_height
 from panel_layout import (
-    COLLAPSED_WIDTH, PANEL_WIDTH, inset_for_side, overlay_bounds_for_window,
+    COLLAPSED_WIDTH, DBUS_WINDOW_ENDPOINTS, PANEL_WIDTH, inset_for_side, overlay_bounds_for_window,
 )
 
-DEFAULT_TOP_OFFSET = 88
+DEFAULT_TOP_OFFSET = 112
 
 
 def top_offset_for_panel(panel: Any) -> int:
@@ -20,7 +20,7 @@ def top_offset_for_panel(panel: Any) -> int:
     win_h = int(panel.last_win_geom[3])
     vh = getattr(panel, "viewport_h", None)
     if isinstance(vh, (int, float)) and vh > 100:
-        return max(0, min(160, int(round(win_h - vh))))
+        return max(0, min(200, int(round(win_h - vh))))
     return min(DEFAULT_TOP_OFFSET, max(0, win_h // 4))
 
 
@@ -177,19 +177,22 @@ def track_target_window(panel: Any, glib: Any, pm: Any) -> bool:
         return True
     from gi.repository import Gio
 
+    idx = int(getattr(panel, "_dbus_endpoint_idx", 0)) % len(DBUS_WINDOW_ENDPOINTS)
     if panel.dbus_proxy is None:
+        obj_path, iface = DBUS_WINDOW_ENDPOINTS[idx]
         try:
             panel.dbus_proxy = Gio.DBusProxy.new_for_bus_sync(
                 Gio.BusType.SESSION,
                 Gio.DBusProxyFlags.NONE,
                 None,
                 "org.gnome.Shell",
-                "/org/devtools/DesktopBridge",
-                "org.devtools.DesktopBridge",
+                obj_path,
+                iface,
                 None,
             )
         except Exception:
             panel.dbus_proxy = None
+            panel._dbus_endpoint_idx = (idx + 1) % len(DBUS_WINDOW_ENDPOINTS)
             return True
 
     def on_done(proxy: Any, res: Any, _user: Any) -> None:
@@ -202,6 +205,7 @@ def track_target_window(panel: Any, glib: Any, pm: Any) -> bool:
                 _handle_windows_list(panel, glib, pm, wins)
         except Exception:
             panel.dbus_proxy = None
+            panel._dbus_endpoint_idx = (idx + 1) % len(DBUS_WINDOW_ENDPOINTS)
 
     panel._dbus_inflight = True
     try:
@@ -209,4 +213,5 @@ def track_target_window(panel: Any, glib: Any, pm: Any) -> bool:
     except Exception:
         panel._dbus_inflight = False
         panel.dbus_proxy = None
+        panel._dbus_endpoint_idx = (idx + 1) % len(DBUS_WINDOW_ENDPOINTS)
     return True

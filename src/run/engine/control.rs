@@ -264,7 +264,7 @@ impl Engine<'_> {
             self.trail = Some(TrailSession::init(self.driver, &self.tab, plan, &self.run_id));
         }
         if self.overlay && let Some(wid) = self.web_window_id {
-            overlay::panel::set_target_window(wid);
+            overlay::panel::set_target_window(wid, None);
         }
         if plan.steps.is_empty() { return; }
         if self.overlay && !self.tab.is_empty() {

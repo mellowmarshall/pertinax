@@ -36,9 +36,15 @@ def _freeze_task(task: dict[str, Any], now: float) -> None:
         task["started_ts"] = None
     state = task.get("state")
     if state in TERMINAL_STATES:
+        kept: list[dict[str, Any]] = []
         for sub in task.get("subtasks") or []:
-            if sub.get("state") in ACTIVE_STATES and sub.get("state") not in (*TERMINAL_STATES, "stopped"):
+            st = sub.get("state")
+            if st == "pending":
+                continue
+            if st in ACTIVE_STATES and st not in (*TERMINAL_STATES, "stopped"):
                 sub["state"] = state
+            kept.append(sub)
+        task["subtasks"] = kept
 
 
 def _ensure_task_started(task: dict[str, Any], now: float) -> None:
@@ -266,10 +272,31 @@ class TaskTree:
         if matches:
             subs[matches[0]:matches[-1] + 1] = rows
         else:
+            prev_rid = subs[-1].get("run_id") if subs else None
+            prev_aborted = prev_rid is not None and any(
+                s.get("run_id") == prev_rid and s.get("state") != "done" for s in subs
+            )
+            new_labels = {
+                str(r.get("label") or "").strip().lower()
+                for r in rows
+                if str(r.get("label") or "").strip()
+            }
+            kept: list[dict[str, Any]] = []
             for sub in subs:
-                if sub.get("state") in ACTIVE_STATES and sub.get("state") not in (*TERMINAL_STATES, "stopped"):
+                st = sub.get("state")
+                if st == "pending":
+                    continue
+                norm = str(sub.get("label") or "").strip().lower()
+                if norm in new_labels and (
+                    st != "done"
+                    or (prev_aborted and sub.get("run_id") == prev_rid)
+                    or norm.startswith(("fill ", "select "))
+                ):
+                    continue
+                if st in ACTIVE_STATES and st not in (*TERMINAL_STATES, "stopped"):
                     sub["state"] = "failed"
-            subs.extend(rows)
+                kept.append(sub)
+            subs[:] = kept + rows
 
     def apply_run_state(
         self,

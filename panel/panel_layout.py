@@ -195,6 +195,12 @@ def detail_display_text(tree: Any) -> tuple[str, bool]:
     return (("Completed" if tree.status == "done" else "Preparing"), True)
 
 
+DBUS_WINDOW_ENDPOINTS = (
+    ("/org/devtools/Greenshot", "org.devtools.Greenshot"),
+    ("/org/devtools/DesktopBridge", "org.devtools.DesktopBridge"),
+)
+
+
 def list_windows_dbus(proxy: Any = None) -> tuple[Any, list[dict[str, Any]] | None]:
     if proxy is not None:
         try:
@@ -208,22 +214,23 @@ def list_windows_dbus(proxy: Any = None) -> tuple[Any, list[dict[str, Any]] | No
             pass
     from gi.repository import Gio
 
-    try:
-        p = Gio.DBusProxy.new_for_bus_sync(
-            Gio.BusType.SESSION,
-            Gio.DBusProxyFlags.NONE,
-            None,
-            "org.gnome.Shell",
-            "/org/devtools/DesktopBridge",
-            "org.devtools.DesktopBridge",
-            None,
-        )
-        res = p.call_sync("ListWindows", None, 0, 500, None)
-        raw = res.unpack()[0]
-        data = json.loads(raw) if isinstance(raw, str) else raw
-        wins = data.get("windows", data) if isinstance(data, dict) else data
-        if isinstance(wins, list):
-            return (p, wins)
-    except Exception:
-        pass
+    for obj_path, iface in DBUS_WINDOW_ENDPOINTS:
+        try:
+            p = Gio.DBusProxy.new_for_bus_sync(
+                Gio.BusType.SESSION,
+                Gio.DBusProxyFlags.NONE,
+                None,
+                "org.gnome.Shell",
+                obj_path,
+                iface,
+                None,
+            )
+            res = p.call_sync("ListWindows", None, 0, 500, None)
+            raw = res.unpack()[0]
+            data = json.loads(raw) if isinstance(raw, str) else raw
+            wins = data.get("windows", data) if isinstance(data, dict) else data
+            if isinstance(wins, list):
+                return (p, wins)
+        except Exception:
+            continue
     return (None, None)

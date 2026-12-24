@@ -168,7 +168,7 @@ impl Engine<'_> {
                     self.web_window_id = Some(w.window_id);
                     d.maximize_window(w.window_id);
                     if self.overlay {
-                        crate::browse::overlay::panel::set_target_window(w.window_id);
+                        crate::browse::overlay::panel::set_target_window(w.window_id, Some([w.x, w.y, w.w, w.h]));
                     }
                     break;
                 }
