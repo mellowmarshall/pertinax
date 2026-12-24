@@ -1200,3 +1200,78 @@ fn hidden_radio_clicks_label_without_browse_click_and_skips_disabled() {
     assert_eq!(r2.halted_at, Some(0));
     assert_eq!(disabled.label_evals, 0);
 }
+
+#[test]
+fn new_tab_auto_follows_same_site_and_escalates_cross_site_with_id() {
+    struct NewTabDriver {
+        child_tab: &'static str,
+        child_url: &'static str,
+    }
+    impl Driver for NewTabDriver {
+        fn call(&mut self, tool: &str, args: Value, _timeout_ms: u64) -> Result<ToolOutput, ClientError> {
+            let tab = args["tab"].as_str().unwrap_or_default();
+            let expr = args["expression"].as_str().unwrap_or_default();
+            match tool {
+                "snapshot" if tab == self.child_tab => Ok(ToolOutput {
+                    text: "- heading \"Enroll Home\" [level=1]\n".into(),
+                    structured: None,
+                    is_error: false,
+                }),
+                "snapshot" => Ok(ToolOutput {
+                    text: "- link \"ENROLL NOW\" [ref=e5]\n".into(),
+                    structured: None,
+                    is_error: false,
+                }),
+                "click" => Ok(ToolOutput {
+                    text: String::new(),
+                    structured: Some(json!({"url": "https://georgiaaccess.gov/explore", "newTabs": [self.child_tab]})),
+                    is_error: false,
+                }),
+                "tabs" => Ok(ToolOutput {
+                    text: String::new(),
+                    structured: Some(json!({"tabs": [
+                        {"tab": "1", "url": "https://georgiaaccess.gov/explore"},
+                        {"tab": self.child_tab, "opener": "1", "url": self.child_url}
+                    ]})),
+                    is_error: false,
+                }),
+                "eval" if expr.contains("requestAnimationFrame") => Ok(ToolOutput {
+                    text: String::new(),
+                    structured: Some(json!({"value": {
+                        "connected": true, "visible": true, "enabled": true, "uncovered": true, "stable": true, "frames": true
+                    }})),
+                    is_error: false,
+                }),
+                "eval" if expr.contains("location.href") => {
+                    let u = if tab == self.child_tab { self.child_url } else { "https://georgiaaccess.gov/explore" };
+                    Ok(ToolOutput { text: String::new(), structured: Some(json!({"value": u})), is_error: false })
+                }
+                _ => Ok(ToolOutput { text: String::new(), structured: Some(json!({"value": 0})), is_error: false }),
+            }
+        }
+    }
+
+    let plan: Plan = serde_json::from_value(json!({
+        "tab": "1", "auto_accept": true, "allow_origins": ["https://georgiaaccess.gov"],
+        "steps": [{"verb": "click", "target": "e5"}]
+    })).unwrap();
+
+    let mut same_drv = NewTabDriver { child_tab: "42", child_url: "https://enroll.georgiaaccess.gov/hix/" };
+    let mut pk = FakePicker;
+    let r = Engine::new(&mut same_drv, &mut pk, &NoHint, None, Policy::builtin()).run(&plan);
+    assert_eq!((r.completed, r.halted_at, r.tab.as_deref()), (1, None, Some("42")), "{r:?}");
+    assert_eq!(r.steps[0].outcome, Some(Outcome::Changed));
+    assert_eq!(r.steps[0].readback.as_ref().and_then(|rb| rb.activation), Some("follow_new_tab"));
+
+    let mut cross_drv = NewTabDriver { child_tab: "99", child_url: "https://evil.test/ad" };
+    let mut pk2 = FakePicker;
+    let r2 = Engine::new(&mut cross_drv, &mut pk2, &NoHint, None, Policy::builtin()).run(&plan);
+    assert_eq!((r2.halted_at, r2.tab.as_deref()), (Some(0), Some("1")), "{r2:?}");
+    let esc = r2.steps[0].escalation.as_ref().unwrap();
+    assert_eq!(esc.reason, Reason::NewTab);
+    let page_text = esc.page_text.as_ref().map(|u| u.untrusted.as_str()).unwrap_or_default();
+    assert!(page_text.contains("99") && page_text.contains("https://evil.test/ad"), "{page_text}");
+    let opened = &r2.steps[0].readback.as_ref().unwrap().opened_tabs;
+    assert_eq!(opened.len(), 1);
+    assert_eq!((opened[0].tab.as_str(), opened[0].url.as_deref()), ("99", Some("https://evil.test/ad")));
+}
