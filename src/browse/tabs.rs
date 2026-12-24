@@ -85,10 +85,10 @@ mod tests {
     fn computes_window_relative_positions_and_isolates_windows() {
         let mut d = MockTabsDriver {
             response: json!({"tabs": [
-                {"tab": 100, "window": 1, "group": "domstep", "title": "Google Flights"},
+                {"tab": 100, "window": 1, "group": "pertinax", "title": "Google Flights"},
                 {"tab": 200, "window": 2, "group": "other", "title": "Unrelated"},
-                {"tab": 101, "window": 1, "group": "domstep", "title": "Cape Air"},
-                {"tab": 102, "window": 1, "group": "domstep", "title": "Booking.com"}
+                {"tab": 101, "window": 1, "group": "pertinax", "title": "Cape Air"},
+                {"tab": 102, "window": 1, "group": "pertinax", "title": "Booking.com"}
             ]}),
             calls: Vec::new(),
         };
@@ -108,16 +108,16 @@ mod tests {
     fn falls_back_to_group_and_closes_group() {
         let mut d = MockTabsDriver {
             response: json!({"tabs": [
-                {"tab": "a", "group": "domstep", "title": "First"},
-                {"tab": "b", "group": "domstep", "title": "Second"}
+                {"tab": "a", "group": "pertinax", "title": "First"},
+                {"tab": "b", "group": "pertinax", "title": "Second"}
             ]}),
             calls: Vec::new(),
         };
         let loc = tab_location(&mut d, "b").unwrap();
         assert_eq!(loc.window_pos, 2);
         assert_eq!(loc.window_count, 2);
-        close_group(&mut d, "domstep");
+        close_group(&mut d, "pertinax");
         assert_eq!(d.calls.last().unwrap().0, "tabs");
-        assert_eq!(d.calls.last().unwrap().1, json!({"action": "close", "group": "domstep"}));
+        assert_eq!(d.calls.last().unwrap().1, json!({"action": "close", "group": "pertinax"}));
     }
 }

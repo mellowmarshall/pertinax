@@ -164,7 +164,7 @@ impl Driver for BackgroundTab {
                 ok(json!("set"))
             }
             "eval" if expr.contains("requestAnimationFrame") => ok(json!({"connected": true, "visible": true, "enabled": true, "uncovered": true, "stable": true, "frames": self.frames})),
-            "eval" if expr.contains("__domstepHits||0") => {
+            "eval" if expr.contains("__pertinaxHits||0") => {
                 self.hit_refs.push(args["ref"].as_str().unwrap_or_default().to_string());
                 ok(json!(self.frame_hits))
             }

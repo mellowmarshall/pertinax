@@ -14,14 +14,14 @@ if _MRP_RSI_ROOT.is_dir() and str(_MRP_RSI_ROOT) not in sys.path:
 from mrp_rsi.hashing import sha256_file  # noqa: E402
 from mrp_rsi.locks_and_io import atomic_write_json, utc_now_iso  # noqa: E402
 
-from rsi.domstep_rsi_config import DomstepRsiConfig, build_pinned_env
+from rsi.pertinax_rsi_config import PertinaxRsiConfig, build_pinned_env
 
 MERGE_STRATEGY = "best_val_checkpoint"
 INTERFERENCE_CONTROL = "v6b_replay_mix_with_real_takeover_accumulation"
 
 
 def run_training_stage(
-    cfg: DomstepRsiConfig,
+    cfg: PertinaxRsiConfig,
     *,
     cycle_dir: Path,
     train_data: Path,

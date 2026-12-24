@@ -16,14 +16,14 @@ from mrp_rsi.holdout_ledger import can_test_holdout_candidate  # noqa: E402
 from mrp_rsi.locks_and_io import atomic_write_json, run_json_subprocess  # noqa: E402
 from mrp_rsi.plugins import invoke_step_plugin, resolve_step_plugin  # noqa: E402
 
-from rsi.domstep_rsi_config import (
-    DomstepRsiConfig,
+from rsi.pertinax_rsi_config import (
+    PertinaxRsiConfig,
     HOLDOUT_LEDGER_SCHEMA,
     UNTUNED_DEFAULT_THRESHOLDS,
     build_pinned_env,
-    load_domstep_rsi_manifest,
+    load_pertinax_rsi_manifest,
 )
-from rsi.domstep_rsi_stats import (
+from rsi.pertinax_rsi_stats import (
     ANCHOR_FLOORS,
     evaluate_slice_power,
     extract_eval_metrics,
@@ -32,8 +32,8 @@ from rsi.domstep_rsi_stats import (
 )
 
 
-def run_domstep_eval(
-    cfg: DomstepRsiConfig,
+def run_pertinax_eval(
+    cfg: PertinaxRsiConfig,
     holdout_path: Path,
     *,
     bundle_id: str | None = None,
@@ -41,9 +41,9 @@ def run_domstep_eval(
     platt: tuple[float, float] | None = None,
     timeout_sec: int = 120,
 ) -> dict[str, Any]:
-    """Run installed `domstep rsi eval` via `mrp_rsi.run_json_subprocess`."""
+    """Run installed `pertinax rsi eval` via `mrp_rsi.run_json_subprocess`."""
     cmd = [
-        str(cfg.domstep_bin),
+        str(cfg.pertinax_bin),
         "rsi",
         "eval",
         str(holdout_path),
@@ -64,16 +64,16 @@ def run_domstep_eval(
         return {
             "ok": False,
             "timeout": bool(proc_res.get("timeout")),
-            "error": str(proc_res.get("error") or "domstep rsi eval failed"),
+            "error": str(proc_res.get("error") or "pertinax rsi eval failed"),
         }
     payload = proc_res["data"]
     if not isinstance(payload, dict) or not isinstance(payload.get("eval_summary"), dict):
-        return {"ok": False, "timeout": False, "error": "missing eval_summary in domstep rsi eval output"}
+        return {"ok": False, "timeout": False, "error": "missing eval_summary in pertinax rsi eval output"}
     return {"ok": True, **payload}
 
 
 def _resolve_suite_paths(
-    cfg: DomstepRsiConfig,
+    cfg: PertinaxRsiConfig,
     holdout_path: Path | None,
     anchor_suite_paths: Mapping[str, Path] | None,
 ) -> dict[str, Path]:
@@ -92,7 +92,7 @@ def _resolve_suite_paths(
 
 
 def run_eval_gate(
-    cfg: DomstepRsiConfig,
+    cfg: PertinaxRsiConfig,
     *,
     cycle_id: str,
     holdout_path: Path | None = None,
@@ -147,7 +147,7 @@ def run_eval_gate(
     malformed_reasons: list[str] = []
 
     for name, s_path in suite_map.items():
-        s_res = run_domstep_eval(
+        s_res = run_pertinax_eval(
             cfg,
             s_path,
             bundle_id=bundle_id,
@@ -158,7 +158,7 @@ def run_eval_gate(
             result = {
                 "passed": False,
                 "status": "failed",
-                "reasons": [f"{name}: {s_res.get('error') or 'domstep rsi eval failed'}"],
+                "reasons": [f"{name}: {s_res.get('error') or 'pertinax rsi eval failed'}"],
                 "timeout": bool(s_res.get("timeout")),
                 "holdout_budget": budget,
                 "eval_backend": cfg.eval_backend,
@@ -178,7 +178,7 @@ def run_eval_gate(
 
     untuned_cmp: dict[str, Any] | None = None
     if check_untuned_fallback:
-        untuned_res = run_domstep_eval(
+        untuned_res = run_pertinax_eval(
             cfg,
             suite_map[primary_name],
             bundle_id=bundle_id,
@@ -190,7 +190,7 @@ def run_eval_gate(
         else:
             untuned_cmp = {"error": str(untuned_res.get("error") or "untuned eval failed")}
 
-    manifest = load_domstep_rsi_manifest(cfg.repo_root)
+    manifest = load_pertinax_rsi_manifest(cfg.repo_root)
     bound_fn, bound_spec = resolve_step_plugin(cfg.repo_root, manifest, "confidence_bound")
 
     hard_invs = [

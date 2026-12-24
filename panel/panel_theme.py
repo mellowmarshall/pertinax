@@ -1,4 +1,4 @@
-"""Theme CSS loader, status badge helpers, and height math for domstep-panel."""
+"""Theme CSS loader, status badge helpers, and height math for pertinax-panel."""
 
 from __future__ import annotations
 

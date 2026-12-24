@@ -216,7 +216,7 @@ pub fn cli(a: &Args) -> Result<ExitCode, String> {
         (false, true) => ModeFlag::AutoAccept,
         (false, false) => ModeFlag::AsWritten,
     };
-    let root = default_root().ok_or("set DOMSTEP_LEDGER_DIR, XDG_STATE_HOME or HOME for the ledger")?;
+    let root = default_root().ok_or("set PERTINAX_LEDGER_DIR, XDG_STATE_HOME or HOME for the ledger")?;
     let mut ledger = Ledger::open(&root).map_err(|e| e.to_string())?;
     let server = serve::StaticServer::start(dir.join("app")).map_err(|e| format!("static server: {e}"))?;
     let mut client = BrowseClient::spawn().map_err(|e| e.to_string())?;

@@ -1,4 +1,4 @@
-"""Editable Tier 2 configuration and lineage state for domstep RSI."""
+"""Editable Tier 2 configuration and lineage state for pertinax RSI."""
 
 from __future__ import annotations
 
@@ -20,8 +20,8 @@ from mrp_rsi.locks_and_io import atomic_write_json, backup_corrupt_file, utc_now
 from mrp_rsi.schema import load_rsi_manifest  # noqa: E402
 from mrp_rsi.stats import validate_finite_float  # noqa: E402
 
-HOLDOUT_LEDGER_SCHEMA = "domstep-holdout-ledger/v1"
-LINEAGE_STATE_SCHEMA = "domstep-lineage-state/v1"
+HOLDOUT_LEDGER_SCHEMA = "pertinax-holdout-ledger/v1"
+LINEAGE_STATE_SCHEMA = "pertinax-lineage-state/v1"
 PINNED_BACKEND = "rocm-triton-flash"
 
 GEN0_ANCHOR_BUNDLE_ID = "ettin400m-set-v6b-full-s42"
@@ -63,8 +63,8 @@ def _env_path(key: str, fallback: Path) -> Path:
     return Path(raw) if raw else fallback
 
 
-DEFAULT_TRAIN_DIR = _env_path("DOMSTEP_TRAIN_DIR", _xdg_data_dir() / "domstep" / "train")
-DEFAULT_EVAL_DIR = _env_path("DOMSTEP_EVAL_DIR", DEFAULT_TRAIN_DIR / "runs-v6" / "eval-wave2-sealed")
+DEFAULT_TRAIN_DIR = _env_path("PERTINAX_TRAIN_DIR", _xdg_data_dir() / "pertinax" / "train")
+DEFAULT_EVAL_DIR = _env_path("PERTINAX_EVAL_DIR", DEFAULT_TRAIN_DIR / "runs-v6" / "eval-wave2-sealed")
 DEFAULT_HOLD_OUT_JSONL = DEFAULT_EVAL_DIR / "eval_v6_ettin400m-set-v6b-full-s42_certify_v2_clean.jsonl"
 ANCHOR_SUITE_FILES: dict[str, Path] = {
     "certify_v2_clean": DEFAULT_HOLD_OUT_JSONL,
@@ -96,25 +96,25 @@ GEN0_SUITE_ANCHOR_METRICS: dict[str, dict[str, float]] = {
         "clopper_pearson_upper_95": 0.20831954917550263,
     },
 }
-DEFAULT_NORM_DIR = _env_path("DOMSTEP_NORM_DIR", DEFAULT_TRAIN_DIR / "normalized")
+DEFAULT_NORM_DIR = _env_path("PERTINAX_NORM_DIR", DEFAULT_TRAIN_DIR / "normalized")
 
 
 def _default_repo_root() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
-def _default_domstep_bin() -> Path:
-    raw = os.environ.get("DOMSTEP_BIN", "").strip()
-    return Path(raw) if raw else (Path.home() / ".local" / "bin" / "domstep")
+def _default_pertinax_bin() -> Path:
+    raw = os.environ.get("PERTINAX_BIN", "").strip()
+    return Path(raw) if raw else (Path.home() / ".local" / "bin" / "pertinax")
 
 
 @dataclass
-class DomstepRsiConfig:
+class PertinaxRsiConfig:
     repo_root: Path = field(default_factory=_default_repo_root)
-    domstep_bin: Path = field(default_factory=_default_domstep_bin)
-    ledger_dir: Path = field(default_factory=lambda: _env_path("DOMSTEP_LEDGER_DIR", _xdg_state_dir() / "domstep" / "ledger"))
-    bundle_dir: Path = field(default_factory=lambda: _env_path("DOMSTEP_BUNDLE_DIR", _xdg_state_dir() / "domstep" / "bundles"))
-    runs_root: Path = field(default_factory=lambda: _env_path("DOMSTEP_RSI_RUNS_DIR", _xdg_state_dir() / "domstep" / "rsi-runs"))
+    pertinax_bin: Path = field(default_factory=_default_pertinax_bin)
+    ledger_dir: Path = field(default_factory=lambda: _env_path("PERTINAX_LEDGER_DIR", _xdg_state_dir() / "pertinax" / "ledger"))
+    bundle_dir: Path = field(default_factory=lambda: _env_path("PERTINAX_BUNDLE_DIR", _xdg_state_dir() / "pertinax" / "bundles"))
+    runs_root: Path = field(default_factory=lambda: _env_path("PERTINAX_RSI_RUNS_DIR", _xdg_state_dir() / "pertinax" / "rsi-runs"))
     norm_dir: Path = field(default_factory=lambda: DEFAULT_NORM_DIR)
     holdout_eval_jsonl: Path = field(default_factory=lambda: DEFAULT_HOLD_OUT_JSONL)
     fit_replay_jsonl: Path = field(
@@ -141,7 +141,7 @@ class DomstepRsiConfig:
 
     def __post_init__(self) -> None:
         self.repo_root = Path(self.repo_root)
-        self.domstep_bin = Path(self.domstep_bin)
+        self.pertinax_bin = Path(self.pertinax_bin)
         self.ledger_dir = Path(self.ledger_dir)
         self.bundle_dir = Path(self.bundle_dir)
         self.runs_root = Path(self.runs_root)
@@ -199,19 +199,19 @@ class DomstepRsiConfig:
         return self.bundle_dir / "promotions_frozen"
 
 
-def load_domstep_rsi_manifest(repo_root: Path) -> dict[str, Any]:
+def load_pertinax_rsi_manifest(repo_root: Path) -> dict[str, Any]:
     manifest, errors = load_rsi_manifest(repo_root)
     if manifest is None or errors:
         raise ValueError(f"invalid rsi.json in {repo_root}: {'; '.join(errors)}")
     return manifest
 
 
-def build_pinned_env(cfg: DomstepRsiConfig) -> dict[str, str]:
+def build_pinned_env(cfg: PertinaxRsiConfig) -> dict[str, str]:
     env = dict(os.environ)
-    env["DOMSTEP_BUNDLE_DIR"] = str(cfg.bundle_dir)
-    env["DOMSTEP_LEDGER_DIR"] = str(cfg.ledger_dir)
+    env["PERTINAX_BUNDLE_DIR"] = str(cfg.bundle_dir)
+    env["PERTINAX_LEDGER_DIR"] = str(cfg.ledger_dir)
     env["HIP_VISIBLE_DEVICES"] = str(cfg.hip_visible_devices)
-    env["DOMSTEP_EVAL_BACKEND"] = str(cfg.eval_backend)
+    env["PERTINAX_EVAL_BACKEND"] = str(cfg.eval_backend)
     return env
 
 

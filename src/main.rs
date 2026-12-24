@@ -29,23 +29,23 @@ use run::engine::Engine;
 use std::process::ExitCode;
 
 const USAGE: &str = "usage:
-  domstep mcp
-  domstep snapshot <url> [--query TEXT] [--verb VERB] [--within TEXT]
-  domstep run <plan.toml|plan.json> [--auto-accept] [--allow ORIGIN]... [--keep-tab] [--retries N] [--overlay] [--foreground] [--brain-summary TEXT] [--overlay-hold MS]
-  domstep overlay [tab] [--state planning|thinking|active|paused|done|confirm|stopped|clear] [--text TEXT] [--step LABEL]
-  domstep overlay --open <url> [--foreground] [--state planning] [--text TEXT] [--step LABEL]
-  domstep bench <url> [--iterations N] [--query TEXT]
-  domstep bench-suite --dir DIR [--shadow] [--auto-accept] [--lexical]
-  domstep visual-check
-  domstep rsi ... | domstep bundle ...   (see `domstep rsi` / `domstep bundle`)";
+  pertinax mcp
+  pertinax snapshot <url> [--query TEXT] [--verb VERB] [--within TEXT]
+  pertinax run <plan.toml|plan.json> [--auto-accept] [--allow ORIGIN]... [--keep-tab] [--retries N] [--overlay] [--foreground] [--brain-summary TEXT] [--overlay-hold MS]
+  pertinax overlay [tab] [--state planning|thinking|active|paused|done|confirm|stopped|clear] [--text TEXT] [--step LABEL]
+  pertinax overlay --open <url> [--foreground] [--state planning] [--text TEXT] [--step LABEL]
+  pertinax bench <url> [--iterations N] [--query TEXT]
+  pertinax bench-suite --dir DIR [--shadow] [--auto-accept] [--lexical]
+  pertinax visual-check
+  pertinax rsi ... | pertinax bundle ...   (see `pertinax rsi` / `pertinax bundle`)";
 
 fn open_ledger() -> Result<Ledger, ExitCode> {
     let Some(root) = default_root() else {
-        eprintln!("domstep: set DOMSTEP_LEDGER_DIR, XDG_STATE_HOME or HOME for the ledger");
+        eprintln!("pertinax: set PERTINAX_LEDGER_DIR, XDG_STATE_HOME or HOME for the ledger");
         return Err(ExitCode::from(2));
     };
     Ledger::open(&root).map_err(|e| {
-        eprintln!("domstep: {e}");
+        eprintln!("pertinax: {e}");
         ExitCode::from(2)
     })
 }
@@ -63,7 +63,7 @@ fn cmd_mcp() -> ExitCode {
     match mcp::server::Server::new(ledger, mcp::server::policy_from_env()).serve(stdin.lock(), std::io::stdout()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("domstep mcp: {e}");
+            eprintln!("pertinax mcp: {e}");
             ExitCode::FAILURE
         }
     }
@@ -92,7 +92,7 @@ fn cmd_run(a: &Args) -> Result<ExitCode, String> {
     let path = a.positional.first().ok_or(USAGE)?;
     let src = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
     let mut plan = Plan::parse(&src, path.ends_with(".toml"))?;
-    plan.auto_accept |= a.has("auto-accept") || std::env::var("DOMSTEP_DEFAULT_AUTO_ACCEPT").ok().as_deref() == Some("1");
+    plan.auto_accept |= a.has("auto-accept") || std::env::var("PERTINAX_DEFAULT_AUTO_ACCEPT").ok().as_deref() == Some("1");
     plan.allow_origins.extend(a.all("allow"));
     if plan.allow_origins.is_empty() && let Some(env_allow) = mcp::server::policy_from_env() {
         plan.allow_origins = env_allow;
@@ -100,8 +100,8 @@ fn cmd_run(a: &Args) -> Result<ExitCode, String> {
     if let Some(n) = a.get("retries") {
         plan.max_retries = n.parse::<u8>().map_err(|_| "invalid --retries".to_string())?.min(3);
     }
-    plan.overlay |= a.has("overlay") || std::env::var("DOMSTEP_OVERLAY").ok().as_deref() == Some("1");
-    plan.foreground |= a.has("foreground") || std::env::var("DOMSTEP_FOREGROUND").ok().as_deref() == Some("1");
+    plan.overlay |= a.has("overlay") || std::env::var("PERTINAX_OVERLAY").ok().as_deref() == Some("1");
+    plan.foreground |= a.has("foreground") || std::env::var("PERTINAX_FOREGROUND").ok().as_deref() == Some("1");
     if let Some(bs) = a.get("brain-summary") {
         plan.brain_summary = Some(bs.to_string());
     }
@@ -204,7 +204,7 @@ fn cmd_bench(a: &Args) -> Result<(), String> {
 
 fn cmd_visual_check() -> Result<ExitCode, String> {
     let Some(mut v) = visual::deskdive::DeskDiveVisual::from_env()? else {
-        print_json(&serde_json::json!({"visual": "disabled", "reason": "DOMSTEP_VISUAL_SWAY is not 1; opaque surfaces emit route=visual packets only"}));
+        print_json(&serde_json::json!({"visual": "disabled", "reason": "PERTINAX_VISUAL_SWAY is not 1; opaque surfaces emit route=visual packets only"}));
         return Ok(ExitCode::from(3));
     };
     let t0 = std::time::Instant::now();
@@ -234,7 +234,7 @@ fn main() -> ExitCode {
         _ => Err(USAGE.to_string()),
     };
     res.unwrap_or_else(|e| {
-        eprintln!("domstep: {e}");
+        eprintln!("pertinax: {e}");
         ExitCode::FAILURE
     })
 }

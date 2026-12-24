@@ -115,7 +115,7 @@ fn match_window(wins: &[DesktopWindow], query: &str) -> Option<DesktopWindow> {
 
 impl GnomeDesktop {
     pub fn from_env() -> Option<GnomeDesktop> {
-        let bin = tool_path("DOMSTEP_GNOME_DESKTOP", "gnome-desktop");
+        let bin = tool_path("PERTINAX_GNOME_DESKTOP", "gnome-desktop");
         is_executable(&bin).then(|| GnomeDesktop { bin, rpc: Arc::new(Mutex::new(None)) })
     }
 

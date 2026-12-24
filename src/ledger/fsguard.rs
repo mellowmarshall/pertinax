@@ -32,7 +32,7 @@ pub fn state_dir(env_key: &str, leaf: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
-    Some(state.join("domstep").join(leaf))
+    Some(state.join("pertinax").join(leaf))
 }
 
 fn deepest_existing(path: &Path) -> Result<(PathBuf, PathBuf), GuardError> {
@@ -168,7 +168,7 @@ mod tests {
     use super::*;
 
     fn scratch(tag: &str) -> PathBuf {
-        let p = std::env::temp_dir().join(format!("domstep-guard-{tag}-{}", std::process::id()));
+        let p = std::env::temp_dir().join(format!("pertinax-guard-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
         std::fs::create_dir_all(&p).unwrap();
         p

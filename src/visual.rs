@@ -76,7 +76,7 @@ pub trait VisualTier {
 
 pub fn tier_from_env() -> Option<deskdive::DeskDiveVisual> {
     deskdive::DeskDiveVisual::from_env().unwrap_or_else(|e| {
-        eprintln!("domstep: visual tier disabled: {e}");
+        eprintln!("pertinax: visual tier disabled: {e}");
         None
     })
 }

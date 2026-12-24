@@ -7,7 +7,7 @@ import panel_theme as pt
 from panel_tree import TaskTree
 
 
-class TestDomstepPanel(unittest.TestCase):
+class TestPertinaxPanel(unittest.TestCase):
     def test_typography_and_width_restored_for_readability(self):
         css = pt.PANEL_CSS.decode("utf-8")
         self.assertGreaterEqual(pt.PANEL_WIDTH, 360)
@@ -216,7 +216,7 @@ class TestDomstepPanel(unittest.TestCase):
             self.assertIsInstance(dd["ts_ms"], int)
 
     def test_panel_wires_instant_button_press_destroy_and_latches(self):
-        src = (Path(__file__).resolve().parent / "domstep_panel.py").read_text(encoding="utf-8")
+        src = (Path(__file__).resolve().parent / "pertinax_panel.py").read_text(encoding="utf-8")
         view_src = (Path(__file__).resolve().parent / "panel_view.py").read_text(encoding="utf-8")
         chrome_src = (Path(__file__).resolve().parent / "panel_chrome.py").read_text(encoding="utf-8")
         ctrl_src = (Path(__file__).resolve().parent / "panel_ctrl.py").read_text(encoding="utf-8")

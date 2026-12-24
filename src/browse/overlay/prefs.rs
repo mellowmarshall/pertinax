@@ -50,7 +50,7 @@ impl Default for UserPrefs {
 }
 
 pub fn prefs_path() -> Option<PathBuf> {
-    if let Ok(p) = std::env::var("DOMSTEP_PREFS_PATH") {
+    if let Ok(p) = std::env::var("PERTINAX_PREFS_PATH") {
         let trimmed = p.trim();
         if !trimmed.is_empty() {
             return Some(PathBuf::from(trimmed));
@@ -62,12 +62,12 @@ pub fn prefs_path() -> Option<PathBuf> {
     if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
         && !xdg.trim().is_empty()
     {
-        return Some(PathBuf::from(xdg.trim()).join("domstep").join("prefs.json"));
+        return Some(PathBuf::from(xdg.trim()).join("pertinax").join("prefs.json"));
     }
     std::env::var("HOME")
         .ok()
         .filter(|h| !h.trim().is_empty())
-        .map(|h| PathBuf::from(h.trim()).join(".config").join("domstep").join("prefs.json"))
+        .map(|h| PathBuf::from(h.trim()).join(".config").join("pertinax").join("prefs.json"))
 }
 
 pub fn effective_foreground(explicit: Option<bool>) -> bool {
@@ -77,7 +77,7 @@ pub fn effective_foreground(explicit: Option<bool>) -> bool {
     match load().focus_mode {
         FocusMode::Background => false,
         FocusMode::Focus => {
-            std::env::var("DOMSTEP_FOREGROUND").ok().as_deref() == Some("1")
+            std::env::var("PERTINAX_FOREGROUND").ok().as_deref() == Some("1")
                 || prefs_path().is_some()
         }
     }
@@ -124,10 +124,10 @@ mod tests {
         assert_eq!(def.dock_side, "left");
         assert!(!def.collapsed);
 
-        let dir = std::env::temp_dir().join(format!("domstep-prefs-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("pertinax-prefs-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("prefs.json");
-        unsafe { std::env::set_var("DOMSTEP_PREFS_PATH", &path); }
+        unsafe { std::env::set_var("PERTINAX_PREFS_PATH", &path); }
         let want = UserPrefs {
             full_auto: true,
             focus_mode: FocusMode::Background,
@@ -145,7 +145,7 @@ mod tests {
         assert!(effective_foreground(None));
         save(&UserPrefs { focus_mode: FocusMode::Background, ..want }).unwrap();
         assert!(!effective_foreground(None));
-        unsafe { std::env::remove_var("DOMSTEP_PREFS_PATH"); }
+        unsafe { std::env::remove_var("PERTINAX_PREFS_PATH"); }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -90,11 +90,11 @@ pub struct SocketPicker {
 }
 
 pub fn default_socket() -> Option<PathBuf> {
-    if let Ok(p) = std::env::var("DOMSTEP_PICKER_SOCK") {
+    if let Ok(p) = std::env::var("PERTINAX_PICKER_SOCK") {
         return (!p.is_empty()).then(|| PathBuf::from(p));
     }
     let base = std::env::var("XDG_RUNTIME_DIR").ok().filter(|b| b.starts_with('/'))?;
-    Some(PathBuf::from(base).join("domstep").join("picker.sock"))
+    Some(PathBuf::from(base).join("pertinax").join("picker.sock"))
 }
 
 impl SocketPicker {
@@ -104,7 +104,7 @@ impl SocketPicker {
 
     fn post_keepalive(&mut self, route: &str, body: &[u8]) -> Result<Vec<u8>, String> {
         let head = format!(
-            "POST {route} HTTP/1.1\r\nHost: domstep\r\nContent-Type: application/json\r\nAccept: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n",
+            "POST {route} HTTP/1.1\r\nHost: pertinax\r\nContent-Type: application/json\r\nAccept: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n",
             body.len()
         );
         exchange_keepalive(&mut self.conn, &self.path, &head, body, self.timeout)
@@ -159,7 +159,7 @@ pub fn get(path: &Path, route: &str, timeout: Duration) -> Result<Vec<u8>, Strin
 #[cfg(test)]
 pub fn post(path: &Path, route: &str, body: &[u8], timeout: Duration) -> Result<Vec<u8>, String> {
     let head = format!(
-        "POST {route} HTTP/1.1\r\nHost: domstep\r\nContent-Type: application/json\r\nAccept: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "POST {route} HTTP/1.1\r\nHost: pertinax\r\nContent-Type: application/json\r\nAccept: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
     exchange_close(path, &head, body, timeout)
@@ -191,7 +191,7 @@ mod tests {
 
     fn serve_once(reply: String) -> (PathBuf, std::thread::JoinHandle<serde_json::Value>) {
         let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let dir = std::env::temp_dir().join(format!("domstep-wire-{}-{n}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("pertinax-wire-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let sock = dir.join("picker.sock");
@@ -264,7 +264,7 @@ mod tests {
 
     #[test]
     fn deadline_bounds_a_silent_server() {
-        let dir = std::env::temp_dir().join(format!("domstep-slow-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("pertinax-slow-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let sock = dir.join("s.sock");
         let _ = std::fs::remove_file(&sock);
@@ -290,7 +290,7 @@ mod tests {
     #[test]
     fn keepalive_reuses_one_connection_and_reconnects_on_stale_eof() {
         let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let dir = std::env::temp_dir().join(format!("domstep-wire-ka-{}-{n}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("pertinax-wire-ka-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let sock = dir.join("picker.sock");

@@ -1,4 +1,4 @@
-"""Shared mrp_rsi integration package for domstep."""
+"""Shared mrp_rsi integration package for pertinax."""
 
 from __future__ import annotations
 

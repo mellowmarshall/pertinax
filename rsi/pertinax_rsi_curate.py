@@ -1,4 +1,4 @@
-"""L1 curation wrapper reusing domstep rsi mine and mrp_rsi curation/plugin primitives."""
+"""L1 curation wrapper reusing pertinax rsi mine and mrp_rsi curation/plugin primitives."""
 
 from __future__ import annotations
 
@@ -21,11 +21,11 @@ from mrp_rsi.holdout_ledger import load_holdout_ledger, update_holdout_ledger  #
 from mrp_rsi.locks_and_io import atomic_write_json, atomic_write_text, run_json_subprocess  # noqa: E402
 from mrp_rsi.plugins import invoke_step_plugin  # noqa: E402
 
-from rsi.domstep_rsi_config import (
-    DomstepRsiConfig,
+from rsi.pertinax_rsi_config import (
+    PertinaxRsiConfig,
     HOLDOUT_LEDGER_SCHEMA,
     build_pinned_env,
-    load_domstep_rsi_manifest,
+    load_pertinax_rsi_manifest,
 )
 
 GROUP_SPLIT_KEY = "origin"
@@ -87,8 +87,8 @@ def _row_dedup_key(row: Mapping[str, Any]) -> tuple[str, str, str, str]:
     )
 
 
-def _make_group_key_fn(cfg: DomstepRsiConfig, holdout_origins: set[str]):
-    manifest = load_domstep_rsi_manifest(cfg.repo_root)
+def _make_group_key_fn(cfg: PertinaxRsiConfig, holdout_origins: set[str]):
+    manifest = load_pertinax_rsi_manifest(cfg.repo_root)
     canon_holdout = {canonicalize_origin(item) for item in holdout_origins if canonicalize_origin(item)}
     bare_holdout = {item for item in canon_holdout if "." not in item}
 
@@ -151,7 +151,7 @@ def seed_holdout_ledger_from_jsonl(
 
 
 def curate_cycle_data(
-    cfg: DomstepRsiConfig,
+    cfg: PertinaxRsiConfig,
     cycle_dir: Path,
     *,
     import_demos: Sequence[Path] = (),
@@ -160,7 +160,7 @@ def curate_cycle_data(
     """Mine real ledger data (including human_takeover), block holdout leaks, and accumulate."""
     mine_out = cycle_dir / "mined"
     cmd = [
-        str(cfg.domstep_bin),
+        str(cfg.pertinax_bin),
         "rsi",
         "mine",
         "--ledger",
@@ -175,7 +175,7 @@ def curate_cycle_data(
     if not proc_res["ok"]:
         return {
             "ok": False,
-            "error": str(proc_res.get("error") or "domstep rsi mine failed"),
+            "error": str(proc_res.get("error") or "pertinax rsi mine failed"),
             "training_rows": 0,
             "human_takeover_rows": 0,
             "new_real_rows": 0,

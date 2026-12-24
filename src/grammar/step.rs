@@ -119,7 +119,7 @@ impl ValueSpec {
         match self {
             ValueSpec::Literal(v) => Some(v.clone()),
             ValueSpec::Secret { secret } => {
-                let key = format!("DOMSTEP_SECRET_{}", secret.to_ascii_uppercase());
+                let key = format!("PERTINAX_SECRET_{}", secret.to_ascii_uppercase());
                 std::env::var(key).ok().filter(|v| !v.is_empty())
             }
         }

@@ -1,4 +1,4 @@
-"""Pure two-level Task -> Subtask hierarchy state machine for domstep-panel."""
+"""Pure two-level Task -> Subtask hierarchy state machine for pertinax-panel."""
 
 from __future__ import annotations
 

@@ -19,10 +19,10 @@ MAX_DESKTOP_QUEUES = 4
 
 
 def require_kernels_dir() -> str:
-    env_dir = os.getenv("DOMSTEP_KERNELS_DIR", "").strip()
+    env_dir = os.getenv("PERTINAX_KERNELS_DIR", "").strip()
     if not env_dir or not Path(env_dir).is_dir():
         raise RuntimeError(
-            "DOMSTEP_KERNELS_DIR must be set to a valid directory containing "
+            "PERTINAX_KERNELS_DIR must be set to a valid directory containing "
             "rocm_modernbert_flash.py and rocm_modernbert_fused.py"
         )
     return env_dir
@@ -182,7 +182,7 @@ def patch_modernbert_triton(mb_model: nn.Module, *, fused_ops: bool = True) -> N
             raise ValueError("Triton FlashAttention requires one int32 length per sequence")
         return flash.modernbert_triton_attention_forward(module, query, key, value, attention_mask, **kwargs)
 
-    name = "domstep_modernbert_triton"
+    name = "pertinax_modernbert_triton"
     if name not in ALL_ATTENTION_FUNCTIONS:
         ALL_ATTENTION_FUNCTIONS.register(name, dispatch)
     if name not in ALL_MASK_ATTENTION_FUNCTIONS:

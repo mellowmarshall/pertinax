@@ -26,7 +26,7 @@ impl Policy {
             Ok(Some(m)) => Policy::from_manifest(&m),
             Ok(None) => Policy::builtin(),
             Err(e) => {
-                eprintln!("domstep: ignoring bundle store: {e}");
+                eprintln!("pertinax: ignoring bundle store: {e}");
                 Policy::builtin()
             }
         }
@@ -56,15 +56,15 @@ impl Policy {
             .and_then(|r| match Store::open_existing(&r).and_then(|s| s.map(|s| s.current_manifest()).transpose().map(Option::flatten)) {
                 Ok(m) => m.map(|m| Policy::from_manifest(&m)),
                 Err(e) => {
-                    eprintln!("domstep: ignoring bundle store: {e}");
+                    eprintln!("pertinax: ignoring bundle store: {e}");
                     None
                 }
             });
         let base = from_store
             .or_else(|| super::wire::default_socket().as_deref().and_then(Policy::from_picker_socket))
             .unwrap_or_else(Policy::builtin);
-        let platt = std::env::var("DOMSTEP_PLATT").ok();
-        let mode = std::env::var("DOMSTEP_PICKER_MODE").ok();
+        let platt = std::env::var("PERTINAX_PLATT").ok();
+        let mode = std::env::var("PERTINAX_PICKER_MODE").ok();
         base.with_overrides(platt.as_deref(), mode.as_deref())
     }
 }

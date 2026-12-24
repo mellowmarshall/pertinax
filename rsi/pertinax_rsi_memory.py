@@ -19,7 +19,7 @@ from mrp_rsi.sim_memory import (  # noqa: E402
     summarize_sim_memory,
 )
 
-from rsi.domstep_rsi_config import load_lineage_state, save_lineage_state
+from rsi.pertinax_rsi_config import load_lineage_state, save_lineage_state
 
 MAX_REASONS = 6
 MAX_REASON_CHARS = 240

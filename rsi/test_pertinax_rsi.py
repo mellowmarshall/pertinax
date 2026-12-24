@@ -1,4 +1,4 @@
-"""Unit and integration proof tests for domstep mrp_rsi integration."""
+"""Unit and integration proof tests for pertinax mrp_rsi integration."""
 
 from __future__ import annotations
 
@@ -24,29 +24,29 @@ from mrp_rsi.holdout_ledger import (  # noqa: E402
 )
 from mrp_rsi.locks_and_io import rsi_cycle_guard  # noqa: E402
 
-from rsi.domstep_rsi_config import (  # noqa: E402
-    DomstepRsiConfig,
+from rsi.pertinax_rsi_config import (  # noqa: E402
+    PertinaxRsiConfig,
     GEN0_ANCHOR_METRICS,
     GEN0_ANCHOR_THRESHOLDS,
     HOLDOUT_LEDGER_SCHEMA,
-    load_domstep_rsi_manifest,
+    load_pertinax_rsi_manifest,
 )
-from rsi.domstep_rsi_curate import canonicalize_origin, curate_cycle_data  # noqa: E402
-from rsi.domstep_rsi_cycle import check_canary_drift_plugin, classify_picker_fallbacks, run_cycle  # noqa: E402
-from rsi.domstep_rsi_gate import run_eval_gate  # noqa: E402
+from rsi.pertinax_rsi_curate import canonicalize_origin, curate_cycle_data  # noqa: E402
+from rsi.pertinax_rsi_cycle import check_canary_drift_plugin, classify_picker_fallbacks, run_cycle  # noqa: E402
+from rsi.pertinax_rsi_gate import run_eval_gate  # noqa: E402
 from mrp_rsi.freeze import evaluate_canary_drift, is_promotions_frozen  # noqa: E402
 from mrp_rsi.plugins import invoke_step_plugin, resolve_step_plugin  # noqa: E402
 from mrp_rsi.promote import atomic_promote_symlink_with_rollback  # noqa: E402
-from rsi.domstep_rsi_memory import (  # noqa: E402
+from rsi.pertinax_rsi_memory import (  # noqa: E402
     load_sim_memory,
     record_cycle_entry,
     summarize_problem_counts,
 )
-from rsi.domstep_rsi_promote import (  # noqa: E402
+from rsi.pertinax_rsi_promote import (  # noqa: E402
     fit_continuous_thresholds,
     promote_calibration_fastpath,
 )
-from rsi.domstep_rsi_stats import (  # noqa: E402
+from rsi.pertinax_rsi_stats import (  # noqa: E402
     check_anchor_floors,
     clamp_thresholds_to_gen0,
     evaluate_slice_power,
@@ -54,7 +54,7 @@ from rsi.domstep_rsi_stats import (  # noqa: E402
 )
 
 
-def _make_cfg(tmp: Path, *, domstep_bin: Path | None = None) -> DomstepRsiConfig:
+def _make_cfg(tmp: Path, *, pertinax_bin: Path | None = None) -> PertinaxRsiConfig:
     runs_root = tmp / "runs"
     ledger_dir = tmp / "ledger"
     bundle_dir = tmp / "bundles"
@@ -65,8 +65,8 @@ def _make_cfg(tmp: Path, *, domstep_bin: Path | None = None) -> DomstepRsiConfig
     os.chmod(ledger_dir, 0o700)
     bundle_dir.mkdir(parents=True, exist_ok=True)
     os.chmod(bundle_dir, 0o700)
-    return DomstepRsiConfig(
-        domstep_bin=domstep_bin if domstep_bin is not None else (Path.home() / ".local" / "bin" / "domstep"),
+    return PertinaxRsiConfig(
+        pertinax_bin=pertinax_bin if pertinax_bin is not None else (Path.home() / ".local" / "bin" / "pertinax"),
         ledger_dir=ledger_dir,
         bundle_dir=bundle_dir,
         runs_root=runs_root,
@@ -76,31 +76,31 @@ def _make_cfg(tmp: Path, *, domstep_bin: Path | None = None) -> DomstepRsiConfig
     )
 
 
-class TestDomstepRsiHardening(unittest.TestCase):
-    def test_missing_domstep_bin_fails_before_any_cycle_work(self) -> None:
+class TestPertinaxRsiHardening(unittest.TestCase):
+    def test_missing_pertinax_bin_fails_before_any_cycle_work(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
-            missing_bin = tmp / "does-not-exist" / "domstep"
-            cfg_missing = _make_cfg(tmp / "m", domstep_bin=missing_bin)
+            missing_bin = tmp / "does-not-exist" / "pertinax"
+            cfg_missing = _make_cfg(tmp / "m", pertinax_bin=missing_bin)
             with self.assertRaises((FileNotFoundError, RuntimeError, ValueError)):
                 run_cycle(cfg_missing, mode="mine", cycle_id="cycle-missing")
             self.assertFalse((cfg_missing.runs_root / "cycle-missing").exists())
             self.assertFalse(cfg_missing.sim_memory_path.exists())
 
-            volatile_bin = tmp / "v" / "target" / "release" / "domstep"
+            volatile_bin = tmp / "v" / "target" / "release" / "pertinax"
             volatile_bin.parent.mkdir(parents=True, exist_ok=True)
             volatile_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
             os.chmod(volatile_bin, 0o755)
-            cfg_volatile = _make_cfg(tmp / "v", domstep_bin=volatile_bin)
+            cfg_volatile = _make_cfg(tmp / "v", pertinax_bin=volatile_bin)
             with self.assertRaises((FileNotFoundError, RuntimeError, ValueError)):
                 run_cycle(cfg_volatile, mode="mine", cycle_id="cycle-volatile")
             self.assertFalse((cfg_volatile.runs_root / "cycle-volatile").exists())
             self.assertFalse(cfg_volatile.sim_memory_path.exists())
 
-    def test_missing_domstep_bin_does_not_block_status_mode(self) -> None:
+    def test_missing_pertinax_bin_does_not_block_status_mode(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
-            cfg = _make_cfg(tmp, domstep_bin=tmp / "missing" / "domstep")
+            cfg = _make_cfg(tmp, pertinax_bin=tmp / "missing" / "pertinax")
             out = run_cycle(cfg, mode="status")
             self.assertTrue(out["ok"])
             self.assertEqual(out["mode"], "status")
@@ -137,11 +137,11 @@ class TestDomstepRsiHardening(unittest.TestCase):
         self.assertEqual(counts["malformed"], 0)
 
 
-class TestDomstepRsiPipeline(unittest.TestCase):
+class TestPertinaxRsiPipeline(unittest.TestCase):
     def test_holdout_budget_enforces_cap_and_resets_on_promotion(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
-            cfg = _make_cfg(tmp, domstep_bin=tmp / "never-called-domstep")
+            cfg = _make_cfg(tmp, pertinax_bin=tmp / "never-called-pertinax")
             ok0, _ = can_test_holdout_candidate(
                 cfg.holdout_ledger_path,
                 max_holdout_candidates=2,
@@ -179,11 +179,11 @@ class TestDomstepRsiPipeline(unittest.TestCase):
             self.assertEqual(budget["holdout_candidates_tested_since_promotion"], 0)
 
     def test_curate_blocks_holdout_origin_leaks_and_keeps_human_takeover(self) -> None:
-        domstep_bin = Path.home() / ".local" / "bin" / "domstep"
-        self.assertTrue(domstep_bin.is_file(), f"missing installed binary: {domstep_bin}")
+        pertinax_bin = Path.home() / ".local" / "bin" / "pertinax"
+        self.assertTrue(pertinax_bin.is_file(), f"missing installed binary: {pertinax_bin}")
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
-            cfg = _make_cfg(tmp, domstep_bin=domstep_bin)
+            cfg = _make_cfg(tmp, pertinax_bin=pertinax_bin)
             day = cfg.ledger_dir / "2026-12-23"
             day.mkdir(parents=True, exist_ok=True)
             os.chmod(day, 0o700)
@@ -381,7 +381,7 @@ class TestDomstepRsiPipeline(unittest.TestCase):
             self.assertTrue(any(item["problem_id"] == "gate:confirm_miss" for item in top_k))
 
     def test_declared_plugins_dispatch_builtin_and_custom(self) -> None:
-        manifest = load_domstep_rsi_manifest(_REPO_ROOT)
+        manifest = load_pertinax_rsi_manifest(_REPO_ROOT)
         cp = invoke_step_plugin(_REPO_ROOT, manifest, "confidence_bound", 19, 1569)
         self.assertAlmostEqual(cp["upper"], 0.01885, places=4)
 
@@ -442,8 +442,8 @@ class TestDomstepRsiPipeline(unittest.TestCase):
             self.assertEqual(cur["human_takeover_rows"], 0)
 
     def test_multi_suite_web_and_desktop_gate_single_charge(self) -> None:
-        domstep_bin = Path.home() / ".local" / "bin" / "domstep"
-        self.assertTrue(domstep_bin.is_file(), f"missing installed binary: {domstep_bin}")
+        pertinax_bin = Path.home() / ".local" / "bin" / "pertinax"
+        self.assertTrue(pertinax_bin.is_file(), f"missing installed binary: {pertinax_bin}")
         self.assertEqual(canonicalize_origin("app://gnome-calculator"), "app://gnome-calculator")
         self.assertEqual(canonicalize_origin("app://org.gnome.Calculator/win"), "app://org.gnome.calculator")
 
@@ -471,7 +471,7 @@ class TestDomstepRsiPipeline(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
-            cfg = _make_cfg(tmp, domstep_bin=domstep_bin)
+            cfg = _make_cfg(tmp, pertinax_bin=pertinax_bin)
             cfg.gen0_anchor_thresholds = {"tau_abs": 0.80, "tau_margin": 0.35, "tau_none": 0.20}
             web_suite = tmp / "certify_v2_clean.jsonl"
             desk_suite = tmp / "ubuntu_atspi_test.jsonl"

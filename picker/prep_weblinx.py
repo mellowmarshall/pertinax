@@ -297,7 +297,7 @@ def stream_split(
 ) -> dict[str, Any]:
     verbs, demo_hosts = load_chat_meta(csv_path)
     blocked_demos = {d for d, hs in demo_hosts.items() if hs & denylist}
-    req = urllib.request.Request(url, headers={"User-Agent": "domstep-prep/1"})
+    req = urllib.request.Request(url, headers={"User-Agent": "pertinax-prep/1"})
     kept: list[dict[str, Any]] = []
     demo_counts: Counter[str] = Counter()
     reasons: Counter[str] = Counter()

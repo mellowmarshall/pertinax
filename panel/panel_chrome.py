@@ -1,4 +1,4 @@
-"""GTK3 chrome builders for domstep-panel header actions, edge pill, toggles, takeover, confirm, and done slots."""
+"""GTK3 chrome builders for pertinax-panel header actions, edge pill, toggles, takeover, confirm, and done slots."""
 
 from __future__ import annotations
 

@@ -87,7 +87,7 @@ mod tests {
 
     #[test]
     fn serves_files_and_refuses_traversal() {
-        let dir = std::env::temp_dir().join(format!("domstep-serve-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("pertinax-serve-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a.html"), "<p>hi</p>").unwrap();
         assert!(safe_path(&dir, "/../etc/passwd").is_none());

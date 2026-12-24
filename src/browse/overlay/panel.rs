@@ -19,7 +19,7 @@ fn owner_cache() -> &'static Mutex<Option<(PathBuf, u32, String)>> {
 fn geom_cache() -> &'static Mutex<Option<(u64, [i64; 4])>> { LAST_WIN_GEOM.get_or_init(|| Mutex::new(None)) }
 
 pub fn sock_path() -> Option<PathBuf> {
-    if let Ok(p) = std::env::var("DOMSTEP_PANEL_SOCK") {
+    if let Ok(p) = std::env::var("PERTINAX_PANEL_SOCK") {
         let trimmed = p.trim();
         if !trimmed.is_empty() {
             return Some(PathBuf::from(trimmed));
@@ -29,21 +29,21 @@ pub fn sock_path() -> Option<PathBuf> {
         .ok()
         .filter(|d| !d.trim().is_empty())
         .or_else(|| crate::desktop::session_env::discover().xdg_runtime_dir)?;
-    Some(PathBuf::from(dir).join("domstep").join("panel.sock"))
+    Some(PathBuf::from(dir).join("pertinax").join("panel.sock"))
 }
 
 pub fn enabled() -> bool {
     if cfg!(test) {
         return false;
     }
-    if std::env::var("DOMSTEP_PANEL").ok().as_deref() == Some("0") {
+    if std::env::var("PERTINAX_PANEL").ok().as_deref() == Some("0") {
         return false;
     }
     crate::desktop::session_env::discover().has_display() && sock_path().is_some()
 }
 
 fn find_panel_bin() -> Option<PathBuf> {
-    if let Ok(p) = std::env::var("DOMSTEP_PANEL_BIN") {
+    if let Ok(p) = std::env::var("PERTINAX_PANEL_BIN") {
         let path = PathBuf::from(p.trim());
         if path.is_file() {
             return Some(path);
@@ -51,7 +51,7 @@ fn find_panel_bin() -> Option<PathBuf> {
     }
     if let Ok(path_var) = std::env::var("PATH") {
         for dir in std::env::split_paths(&path_var) {
-            let cand = dir.join("domstep-panel");
+            let cand = dir.join("pertinax-panel");
             if cand.is_file() {
                 return Some(cand);
             }
@@ -60,13 +60,13 @@ fn find_panel_bin() -> Option<PathBuf> {
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
-        for cand in [dir.join("domstep-panel"), dir.join("../panel/domstep_panel.py")] {
+        for cand in [dir.join("pertinax-panel"), dir.join("../panel/pertinax_panel.py")] {
             if cand.is_file() {
                 return Some(cand);
             }
         }
     }
-    let repo_cand = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("panel/domstep_panel.py");
+    let repo_cand = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("panel/pertinax_panel.py");
     repo_cand.is_file().then_some(repo_cand)
 }
 
@@ -110,9 +110,9 @@ fn spawn_panel(path: &Path) -> Option<()> {
     };
     crate::desktop::session_env::discover().apply_to(&mut cmd);
     cmd.env("GDK_BACKEND", "x11")
-        .env("DOMSTEP_PANEL_SOCK", path)
-        .env("DOMSTEP_PANEL_OWNER_PID", ctx.owner_pid.to_string())
-        .env("DOMSTEP_PANEL_SESSION_ID", &ctx.session_id)
+        .env("PERTINAX_PANEL_SOCK", path)
+        .env("PERTINAX_PANEL_OWNER_PID", ctx.owner_pid.to_string())
+        .env("PERTINAX_PANEL_SESSION_ID", &ctx.session_id)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -439,7 +439,7 @@ mod tests {
 
     #[test]
     fn panel_ipc_round_trips_state_status_poll_trail_and_close() {
-        let dir = std::env::temp_dir().join(format!("domstep-panel-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("pertinax-panel-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let sock = dir.join("panel.sock");

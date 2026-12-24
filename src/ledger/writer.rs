@@ -10,7 +10,7 @@ pub struct Ledger {
 }
 
 pub fn default_root() -> Option<PathBuf> {
-    fsguard::state_dir("DOMSTEP_LEDGER_DIR", "ledger")
+    fsguard::state_dir("PERTINAX_LEDGER_DIR", "ledger")
 }
 
 pub fn utc_date(ms: u128) -> String {
@@ -50,7 +50,7 @@ mod tests {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     fn scratch(tag: &str) -> PathBuf {
-        let p = std::env::temp_dir().join(format!("domstep-{tag}-{}", std::process::id()));
+        let p = std::env::temp_dir().join(format!("pertinax-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
         std::fs::create_dir_all(&p).unwrap();
         p

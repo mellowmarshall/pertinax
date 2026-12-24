@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Browser-scoped left/right edge GTK3 overlay panel for domstep (no desktop struts, zero Cairo)."""
+"""Browser-scoped left/right edge GTK3 overlay panel for pertinax (no desktop struts, zero Cairo)."""
 
 from __future__ import annotations
 
@@ -40,11 +40,11 @@ def run_panel(sock_path: Path) -> None:
     gi.require_version("Gdk", "3.0")
     from gi.repository import Gdk, GLib, Gtk, Pango
 
-    class DomstepPanel:
+    class PertinaxPanel:
         def __init__(self) -> None:
             self.gtk = Gtk
             self.sock_path = sock_path
-            self.session_id = os.environ.get("DOMSTEP_PANEL_SESSION_ID", "").strip()
+            self.session_id = os.environ.get("PERTINAX_PANEL_SESSION_ID", "").strip()
             self.prefs = load_prefs()
             self.tree = TaskTree()
             self.paused = self.auto_paused = self.prev_paused = self.stopped = False
@@ -67,7 +67,7 @@ def run_panel(sock_path: Path) -> None:
             self.steer: str | None = None
             self.steer_open = False
             self._last_timer_txt = ""
-            self.owner_pid = int(os.environ.get("DOMSTEP_PANEL_OWNER_PID") or 0)
+            self.owner_pid = int(os.environ.get("PERTINAX_PANEL_OWNER_PID") or 0)
             self.target_window_id: int | None = None
             self.last_win_geom: tuple[int, int, int, int] | None = None
             self.dbus_proxy: Any = None
@@ -97,7 +97,7 @@ def run_panel(sock_path: Path) -> None:
             )
 
             self.win = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
-            self.win.set_title("domstep-panel")
+            self.win.set_title("pertinax-panel")
             self.win.set_decorated(False)
             self.win.set_resizable(True)
             self.win.set_keep_above(True)
@@ -412,7 +412,7 @@ def run_panel(sock_path: Path) -> None:
             Gtk.main_quit()
             return False
 
-    panel = DomstepPanel()
+    panel = PertinaxPanel()
     signal.signal(signal.SIGTERM, lambda *_: GLib.idle_add(panel.quit))
     signal.signal(signal.SIGINT, lambda *_: GLib.idle_add(panel.quit))
     Gtk.main()

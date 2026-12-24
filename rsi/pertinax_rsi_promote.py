@@ -26,12 +26,12 @@ from mrp_rsi.holdout_ledger import reset_holdout_candidates_on_promotion  # noqa
 from mrp_rsi.locks_and_io import atomic_symlink, atomic_write_json, run_json_subprocess, utc_now_iso  # noqa: E402
 from mrp_rsi.promote import atomic_promote_symlink_with_rollback  # noqa: E402
 
-from rsi.domstep_rsi_config import (
-    DomstepRsiConfig,
+from rsi.pertinax_rsi_config import (
+    PertinaxRsiConfig,
     HOLDOUT_LEDGER_SCHEMA,
     build_pinned_env,
 )
-from rsi.domstep_rsi_stats import (
+from rsi.pertinax_rsi_stats import (
     clamp_thresholds_to_gen0,
     verify_thresholds_within_gen0_band,
 )
@@ -70,7 +70,7 @@ def fit_continuous_thresholds(
 
 
 def promote_calibration_fastpath(
-    cfg: DomstepRsiConfig,
+    cfg: PertinaxRsiConfig,
     *,
     cycle_id: str,
     model_path: Path,
@@ -126,7 +126,7 @@ def promote_calibration_fastpath(
         }
     expected_sha = sha256_file(model_path)
     payload = {
-        "schema": "domstep-calibration/v1",
+        "schema": "pertinax-calibration/v1",
         "cycle_id": cycle_id,
         "model_sha256": expected_sha,
         "thresholds": clamped,
@@ -157,7 +157,7 @@ def promote_calibration_fastpath(
 
 
 def promote_symlink_bundle(
-    cfg: DomstepRsiConfig,
+    cfg: PertinaxRsiConfig,
     *,
     cycle_id: str,
     target_dir: Path,
@@ -193,7 +193,7 @@ def promote_symlink_bundle(
 
 
 def promote_bundle_with_rollback(
-    cfg: DomstepRsiConfig,
+    cfg: PertinaxRsiConfig,
     *,
     cycle_id: str,
     candidate_dir: Path,
@@ -201,7 +201,7 @@ def promote_bundle_with_rollback(
     smoke_fn: Callable[..., bool | dict[str, Any]],
     timeout_sec: int = 120,
 ) -> dict[str, Any]:
-    """Verify bundle weights SHA-256, run `domstep rsi promote`, and restore previous symlink on smoke failure."""
+    """Verify bundle weights SHA-256, run `pertinax rsi promote`, and restore previous symlink on smoke failure."""
     manifest_path = candidate_dir / "manifest.json"
     if not manifest_path.is_file():
         return {"promoted": False, "rolled_back": False, "status": "failed", "reason": "missing candidate manifest.json"}
@@ -228,7 +228,7 @@ def promote_bundle_with_rollback(
     current_link = cfg.bundle_dir / "current"
     prev_target: str | None = os.readlink(current_link) if current_link.is_symlink() else None
     cmd = [
-        str(cfg.domstep_bin),
+        str(cfg.pertinax_bin),
         "rsi",
         "promote",
         "--from-dir",
@@ -246,7 +246,7 @@ def promote_bundle_with_rollback(
             "promoted": False,
             "rolled_back": False,
             "status": "failed" if proc_res.get("timeout") else "gate_reject",
-            "reason": str(proc_res.get("error") or "domstep rsi promote failed"),
+            "reason": str(proc_res.get("error") or "pertinax rsi promote failed"),
         }
 
     try:

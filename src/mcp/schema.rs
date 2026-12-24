@@ -26,7 +26,7 @@ fn step_schema() -> Value {
             "surface": {"type": "string", "enum": ["auto", "web", "desktop", "visual"]},
             "app": {"type": "string"},
             "target": target_schema(),
-            "value": {"description": "Literal string, or {\"secret\": NAME} read from DOMSTEP_SECRET_<NAME>; never logged", "anyOf": [{"type": "string"}, {"type": "object", "properties": {"secret": {"type": "string"}}, "required": ["secret"]}]},
+            "value": {"description": "Literal string, or {\"secret\": NAME} read from PERTINAX_SECRET_<NAME>; never logged", "anyOf": [{"type": "string"}, {"type": "object", "properties": {"secret": {"type": "string"}}, "required": ["secret"]}]},
             "expect": {"type": "object", "properties": {"url": {"type": "string"}, "text": {"type": "string"}, "gone": {"type": "string"}}},
             "timeout_ms": {"type": "integer", "minimum": 100, "maximum": 120000},
             "confirmed": {"type": "boolean", "description": "Set true only when the user has explicitly authorized this confirm-gated action (including user-authorized test/payment fills; fill values are always scrubbed from reports and ledgers). Never bypasses low-confidence gates."}
@@ -84,7 +84,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "web_run",
-            "description": "Run deterministic DOM steps in the user's browser through browse. Always declare top-level tasks first via web_overlay(state=\"planning\", goal=..., tasks=[...]), pass task on each call so actions nest as subtasks, and batch multiple {text, role?, within?} Pertinax query steps per call (use snapshot refs like \"e12\" only after an escalation). Stops at the first step that needs a decision and returns a versioned handoff packet. Auto-accept only applies to origins also listed in DOMSTEP_ALLOW_ORIGINS.",
+            "description": "Run deterministic DOM steps in the user's browser through browse. Always declare top-level tasks first via web_overlay(state=\"planning\", goal=..., tasks=[...]), pass task on each call so actions nest as subtasks, and batch multiple {text, role?, within?} Pertinax query steps per call (use snapshot refs like \"e12\" only after an escalation). Stops at the first step that needs a decision and returns a versioned handoff packet. Auto-accept only applies to origins also listed in PERTINAX_ALLOW_ORIGINS.",
             "inputSchema": {"type": "object", "properties": run_props, "required": ["steps"]}
         },
         {

@@ -1,4 +1,4 @@
-"""Non-blocking Unix domain socket JSON-line server for domstep-panel."""
+"""Non-blocking Unix domain socket JSON-line server for pertinax-panel."""
 
 from __future__ import annotations
 

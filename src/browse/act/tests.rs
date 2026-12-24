@@ -48,7 +48,7 @@ fn readback_parses_string_and_object_new_tabs_and_lists_children() {
         fn call(&mut self, tool: &str, args: Value, _timeout_ms: u64) -> Result<ToolOutput, ClientError> {
             assert_eq!(tool, "tabs");
             assert_eq!(args["action"], json!("list"));
-            assert_eq!(args["group"], json!("domstep"));
+            assert_eq!(args["group"], json!("pertinax"));
             Ok(ToolOutput {
                 text: String::new(),
                 structured: Some(json!({"tabs": [
@@ -106,7 +106,7 @@ fn open_tab_filters_desktop_and_star_origins() {
             if tool == "tabs" {
                 return Ok(ToolOutput {
                     text: String::new(),
-                    structured: Some(json!({"tabs": [{"tab": 42, "group": "domstep"}]})),
+                    structured: Some(json!({"tabs": [{"tab": 42, "group": "pertinax"}]})),
                     is_error: false,
                 });
             }

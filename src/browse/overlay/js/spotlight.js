@@ -1,5 +1,5 @@
 (el, arg)=>{
-  const id='__domstep_spotlight_root';
+  const id='__pertinax_spotlight_root';
   const CLEAR_MS=140;
   const GLIDE_MS=180;
   const EASE='cubic-bezier(.2,0,0,1)';

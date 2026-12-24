@@ -209,9 +209,9 @@ class TestQwenList(unittest.TestCase):
             load_qwen_list_bundle(self.bundle)
 
     def test_rust_adopt_and_replay(self) -> None:
-        exe = os.environ.get("DOMSTEP_BIN") or shutil.which("domstep")
+        exe = os.environ.get("PERTINAX_BIN") or shutil.which("pertinax")
         if not exe:
-            self.skipTest("Set DOMSTEP_BIN to the built domstep binary")
+            self.skipTest("Set PERTINAX_BIN to the built pertinax binary")
         store = self.root / "isolated-store"
 
         def cli(*parts: str | Path) -> dict:

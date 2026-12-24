@@ -1,4 +1,4 @@
-"""Two-level Task -> Subtask accordion rendering (Gtk.Revealer) and smooth auto-scroll for domstep-panel."""
+"""Two-level Task -> Subtask accordion rendering (Gtk.Revealer) and smooth auto-scroll for pertinax-panel."""
 
 from __future__ import annotations
 

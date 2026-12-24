@@ -75,7 +75,7 @@ const FIND_DOM_CLICKABLE_JS: &str = r#"(_el, arg) => {
   if (cx < 0 || cy < 0 || cx >= window.innerWidth || cy >= window.innerHeight) return null;
   const at = document.elementFromPoint(cx, cy);
   if (!at || (at !== pick.el && !pick.el.contains(at) && !at.contains(pick.el))) return null;
-  window.__domstepDomFallbackEl = pick.el;
+  window.__pertinaxDomFallbackEl = pick.el;
   return {
     text: pick.label.slice(0, 120),
     tag: pick.el.tagName.toLowerCase(),
@@ -85,8 +85,8 @@ const FIND_DOM_CLICKABLE_JS: &str = r#"(_el, arg) => {
   };
 }"#;
 
-const CLICK_DOM_FALLBACK_JS: &str = "(()=>{const e=window.__domstepDomFallbackEl;if(!e||!e.isConnected)return false;e.click();return true;})()";
-const CLEAR_DOM_FALLBACK_JS: &str = "(()=>{window.__domstepDomFallbackEl=null;return true;})()";
+const CLICK_DOM_FALLBACK_JS: &str = "(()=>{const e=window.__pertinaxDomFallbackEl;if(!e||!e.isConnected)return false;e.click();return true;})()";
+const CLEAR_DOM_FALLBACK_JS: &str = "(()=>{window.__pertinaxDomFallbackEl=null;return true;})()";
 
 #[derive(Debug, Clone, Deserialize)]
 struct DomFallbackHit {

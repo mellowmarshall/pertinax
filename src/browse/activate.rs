@@ -10,7 +10,7 @@ macro_rules! actionable_js {
 }
 
 const PROBE: &str = concat!(
-    "(e)=>new Promise(res=>{const V=e.ownerDocument.defaultView||window,k='__domstepHits';if(!e[k+'Armed']){e[k+'Armed']=1;for(const t of ['mousedown','click'])e.addEventListener(t,()=>{V[k]=(V[k]||0)+1},true)}V[k]=0;let f=false;V.requestAnimationFrame(()=>{f=true});let r=e.getBoundingClientRect();if(r.bottom<0||r.right<0||r.top>V.innerHeight||r.left>V.innerWidth){e.scrollIntoView({block:'center',inline:'center'});r=e.getBoundingClientRect()}V.setTimeout(()=>{",
+    "(e)=>new Promise(res=>{const V=e.ownerDocument.defaultView||window,k='__pertinaxHits';if(!e[k+'Armed']){e[k+'Armed']=1;for(const t of ['mousedown','click'])e.addEventListener(t,()=>{V[k]=(V[k]||0)+1},true)}V[k]=0;let f=false;V.requestAnimationFrame(()=>{f=true});let r=e.getBoundingClientRect();if(r.bottom<0||r.right<0||r.top>V.innerHeight||r.left>V.innerWidth){e.scrollIntoView({block:'center',inline:'center'});r=e.getBoundingClientRect()}V.setTimeout(()=>{",
     actionable_js!(),
     "res({connected:e.isConnected,visible,enabled,uncovered,stable:Math.abs(q.x-r.x)<1&&Math.abs(q.y-r.y)<1&&Math.abs(q.width-r.width)<1&&Math.abs(q.height-r.height)<1,frames:f})},60)})"
 );
@@ -37,7 +37,7 @@ const FILL_DIRECT: &str = concat!(
 
 const SETTLE: &str = "(_,b)=>new Promise(res=>{const W=window;if(location.href!==b)return res(true);let t=0;const o=new MutationObserver(()=>fin(true)),fin=v=>{o.disconnect();W.clearTimeout(t);W.removeEventListener('hashchange',h);res(v)},h=()=>fin(true);o.observe(document,{subtree:true,childList:true,attributes:true,characterData:true});W.addEventListener('hashchange',h);t=W.setTimeout(()=>fin(location.href!==b),400)})";
 
-const HITS: &str = "(e)=>(e.ownerDocument.defaultView||window).__domstepHits||0";
+const HITS: &str = "(e)=>(e.ownerDocument.defaultView||window).__pertinaxHits||0";
 
 const ACTIVATE: &str = concat!("(e)=>{if(!e.isConnected)return 'not_actionable';", actionable_js!(), "if(!(visible&&enabled&&uncovered))return 'not_actionable';e.click();return 'done'}");
 

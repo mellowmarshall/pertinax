@@ -39,7 +39,7 @@ pub struct Txn<'a> {
 }
 
 pub fn default_root() -> Option<PathBuf> {
-    fsguard::state_dir("DOMSTEP_BUNDLE_DIR", "bundles")
+    fsguard::state_dir("PERTINAX_BUNDLE_DIR", "bundles")
 }
 
 fn s<E: std::fmt::Display>(e: E) -> String {
@@ -267,7 +267,7 @@ impl Txn<'_> {
 pub fn scratch(tag: &str) -> PathBuf {
     static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    let p = std::env::temp_dir().join(format!("domstep-bundle-{tag}-{}-{n}", std::process::id()));
+    let p = std::env::temp_dir().join(format!("pertinax-bundle-{tag}-{}-{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&p);
     p
 }

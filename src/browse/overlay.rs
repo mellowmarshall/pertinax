@@ -301,13 +301,13 @@ mod tests {
         let expr = d.calls[1].1["expression"].as_str().unwrap();
         assert!(expr.starts_with("(_el, arg)=>{"));
         assert!(expr.contains("attachShadow({mode:'closed'})"));
-        assert!(expr.contains("data-domstep-overlay"));
-        assert!(expr.contains("domstepBlink"));
+        assert!(expr.contains("data-pertinax-overlay"));
+        assert!(expr.contains("pertinaxBlink"));
         assert!(expr.contains("data-steer-input"));
         assert!(expr.contains("ui={hlLayer,drawer,scrim,"));
         assert!(expr.contains("flex-direction:column"));
-        assert!(expr.contains("__domstep_scroll_v1"));
-        assert!(!expr.contains("__domstep_cursor_v1"));
+        assert!(expr.contains("__pertinax_scroll_v1"));
+        assert!(!expr.contains("__pertinax_cursor_v1"));
         assert!(expr.contains("left:0;bottom:0;width:320px"));
         assert!(expr.contains("font:700 24px"));
         assert!(expr.contains("s==='planning'"));

@@ -17,7 +17,7 @@ def is_nvidia_cuda(device: torch.device | str) -> bool:
 
 
 def has_rocm_kernels() -> bool:
-    return bool(os.getenv("DOMSTEP_KERNELS_DIR", "").strip())
+    return bool(os.getenv("PERTINAX_KERNELS_DIR", "").strip())
 
 
 def uses_rocm_triton(device: torch.device | str) -> bool:

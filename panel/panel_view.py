@@ -1,4 +1,4 @@
-"""Widget tree assembly for the domstep-panel GTK3 window (372px layout, reserved 76px slot)."""
+"""Widget tree assembly for the pertinax-panel GTK3 window (372px layout, reserved 76px slot)."""
 
 from __future__ import annotations
 
