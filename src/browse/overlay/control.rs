@@ -36,9 +36,13 @@ pub struct ControlPoll {
     pub steer: Option<String>,
     pub human_actions: Vec<HumanAction>,
     pub idle_ms: Option<u64>,
+    pub full_auto: Option<bool>,
+    pub focus_mode: Option<bool>,
+    pub confirm_decision: Option<bool>,
 }
 
 pub fn set_acting(d: &mut dyn Driver, tab: &str, acting: bool) {
+    super::spotlight::set_acting_flag(d, tab, acting);
     if super::panel::enabled() {
         return;
     }
@@ -50,7 +54,18 @@ pub fn poll_control(d: &mut dyn Driver, tab: &str) -> Result<ControlPoll, String
         return Ok(ControlPoll { stopped: true, ..ControlPoll::default() });
     }
     if super::panel::enabled() {
-        return Ok(super::panel::poll().unwrap_or_default());
+        let mut p = super::panel::poll().unwrap_or_default();
+        if let Some(h) = super::spotlight::poll_human_input(d, tab) {
+            if !h.human_actions.is_empty() {
+                p.human_actions.extend(h.human_actions);
+            }
+            if h.auto_paused && !p.stopped {
+                p.paused = true;
+                p.auto_paused = true;
+            }
+            p.idle_ms = h.idle_ms;
+        }
+        return Ok(p);
     }
     let out = d
         .call("eval", json!({"tab": tab, "expression": POLL_JS}), 2_000)
@@ -94,7 +109,7 @@ pub fn poll_control(d: &mut dyn Driver, tab: &str) -> Result<ControlPoll, String
                 .collect()
         })
         .unwrap_or_default();
-    Ok(ControlPoll { paused, auto_paused, stopped, steer, human_actions, idle_ms })
+    Ok(ControlPoll { paused, auto_paused, stopped, steer, human_actions, idle_ms, ..ControlPoll::default() })
 }
 
 pub fn read_prior_trail(d: &mut dyn Driver, tab: &str) -> Vec<String> {

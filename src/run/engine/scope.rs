@@ -1,4 +1,5 @@
 use super::recover::{pick_web_window, screen_point_for};
+use super::resolve;
 use super::{Engine, Halt, halt};
 use crate::browse::act::{self, Readback, Scope};
 use crate::browse::activate::{self, Activation};
@@ -10,8 +11,155 @@ use crate::grammar::step::{Step, TargetSpec, Verb};
 use crate::ledger::redact::{origin, strip_url};
 use crate::run::deliver::{self, Delivery};
 use crate::run::escalate::Reason;
+use crate::run::report::{ResolveReport, StepCtx};
+use crate::safety::confirm;
+use std::time::{Duration, Instant};
 
 impl Engine<'_> {
+    pub(super) fn rename_active_trail(&mut self, name: &str, verb: Verb) {
+        if let Some(label) = super::trail::format_ref_label(verb, name)
+            && let Some(t) = self.trail.as_mut()
+            && let Some(s) = t.steps.get_mut(t.active_index)
+        {
+            s.label = label;
+        }
+    }
+
+    pub(super) fn paint_current_trail(&mut self, target_ref: Option<&str>, target_prob: Option<f64>) {
+        if !self.overlay {
+            return;
+        }
+        let Some(trail) = self.trail.as_ref() else { return };
+        let mut final_state = trail.to_state(None, target_ref.map(String::from), target_prob);
+        final_state.target_rect = target_ref.and_then(|r| overlay::fetch_rect(self.driver, &self.tab, r));
+        overlay::paint_trail(self.driver, &self.tab, &final_state);
+    }
+
+    pub(super) fn persist_trail(&mut self) {
+        if self.overlay
+            && let Some(trail) = self.trail.as_ref()
+        {
+            overlay::write_prior_trail(self.driver, &self.tab, &trail.done_labels());
+        }
+    }
+
+    pub(super) fn resolve_only_impl(&mut self, step: &Step) -> ResolveReport {
+        self.refresh_url();
+        let mut ctx = StepCtx::default();
+        let outcome = resolve::pre_snapshot_confirm_for(step, self.full_auto).map(Err).unwrap_or_else(|| {
+            let snap = self.snapshot()?;
+            let snap = self.scoped(step, &snap).map_or(snap, |s| s.1);
+            resolve::resolve_with_mode(self.driver, &self.tab, &snap, step, self.picker, crate::pick::gate::Mode::AutoAccept, &self.policy, self.full_auto)
+        });
+        let mut rep = ResolveReport { run_id: self.run_id.clone(), tab: self.tab.clone(), shadow: self.mode() == crate::pick::gate::Mode::Shadow, accepted_ref: None, verdict: None, pick_timing: None, escalation: None };
+        let h = match outcome {
+            Ok(r) => {
+                rep.accepted_ref = r.ref_id;
+                rep.verdict = r.verdict;
+                rep.pick_timing = r.timing;
+                let probs = rep.verdict.as_ref().map(|v| v.probs.clone()).unwrap_or_default();
+                Box::new(Halt { candidates: r.candidates, probs, picker: r.picker, ..Halt::new(Reason::ShadowHold, "resolve only; no action taken".to_string()) })
+            }
+            Err(h) => {
+                rep.pick_timing = h.timing.clone();
+                h
+            }
+        };
+        ctx.candidates = h.candidates.clone();
+        ctx.probs = h.probs.clone();
+        rep.escalation = Some(self.packet(0, step, &h, &ctx));
+        rep
+    }
+    pub(super) fn hydrate_trail_labels(&mut self, snap: &Snapshot) {
+        if let Some(t) = self.trail.as_mut()
+            && t.hydrate_from_snapshot(snap)
+            && self.overlay
+        {
+            self.paint_current_trail(None, None);
+        }
+    }
+
+    pub(super) fn resolve_with_stale_ref_recovery(
+        &mut self,
+        snap: &Snapshot,
+        step: &Step,
+        mode: crate::pick::gate::Mode,
+    ) -> Result<resolve::Resolved, Box<Halt>> {
+        match resolve::resolve_with_mode(self.driver, &self.tab, snap, step, self.picker, mode, &self.policy, self.full_auto) {
+            Ok(r) => Ok(r),
+            Err(h) if h.reason == Reason::NoCandidate && mode == crate::pick::gate::Mode::AutoAccept => {
+                let Some(TargetSpec::Ref(r)) = step.target.as_ref() else { return Err(h); };
+                let Some((role, name)) = self.trail.as_ref().and_then(|t| t.ref_labels.get(r).cloned()) else {
+                    return Err(h);
+                };
+                let mut qstep = step.clone();
+                qstep.target = Some(TargetSpec::Query {
+                    text: name,
+                    role: (!role.is_empty()).then_some(role),
+                    within: None,
+                });
+                let fresh = act::snapshot(self.driver, &self.tab).map(|(s, _)| s).unwrap_or_else(|_| snap.clone());
+                resolve::resolve_with_mode(self.driver, &self.tab, &fresh, &qstep, self.picker, mode, &self.policy, self.full_auto)
+            }
+            Err(h) => Err(h),
+        }
+    }
+
+    pub(super) fn pulse_target_spotlight(&mut self, ref_id: Option<&str>, verb: Verb) {
+        if !self.overlay || !overlay::panel::enabled() || !matches!(verb, Verb::Click | Verb::Fill | Verb::Select) {
+            return;
+        }
+        let Some(r) = ref_id else { return };
+        if let Some(rect) = overlay::fetch_rect(self.driver, &self.tab, r) {
+            let status = self.trail.as_ref().map(|t| t.status.as_str()).unwrap_or("active");
+            overlay::spotlight::paint_spotlight(self.driver, &self.tab, &rect, status, true);
+        }
+    }
+
+    pub(super) fn is_human_gate_step(&self, step: &Step, h: &Halt) -> bool {
+        let q = step.target.as_ref().and_then(TargetSpec::query_text);
+        let w = step.target.as_ref().and_then(TargetSpec::within);
+        q.is_some_and(|s| confirm::detect_human_gate(s).is_some())
+            || w.is_some_and(|s| confirm::detect_human_gate(s).is_some())
+            || h.detail.as_deref().is_some_and(|s| confirm::detect_human_gate(s).is_some())
+            || h.would_pick.as_ref().and_then(|p| h.candidates.iter().find(|c| c.id == p.id))
+                .is_some_and(|c| confirm::detect_human_gate(&c.name).is_some() || confirm::detect_human_gate(&c.ancestor).is_some())
+    }
+
+    pub(super) fn wait_inline_confirm(&mut self, trail_idx: usize, step: &Step, h: &Halt) -> bool {
+        if self.full_auto || !self.overlay || !overlay::panel::enabled() || self.is_human_gate_step(step, h) {
+            return false;
+        }
+        let label = self.trail.as_ref()
+            .and_then(|t| t.steps.get(trail_idx))
+            .map(|s| s.label.clone())
+            .unwrap_or_else(|| overlay::format_step_label(step, None));
+        let detail = h.detail.as_deref().unwrap_or("Confirm this action?");
+        if !overlay::panel::prompt_confirm(&label, detail) {
+            return false;
+        }
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while Instant::now() < deadline {
+            if let Some(p) = overlay::panel::poll() {
+                if let Some(fa) = p.full_auto {
+                    self.full_auto = fa;
+                    if fa {
+                        let _ = overlay::panel::clear_pause(Some("Switched to Full Auto"));
+                        return true;
+                    }
+                }
+                if p.stopped || p.confirm_decision == Some(false) {
+                    return false;
+                }
+                if p.confirm_decision == Some(true) {
+                    return true;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        false
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn settle_async_effect(
         &mut self,

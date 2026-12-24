@@ -1,0 +1,115 @@
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FocusMode {
+    Focus,
+    Background,
+}
+
+impl Default for FocusMode {
+    fn default() -> Self {
+        FocusMode::Focus
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UserPrefs {
+    pub full_auto: bool,
+    pub focus_mode: FocusMode,
+    pub dock_side: String,
+    pub collapsed: bool,
+}
+
+impl Default for UserPrefs {
+    fn default() -> Self {
+        UserPrefs {
+            full_auto: !cfg!(test),
+            focus_mode: FocusMode::Focus,
+            dock_side: "left".to_string(),
+            collapsed: false,
+        }
+    }
+}
+
+pub fn prefs_path() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("DOMSTEP_PREFS_PATH") {
+        let trimmed = p.trim();
+        if !trimmed.is_empty() {
+            return Some(PathBuf::from(trimmed));
+        }
+    }
+    if cfg!(test) {
+        return None;
+    }
+    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
+        && !xdg.trim().is_empty()
+    {
+        return Some(PathBuf::from(xdg.trim()).join("domstep").join("prefs.json"));
+    }
+    std::env::var("HOME")
+        .ok()
+        .filter(|h| !h.trim().is_empty())
+        .map(|h| PathBuf::from(h.trim()).join(".config").join("domstep").join("prefs.json"))
+}
+
+pub fn load() -> UserPrefs {
+    let Some(path) = prefs_path() else {
+        return UserPrefs::default();
+    };
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return UserPrefs::default();
+    };
+    let mut p: UserPrefs = serde_json::from_str(&raw).unwrap_or_default();
+    if p.dock_side != "right" {
+        p.dock_side = "left".to_string();
+    }
+    p
+}
+
+pub fn save(prefs: &UserPrefs) -> Result<(), String> {
+    let Some(path) = prefs_path() else {
+        return Ok(());
+    };
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let tmp = path.with_file_name(format!(".{}.tmp.{}", "prefs.json", std::process::id()));
+    let body = serde_json::to_string_pretty(prefs).map_err(|e| e.to_string())?;
+    std::fs::write(&tmp, body).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_prefs_safe_in_tests_and_round_trips_via_env() {
+        let def = UserPrefs::default();
+        assert!(!def.full_auto);
+        assert_eq!(def.focus_mode, FocusMode::Focus);
+        assert_eq!(def.dock_side, "left");
+        assert!(!def.collapsed);
+
+        let dir = std::env::temp_dir().join(format!("domstep-prefs-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("prefs.json");
+        unsafe { std::env::set_var("DOMSTEP_PREFS_PATH", &path); }
+        let want = UserPrefs {
+            full_auto: true,
+            focus_mode: FocusMode::Background,
+            dock_side: "right".into(),
+            collapsed: true,
+        };
+        save(&want).unwrap();
+        assert_eq!(load(), want);
+        std::fs::write(&path, r#"{"full_auto":false,"dock_side":"bogus"}"#).unwrap();
+        let norm = load();
+        assert!(!norm.full_auto && norm.dock_side == "left");
+        unsafe { std::env::remove_var("DOMSTEP_PREFS_PATH"); }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

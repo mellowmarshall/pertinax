@@ -28,6 +28,7 @@ pub struct Engine<'a> {
     pub run_id: String,
     pub allow_origins: Vec<String>,
     pub auto_accept: bool,
+    pub full_auto: bool,
     pub policy: Policy,
     pub visual: Option<&'a mut dyn VisualTier>,
     pub desktop: Option<GnomeDesktop>,
@@ -76,6 +77,7 @@ impl<'a> Engine<'a> {
             run_id: new_run_id(),
             allow_origins: Vec::new(),
             auto_accept: false,
+            full_auto: false,
             policy,
             visual: None,
             desktop: None,
@@ -166,13 +168,19 @@ impl<'a> Engine<'a> {
     pub(super) fn step_at(&mut self, index: usize, trail_idx: usize, step: &Step) -> StepReport {
         let t0 = Instant::now();
         let mut attempt = 0u8;
+        let mut confirmed_once = false;
         let (mut ctx, result) = loop {
             self.refresh_url();
             let mut ctx = StepCtx { pre_url: self.url.clone(), mode: Some(self.mode()), bundle_id: self.policy.bundle_id.clone(), surface: Some("web_dom"), ..StepCtx::default() };
-            let result = self.execute(step, &mut ctx);
-            let result = self.visual_fallback(step, result, &mut ctx);
+            let cur_step = if confirmed_once { let mut s = step.clone(); s.confirmed = true; std::borrow::Cow::Owned(s) } else { std::borrow::Cow::Borrowed(step) };
+            let result = self.execute(&cur_step, &mut ctx);
+            let result = self.visual_fallback(&cur_step, result, &mut ctx);
+            if !confirmed_once && let Err(e) = &result && e.0.reason == Reason::ConfirmRequired && self.wait_inline_confirm(trail_idx, &cur_step, &e.0) {
+                confirmed_once = true;
+                continue;
+            }
             let retry = match &result {
-                Err(e) => retry::should_retry(e.0.reason, &e.0, self.mode(), attempt, self.max_retries),
+                Err(e) => retry::within_budget(t0.elapsed().as_millis() as u64, step.timeout()) && retry::should_retry(e.0.reason, &e.0, self.mode(), attempt, self.max_retries),
                 Ok(_) => false,
             };
             if !retry {
@@ -288,7 +296,7 @@ impl<'a> Engine<'a> {
         let bare = |h: Box<Halt>| Box::new((h, None, None));
         let allow_targetless_search = resolve::resolve_targetless_search_enter(self.driver, &self.tab, step, self.last_filled_search);
         if !allow_targetless_search
-            && let Some(h) = resolve::pre_snapshot_confirm(step)
+            && let Some(h) = resolve::pre_snapshot_confirm_for(step, self.full_auto)
         {
             return Err(bare(h));
         }
@@ -305,16 +313,17 @@ impl<'a> Engine<'a> {
             return self.assert(step, value.as_deref()).map(|o| (o, None, None, None)).map_err(bare);
         }
         let before = self.snapshot().map_err(bare)?;
+        self.hydrate_trail_labels(&before);
         let truncated = self.truncated;
         let has_collapsed = self.has_collapsed;
         let mode = self.mode();
         let scoped = self.scoped(step, &before);
         let initial_snap = scoped.as_ref().map_or(&before, |s| &s.1);
-        let resolved = match resolve::resolve(self.driver, &self.tab, initial_snap, step, self.picker, mode, &self.policy) {
+        let resolved = match self.resolve_with_stale_ref_recovery(initial_snap, step, mode) {
             Ok(r) => r,
             Err(h) if has_collapsed && h.reason == Reason::NoCandidate => {
                 if let Some(full_uncollapsed) = act::uncollapsed_snapshot(self.driver, &self.tab) {
-                    match resolve::resolve(self.driver, &self.tab, &full_uncollapsed, step, self.picker, mode, &self.policy) {
+                    match self.resolve_with_stale_ref_recovery(&full_uncollapsed, step, mode) {
                         Ok(r) => r,
                         Err(h2) => {
                             if step.verb == Verb::Click
@@ -375,6 +384,7 @@ impl<'a> Engine<'a> {
         }
         let before_url = self.url.clone();
         if self.overlay {
+            self.pulse_target_spotlight(resolved.ref_id.as_deref(), step.verb);
             overlay::set_acting(self.driver, &self.tab, true);
         }
         let probe = deliver::probe_for(self.driver, &self.tab, step.verb, resolved.ref_id.as_deref(), &role);
@@ -455,31 +465,7 @@ impl<'a> Engine<'a> {
     }
 
     pub fn resolve_only(&mut self, step: &Step) -> ResolveReport {
-        self.refresh_url();
-        let mut ctx = StepCtx::default();
-        let outcome = resolve::pre_snapshot_confirm(step).map(Err).unwrap_or_else(|| {
-            let snap = self.snapshot()?;
-            let snap = self.scoped(step, &snap).map_or(snap, |s| s.1);
-            resolve::resolve(self.driver, &self.tab, &snap, step, self.picker, Mode::AutoAccept, &self.policy)
-        });
-        let mut rep = ResolveReport { run_id: self.run_id.clone(), tab: self.tab.clone(), shadow: self.mode() == Mode::Shadow, accepted_ref: None, verdict: None, pick_timing: None, escalation: None };
-        let h = match outcome {
-            Ok(r) => {
-                rep.accepted_ref = r.ref_id;
-                rep.verdict = r.verdict;
-                rep.pick_timing = r.timing;
-                let probs = rep.verdict.as_ref().map(|v| v.probs.clone()).unwrap_or_default();
-                Box::new(Halt { candidates: r.candidates, probs, picker: r.picker, ..Halt::new(Reason::ShadowHold, "resolve only; no action taken".to_string()) })
-            }
-            Err(h) => {
-                rep.pick_timing = h.timing.clone();
-                h
-            }
-        };
-        ctx.candidates = h.candidates.clone();
-        ctx.probs = h.probs.clone();
-        rep.escalation = Some(self.packet(0, step, &h, &ctx));
-        rep
+        self.resolve_only_impl(step)
     }
 }
 

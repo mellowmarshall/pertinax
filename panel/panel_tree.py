@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 ESCALATION_STATES = ("thinking", "paused", "confirm", "failed", "stopped", "visual")
@@ -17,7 +18,21 @@ def _new_task(title: str, state: str = "pending", attempt: int = 1) -> dict[str,
         "attempt": attempt,
         "subtasks": [],
         "fail_reason": "",
+        "started_ts": time.monotonic() if state in ACTIVE_STATES else None,
+        "elapsed_s": None,
     }
+
+
+def _freeze_task(task: dict[str, Any], now: float) -> None:
+    st_ts = task.get("started_ts")
+    if st_ts is not None:
+        task["elapsed_s"] = round(max(0.0, now - float(st_ts)), 1)
+        task["started_ts"] = None
+
+
+def _ensure_task_started(task: dict[str, Any], now: float) -> None:
+    if task.get("started_ts") is None and task.get("elapsed_s") is None:
+        task["started_ts"] = now
 
 
 class TaskTree:
@@ -28,6 +43,8 @@ class TaskTree:
         self.tasks: list[dict[str, Any]] = []
         self.active_task_idx = -1
         self.flat_runs: list[tuple[str, list[dict[str, Any]]]] = []
+        self.run_started_ts: float | None = None
+        self.run_ended_ts: float | None = None
 
     def reset(self) -> None:
         self.goal = ""
@@ -36,6 +53,29 @@ class TaskTree:
         self.tasks = []
         self.active_task_idx = -1
         self.flat_runs = []
+        self.run_started_ts = None
+        self.run_ended_ts = None
+
+    def _touch_clock(self) -> float:
+        now = time.monotonic()
+        if self.run_started_ts is None:
+            self.run_started_ts = now
+        self.run_ended_ts = None
+        return now
+
+    def elapsed_seconds(self, now: float | None = None) -> float:
+        if self.run_started_ts is None:
+            return 0.0
+        end = self.run_ended_ts if self.run_ended_ts is not None else (now if now is not None else time.monotonic())
+        return max(0.0, end - self.run_started_ts)
+
+    def done_summary_text(self) -> str:
+        from panel_layout import format_elapsed
+
+        sub_cnt = sum(len(t.get("subtasks") or []) for t in self.display_tasks())
+        steps = sub_cnt if sub_cnt > 0 else len(self.display_tasks())
+        unit = "step" if steps == 1 else "steps"
+        return f"Done · {steps} {unit} · {format_elapsed(self.elapsed_seconds())}"
 
     def _base_key(self, task: dict[str, Any]) -> str:
         return str(task.get("base_title") or task.get("title") or "").strip().lower()
@@ -65,6 +105,7 @@ class TaskTree:
         done_tasks: list[str] | None = None,
         failed_tasks: list[str] | None = None,
     ) -> None:
+        now = self._touch_clock()
         if goal and goal.strip():
             clean_goal = goal.strip()
             if (
@@ -88,12 +129,14 @@ class TaskTree:
                 idx = self._find_task_idx(str(raw))
                 if idx is not None:
                     self.tasks[idx]["state"] = "done"
+                    _freeze_task(self.tasks[idx], now)
 
         if failed_tasks:
             for raw in failed_tasks:
                 idx = self._find_task_idx(str(raw))
                 if idx is not None:
                     self.tasks[idx]["state"] = "failed"
+                    _freeze_task(self.tasks[idx], now)
 
         if active_task and active_task.strip():
             clean_act = active_task.strip()
@@ -111,17 +154,22 @@ class TaskTree:
             self.active_task_idx = next_idx
 
     def _activate_task(self, idx: int) -> None:
+        now = time.monotonic()
         for i in range(idx):
             if self.tasks[i]["state"] not in TERMINAL_STATES:
                 self.tasks[i]["state"] = "done"
+                _freeze_task(self.tasks[i], now)
         if self.tasks[idx]["state"] != "retrying":
             self.tasks[idx]["state"] = "active"
+        _ensure_task_started(self.tasks[idx], now)
         self.active_task_idx = idx
 
     def _spawn_retry_task(self, idx: int) -> None:
+        now = time.monotonic()
         cur = self.active_task_idx
         if 0 <= cur < len(self.tasks) and cur != idx and self.tasks[cur]["state"] not in (*TERMINAL_STATES, "pending"):
             self.tasks[cur]["state"] = "failed" if idx < cur else "done"
+            _freeze_task(self.tasks[cur], now)
         insert_at = min(len(self.tasks), max(idx, cur) + 1)
         prev = self.tasks[idx]
         base_title = str(prev.get("base_title") or prev["title"])
@@ -148,6 +196,7 @@ class TaskTree:
     ) -> None:
         if llm_text is not None:
             self.llm_text = str(llm_text)
+        now = self._touch_clock()
         rid = (run_id or "__default__").strip() or "__default__"
         if task and task.strip():
             existing_idx = self._find_task_idx(task)
@@ -181,6 +230,7 @@ class TaskTree:
                 self.tasks[tidx]["state"] = st
                 if st == "failed" and llm_text:
                     self.tasks[tidx]["fail_reason"] = str(llm_text).strip()
+                    _freeze_task(self.tasks[tidx], now)
             elif st == "done":
                 if self.tasks[tidx]["state"] not in (*TERMINAL_STATES, "retrying"):
                     self.tasks[tidx]["state"] = "active"
@@ -192,6 +242,7 @@ class TaskTree:
                     self.tasks[tidx]["state"] = "planning"
                 elif self.tasks[tidx]["state"] != "retrying":
                     self.tasks[tidx]["state"] = "active"
+                _ensure_task_started(self.tasks[tidx], now)
         else:
             replaced = False
             for i, (existing_id, _) in enumerate(self.flat_runs):
@@ -204,8 +255,13 @@ class TaskTree:
             self.status = st
 
     def apply_status(self, status: str, llm_text: str | None = None, active_step: str | None = None) -> None:
+        now = time.monotonic()
+        if self.run_started_ts is None:
+            self.run_started_ts = now
         if status:
             self.status = str(status)
+        if status not in ("done", "stopped"):
+            self.run_ended_ts = None
         if llm_text is not None:
             self.llm_text = str(llm_text)
         elif active_step and self.tasks and not self.llm_text.strip():
@@ -214,6 +270,7 @@ class TaskTree:
         if self.status == "failed" and self.tasks:
             idx = self.active_task_idx if 0 <= self.active_task_idx < len(self.tasks) else len(self.tasks) - 1
             self.tasks[idx]["state"] = "failed"
+            _freeze_task(self.tasks[idx], now)
             if llm_text:
                 self.tasks[idx]["fail_reason"] = str(llm_text).strip()
         elif self.status == "done" and self.tasks:
@@ -221,6 +278,7 @@ class TaskTree:
             for i in range(upto + 1):
                 if self.tasks[i]["state"] not in TERMINAL_STATES:
                     self.tasks[i]["state"] = "done"
+                    _freeze_task(self.tasks[i], now)
             next_pending = next((i for i, t in enumerate(self.tasks) if t["state"] not in TERMINAL_STATES), None)
             if next_pending is None:
                 latest_by_base: dict[str, dict[str, Any]] = {}
@@ -229,10 +287,13 @@ class TaskTree:
                 has_unresolved_fail = any(t["state"] == "failed" for t in latest_by_base.values())
                 self.status = "failed" if has_unresolved_fail else "done"
                 self.active_task_idx = len(self.tasks) - 1
+                self.run_ended_ts = now
             else:
                 self.status = "thinking"
                 self.active_task_idx = next_pending
                 self.llm_text = self.llm_text.strip() or "Planning next step…"
+        elif self.status in ("done", "stopped"):
+            self.run_ended_ts = now
         elif active_step and not self.tasks and not self.flat_runs:
             rst = self.status if self.status in ("planning", "done", *ESCALATION_STATES) else "active"
             self.flat_runs.append(("__status__", [{"run_id": "__status__", "label": str(active_step), "state": rst}]))
@@ -297,6 +358,7 @@ class TaskTree:
         return {
             "goal": self.goal,
             "status": self.status,
+            "elapsed_s": round(self.elapsed_seconds(), 1),
             "progress": [cur, total],
             "active_task_idx": self.active_task_idx,
             "tasks": [
@@ -307,6 +369,7 @@ class TaskTree:
                     "attempt": int(t.get("attempt", 1)),
                     "attempts": int(t.get("attempt", 1)),
                     "fail_reason": str(t.get("fail_reason") or ""),
+                    "elapsed_s": t.get("elapsed_s"),
                     "subtasks": [dict(s) for s in t["subtasks"]],
                 }
                 for t in self.display_tasks()

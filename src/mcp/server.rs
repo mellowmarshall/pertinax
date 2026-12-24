@@ -158,11 +158,18 @@ impl Server {
         if args.get("auto_accept").is_none() && default_auto {
             plan.auto_accept = true;
         }
-        if args.get("foreground").is_none() && std::env::var("DOMSTEP_FOREGROUND").ok().as_deref() == Some("1") {
-            plan.foreground = true;
+        let prefs = crate::browse::overlay::prefs::load();
+        if args.get("foreground").is_none() {
+            plan.foreground = match prefs.focus_mode {
+                crate::browse::overlay::prefs::FocusMode::Background => false,
+                crate::browse::overlay::prefs::FocusMode::Focus => std::env::var("DOMSTEP_FOREGROUND").ok().as_deref() == Some("1") || crate::browse::overlay::prefs::prefs_path().is_some(),
+            };
         }
         if args.get("overlay").is_none() && std::env::var("DOMSTEP_OVERLAY").ok().as_deref() == Some("1") && (plan.foreground || !plan_needs_web(&plan)) {
             plan.overlay = true;
+        }
+        if args.get("max_retries").is_none() && !cfg!(test) && plan.auto_accept {
+            plan.max_retries = 1;
         }
         match &self.policy {
             Some(server) => {
@@ -207,6 +214,7 @@ impl Server {
             (false, _) => &mut null_driver,
         };
         let mut engine = Engine::new(driver, picker.as_mut(), &NoHint, Some(&mut self.ledger), policy);
+        engine.full_auto = crate::browse::overlay::prefs::load().full_auto;
         engine.visual = self.visual.as_mut().map(|v| v as &mut dyn VisualTier);
         engine.desktop = self.desktop.clone().or_else(GnomeDesktop::from_env);
         engine.web_window_id = self.last_web_window_id;

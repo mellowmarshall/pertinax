@@ -13,7 +13,7 @@ use crate::run::report::{self, StepCtx, StepReport};
 use std::time::{Duration, Instant};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(150);
-const AUTO_HANDBACK_IDLE_MS: u64 = 2_000;
+const AUTO_HANDBACK_IDLE_MS: u64 = 2_500;
 const MAX_PAUSE_WAIT: Duration = Duration::from_secs(600);
 
 pub enum ControlAction {
@@ -29,31 +29,6 @@ impl Engine<'_> {
                 gate::origin_allowed(u, &self.allow_origins)
                     || before_url.is_some_and(|b| same_site(b, u))
             })
-    }
-
-    pub(super) fn rename_active_trail(&mut self, name: &str, verb: Verb) {
-        let clean = overlay::scrub_text(name, None, 36);
-        if clean.is_empty() { return; }
-        let label = match verb { Verb::Click => format!("Click \"{clean}\""), Verb::Fill => format!("Fill {clean}"), Verb::Select => format!("Select \"{clean}\""), _ => return };
-        if let Some(t) = self.trail.as_mut() && let Some(s) = t.steps.get_mut(t.active_index) { s.label = label; }
-    }
-
-    pub(super) fn paint_current_trail(&mut self, target_ref: Option<&str>, target_prob: Option<f64>) {
-        if !self.overlay {
-            return;
-        }
-        let Some(trail) = self.trail.as_ref() else { return };
-        let mut final_state = trail.to_state(None, target_ref.map(String::from), target_prob);
-        final_state.target_rect = target_ref.and_then(|r| overlay::fetch_rect(self.driver, &self.tab, r));
-        overlay::paint_trail(self.driver, &self.tab, &final_state);
-    }
-
-    pub(super) fn persist_trail(&mut self) {
-        if self.overlay
-            && let Some(trail) = self.trail.as_ref()
-        {
-            overlay::write_prior_trail(self.driver, &self.tab, &trail.done_labels());
-        }
     }
 
     pub(super) fn paint_escalation(&mut self, step_idx: usize, reason: Reason, detail: Option<&str>, would_pick: Option<&str>, top_p: Option<f64>, secret: Option<&str>) {
@@ -127,6 +102,8 @@ impl Engine<'_> {
         let start_url = self.url.clone();
         let pause_start = Instant::now();
         let mut painted_paused = false;
+        let mut saw_panel_paused = false;
+        let mut auto_from_page = false;
         let mut collected: Vec<HumanAction> = Vec::new();
         let mut pending_poll = initial;
         let mut from_cache = pending_poll.is_some();
@@ -149,6 +126,8 @@ impl Engine<'_> {
                 poll = live;
             }
             from_cache = false;
+            if let Some(fa) = poll.full_auto { self.full_auto = fa; }
+            if let Some(fg) = poll.focus_mode { self.foreground = fg; }
             if poll.stopped {
                 return ControlAction::Halt(Reason::UserStopped, "stopped by user".into());
             }
@@ -156,6 +135,7 @@ impl Engine<'_> {
                 return ControlAction::Halt(Reason::UserSteer, text);
             }
             if !poll.human_actions.is_empty() {
+                auto_from_page = true;
                 for a in poll.human_actions {
                     if let Some(t) = self.trail.as_mut() {
                         t.insert_done(*trail_idx, a.display_label());
@@ -168,7 +148,16 @@ impl Engine<'_> {
             let live_url = act::current_url(self.driver, &self.tab);
             let url_changed = matches!((start_url.as_deref(), live_url.as_deref()), (Some(a), Some(b)) if a != b);
             let moved_url = url_changed.then_some(live_url).flatten();
-            if !poll.paused {
+            let panel_paused = if auto_from_page && overlay::panel::enabled() {
+                let pp = overlay::panel::poll().is_some_and(|x| x.paused);
+                if pp { saw_panel_paused = true; }
+                Some(pp)
+            } else {
+                None
+            };
+            let user_resumed_panel = auto_from_page && saw_panel_paused && panel_paused == Some(false);
+            if !poll.paused || user_resumed_panel {
+                if user_resumed_panel { overlay::spotlight::clear_human_pause(self.driver, &self.tab); }
                 if !collected.is_empty() || (painted_paused && moved_url.is_some()) {
                     return ControlAction::Takeover(collected, moved_url);
                 }
@@ -186,14 +175,15 @@ impl Engine<'_> {
                 && (!collected.is_empty() || moved_url.is_some())
                 && poll.idle_ms.is_some_and(|ms| ms >= AUTO_HANDBACK_IDLE_MS);
             if auto_handback {
-                let _ = self.driver.call("eval", serde_json::json!({"tab": self.tab, "expression": "(()=>{if(window.__domstepCtrl){window.__domstepCtrl.paused=false;window.__domstepCtrl.autoPaused=false;}return true;})()"}), 2_000);
+                overlay::spotlight::clear_human_pause(self.driver, &self.tab);
+                if overlay::panel::enabled() { let _ = overlay::panel::clear_pause(Some("Resuming after your assist…")); }
                 return ControlAction::Takeover(collected, moved_url);
             }
             if !painted_paused {
                 if let Some(trail) = self.trail.as_mut() {
                     trail.status = "paused".into();
                     let note = if !collected.is_empty() {
-                        format!("Recorded {} action(s) — act more, wait 2s, or click Resume", collected.len())
+                        format!("Recorded {} action(s) — wait 2.5s or click Resume", collected.len())
                     } else {
                         "Paused — act on the page, steer, or click Resume".into()
                     };

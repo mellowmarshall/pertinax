@@ -904,6 +904,8 @@ fn explicit_ref_click_resolves_element_name_for_trail() {
         steer_error: None,
         run_id: None,
         task: None,
+        ref_labels: std::collections::HashMap::new(),
+        plan_refs: Vec::new(),
     });
     eng.rename_active_trail("Card", Verb::Click);
     assert_eq!(eng.trail.as_ref().unwrap().steps[0].label, "Click \"Card\"");
@@ -1274,4 +1276,100 @@ fn new_tab_auto_follows_same_site_and_escalates_cross_site_with_id() {
     let opened = &r2.steps[0].readback.as_ref().unwrap().opened_tabs;
     assert_eq!(opened.len(), 1);
     assert_eq!((opened[0].tab.as_str(), opened[0].url.as_deref()), ("99", Some("https://evil.test/ad")));
+}
+
+#[test]
+fn full_auto_skips_site_confirm_but_still_blocks_captcha_and_stale_ref_recovers() {
+    struct ConfirmAndStaleTab {
+        clicked: bool,
+    }
+    impl Driver for ConfirmAndStaleTab {
+        fn call(&mut self, tool: &str, args: Value, _timeout_ms: u64) -> Result<ToolOutput, ClientError> {
+            let expr = args["expression"].as_str().unwrap_or_default();
+            match tool {
+                "snapshot" => Ok(ToolOutput {
+                    text: if self.clicked {
+                        "- status \"Done\"\n".into()
+                    } else {
+                        "- button \"Place Order\" [ref=e5]\n- button \"Verify human\" [ref=e6]\n".into()
+                    },
+                    structured: None,
+                    is_error: false,
+                }),
+                "click" => {
+                    self.clicked = true;
+                    Ok(ToolOutput { text: String::new(), structured: Some(json!({"url": URL})), is_error: false })
+                }
+                "eval" if expr.contains("requestAnimationFrame") => Ok(ToolOutput {
+                    text: String::new(),
+                    structured: Some(json!({"value": {
+                        "connected": true, "visible": true, "enabled": true, "uncovered": true, "stable": true, "frames": true
+                    }})),
+                    is_error: false,
+                }),
+                "eval" if expr.contains("location.href") => Ok(ToolOutput { text: String::new(), structured: Some(json!({"value": URL})), is_error: false }),
+                _ => Ok(ToolOutput { text: String::new(), structured: Some(json!({"value": 0})), is_error: false }),
+            }
+        }
+    }
+
+    let order_plan: Plan = serde_json::from_value(json!({
+        "tab": "1", "auto_accept": true, "allow_origins": [URL],
+        "steps": [{"verb": "click", "target": "e5"}]
+    })).unwrap();
+    let mut t1 = ConfirmAndStaleTab { clicked: false };
+    let mut pk1 = FakePicker;
+    let mut e1 = Engine::new(&mut t1, &mut pk1, &NoHint, None, Policy::builtin());
+    e1.full_auto = true;
+    let r1 = e1.run(&order_plan);
+    assert_eq!((r1.completed, r1.halted_at, t1.clicked), (1, None, true), "{r1:?}");
+
+    let cap_plan: Plan = serde_json::from_value(json!({
+        "tab": "1", "auto_accept": true, "allow_origins": [URL],
+        "steps": [{"verb": "click", "target": "e6"}]
+    })).unwrap();
+    let mut t2 = ConfirmAndStaleTab { clicked: false };
+    let mut pk2 = FakePicker;
+    let mut e2 = Engine::new(&mut t2, &mut pk2, &NoHint, None, Policy::builtin());
+    e2.full_auto = true;
+    let r2 = e2.run(&cap_plan);
+    assert_eq!((reason(&r2), t2.clicked), (Some(Reason::ConfirmRequired), false), "{r2:?}");
+
+    struct OrderPicker;
+    impl Picker for OrderPicker {
+        fn pick(&mut self, _: &str, cands: &[Candidate]) -> Result<PickResponse, String> {
+            let logits = cands.iter().map(|c| if c.id == "e5" { 4.0 } else { -4.0 }).collect();
+            Ok(PickResponse { scores: Vec::new(), logits, abstention: None, model: "order-test".into(), latency_ms: Some(1.0) })
+        }
+        fn name(&self) -> String { "order-test".into() }
+    }
+    let mut t3 = ConfirmAndStaleTab { clicked: false };
+    let mut pk3 = OrderPicker;
+    let mut e3 = Engine::new(&mut t3, &mut pk3, &NoHint, None, Policy::builtin());
+    e3.tab = "1".into();
+    e3.url = Some(URL.into());
+    e3.auto_accept = true;
+    e3.full_auto = true;
+    e3.allow_origins = vec![URL.into()];
+    let mut tr = TrailSession {
+        steps: vec![overlay::TrailStep { label: "Click \"Place Order\"".into(), state: TrailState::Pending }],
+        prior_count: 0,
+        active_index: 0,
+        status: "running".into(),
+        llm_text: None,
+        steer_error: None,
+        run_id: None,
+        task: None,
+        ref_labels: std::collections::HashMap::from([("e999".into(), ("button".into(), "Place Order".into()))]),
+        plan_refs: Vec::new(),
+    };
+    tr.active_index = 0;
+    e3.trail = Some(tr);
+    let stale_snap = Snapshot::parse("- button \"Place Order\" [ref=e5]\n");
+    let stale_step: Step = serde_json::from_value(json!({"verb": "click", "target": "e999"})).unwrap();
+    let res = match e3.resolve_with_stale_ref_recovery(&stale_snap, &stale_step, Mode::AutoAccept) {
+        Ok(r) => r,
+        Err(h) => panic!("expected recovery, got {:?}: {:?}", h.reason, h.detail),
+    };
+    assert_eq!(res.ref_id.as_deref(), Some("e5"));
 }

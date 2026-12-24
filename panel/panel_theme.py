@@ -246,6 +246,142 @@ window, window.background {
     font-size: 13px;
     font-weight: 700;
 }
+.ds-timer {
+    font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
+    font-size: 12px;
+    font-weight: 600;
+    color: #94A3B8;
+    padding: 0 4px;
+}
+.ds-icon-btn {
+    background-image: none;
+    background-color: transparent;
+    color: rgba(203, 213, 225, 0.72);
+    border: 1px solid transparent;
+    border-radius: 7px;
+    padding: 0px 5px;
+    min-width: 26px;
+    min-height: 26px;
+    font-size: 14px;
+    font-weight: 600;
+    box-shadow: none;
+}
+.ds-icon-btn:hover {
+    background-color: rgba(255, 255, 255, 0.11);
+    color: #F8FAFC;
+}
+.ds-collapsed-pill {
+    padding: 8px 12px;
+    background-color: rgba(15, 17, 23, 0.96);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 999px;
+}
+.ds-collapsed-status {
+    font-family: "Inter", "Ubuntu", sans-serif;
+    font-size: 12.5px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    color: #F8FAFC;
+}
+.ds-collapsed-prog {
+    font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
+    font-size: 12px;
+    font-weight: 700;
+    color: #CBD5E1;
+}
+.ds-toggles {
+    padding: 6px 12px 6px 12px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+.ds-chip {
+    background-image: none;
+    border-radius: 7px;
+    padding: 3px 8px;
+    min-height: 24px;
+    font-family: "Inter", "Ubuntu", sans-serif;
+    font-size: 11.5px;
+    font-weight: 700;
+    box-shadow: none;
+}
+.ds-chip-auto {
+    background-color: rgba(52, 211, 153, 0.14);
+    border: 1px solid rgba(52, 211, 153, 0.34);
+    color: #6EE7B7;
+}
+.ds-chip-ask {
+    background-color: rgba(245, 158, 11, 0.14);
+    border: 1px solid rgba(245, 158, 11, 0.36);
+    color: #FCD34D;
+}
+.ds-chip-focus {
+    background-color: rgba(56, 189, 248, 0.14);
+    border: 1px solid rgba(56, 189, 248, 0.34);
+    color: #7DD3FC;
+}
+.ds-chip-bg {
+    background-color: rgba(148, 163, 184, 0.14);
+    border: 1px solid rgba(148, 163, 184, 0.30);
+    color: #CBD5E1;
+}
+.ds-confirm-bar {
+    padding: 8px 12px 9px 12px;
+    background-color: rgba(248, 113, 113, 0.10);
+    border-top: 1px solid rgba(248, 113, 113, 0.28);
+}
+.ds-confirm-lbl {
+    font-family: "Inter", "Ubuntu", sans-serif;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: #FECACA;
+}
+.ds-btn-approve {
+    background-image: none;
+    background-color: #34D399;
+    color: #06211A;
+    border: none;
+    border-radius: 7px;
+    padding: 5px 10px;
+    font-size: 12.5px;
+    font-weight: 700;
+    box-shadow: none;
+}
+.ds-btn-deny {
+    background-image: none;
+    background-color: rgba(248, 113, 113, 0.16);
+    color: #FCA5A5;
+    border: 1px solid rgba(248, 113, 113, 0.36);
+    border-radius: 7px;
+    padding: 5px 10px;
+    font-size: 12.5px;
+    font-weight: 700;
+    box-shadow: none;
+}
+.ds-done-bar {
+    padding: 7px 14px 8px 14px;
+    background-color: rgba(52, 211, 153, 0.08);
+    border-top: 1px solid rgba(52, 211, 153, 0.22);
+}
+.ds-done-lbl {
+    font-family: "Inter", "Ubuntu", sans-serif;
+    font-size: 12px;
+    font-weight: 600;
+    color: #6EE7B7;
+}
+.ds-done-prog trough {
+    min-height: 4px;
+    border-radius: 999px;
+    background-color: rgba(255, 255, 255, 0.10);
+    border: none;
+}
+.ds-done-prog progress {
+    min-height: 4px;
+    border-radius: 999px;
+    background-color: #34D399;
+    border: none;
+}
+.ds-row:hover {
+    background-color: rgba(255, 255, 255, 0.075);
+}
 """
 
 

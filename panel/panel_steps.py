@@ -5,16 +5,20 @@ from __future__ import annotations
 import time
 from typing import Any
 
+from panel_layout import format_short_dur
+
 ROW_STATES = ("done", "active", "retrying", "planning", "thinking", "paused", "confirm", "failed", "stopped", "pending")
 EXPAND_STATES = ("active", "retrying", "planning", "thinking", "paused", "confirm", "stopped")
 ACCORDION_MS = 220
 
 
 class StepListView:
-    def __init__(self, gtk: Any, pango: Any, glib: Any) -> None:
+    def __init__(self, gtk: Any, pango: Any, glib: Any, on_toggle: Any = None, gdk: Any = None) -> None:
         self.gtk = gtk
         self.pango = pango
         self.glib = glib
+        self.gdk = gdk
+        self.on_toggle = on_toggle
         self.scroll = gtk.ScrolledWindow()
         self.scroll.set_policy(gtk.PolicyType.NEVER, gtk.PolicyType.AUTOMATIC)
         self.scroll.get_style_context().add_class("ds-steps-scroll")
@@ -22,27 +26,50 @@ class StepListView:
         self.box.get_style_context().add_class("ds-steps-box")
         self.scroll.add(self.box)
         self.task_blocks: list[dict[str, Any]] = []
+        self.user_expanded: dict[int, bool] = {}
         self.last_scroll_key: tuple[int, int] = (-1, -1)
         self.anim_id = 0
 
     def reset_scroll_marker(self) -> None:
         self.last_scroll_key = (-1, -1)
+        self.user_expanded.clear()
 
-    def _task_meta(self, st: str, subs: list[dict[str, Any]], attempt: int = 1) -> str:
+    def _task_meta(
+        self,
+        st: str,
+        subs: list[dict[str, Any]],
+        attempt: int = 1,
+        elapsed_s: float | None = None,
+    ) -> str:
         done_cnt = sum(1 for s in subs if s.get("state") == "done")
+        dur = f" · {format_short_dur(elapsed_s)}" if elapsed_s is not None and elapsed_s >= 0.5 else ""
         if st == "failed":
             if attempt > 1:
-                return f"retry {attempt} · failed"
-            return f"failed · {done_cnt}/{len(subs)}" if subs else "failed"
+                return f"retry {attempt} · failed{dur}"
+            return (f"failed · {done_cnt}/{len(subs)}{dur}" if subs else f"failed{dur}")
         if st == "retrying":
             return f"retry {attempt} · {done_cnt}/{len(subs)}" if subs else f"retry {attempt}"
         if st == "done" and attempt > 1:
-            return f"retry {attempt} · {len(subs)} steps" if subs else f"retry {attempt}"
+            return (f"retry {attempt} · {len(subs)} steps{dur}" if subs else f"retry {attempt}{dur}")
         if not subs:
-            return ""
+            return format_short_dur(elapsed_s) if elapsed_s is not None and elapsed_s >= 0.5 else ""
         if st == "done":
-            return f"{len(subs)} step" if len(subs) == 1 else f"{len(subs)} steps"
+            base = f"{len(subs)} step" if len(subs) == 1 else f"{len(subs)} steps"
+            return f"{base}{dur}"
         return f"{done_cnt}/{len(subs)}"
+
+    def toggle_task(self, idx: int) -> bool:
+        if not (0 <= idx < len(self.task_blocks)):
+            return False
+        blk = self.task_blocks[idx]
+        if not blk.get("sub_rows"):
+            return False
+        cur = bool(blk["revealer"].get_reveal_child())
+        self.user_expanded[idx] = not cur
+        blk["revealer"].set_reveal_child(not cur)
+        if callable(self.on_toggle):
+            self.on_toggle()
+        return not cur
 
     def _set_state_classes(self, widget: Any, prefix: str, state: str) -> str:
         st = state if state in ROW_STATES else "pending"
@@ -54,8 +81,13 @@ class StepListView:
 
     def _create_task_block(self) -> dict[str, Any]:
         container = self.gtk.Box(orientation=self.gtk.Orientation.VERTICAL, spacing=0)
+        row_ev = self.gtk.EventBox()
+        row_ev.set_visible_window(False)
+        if self.gdk is not None:
+            row_ev.add_events(self.gdk.EventMask.BUTTON_PRESS_MASK)
         row = self.gtk.Box(orientation=self.gtk.Orientation.HORIZONTAL, spacing=8)
         row.get_style_context().add_class("ds-row")
+        row_ev.add(row)
 
         ic = self.gtk.Label()
         ic.set_halign(self.gtk.Align.CENTER)
@@ -88,12 +120,14 @@ class StepListView:
         sub_box.get_style_context().add_class("ds-sub-box")
         revealer.add(sub_box)
 
-        container.pack_start(row, False, False, 0)
+        container.pack_start(row_ev, False, False, 0)
         container.pack_start(revealer, False, False, 0)
         container.show_all()
         meta.hide()
-        return {
+        blk: dict[str, Any] = {
+            "idx": 0,
             "container": container,
+            "row_ev": row_ev,
             "row": row,
             "ic": ic,
             "lbl": lbl,
@@ -102,6 +136,11 @@ class StepListView:
             "sub_box": sub_box,
             "sub_rows": [],
         }
+        row_ev.connect(
+            "button-press-event",
+            lambda _w, ev, b=blk: (self.toggle_task(int(b["idx"])), True)[1] if ev.button == 1 else False,
+        )
+        return blk
 
     def _create_sub_row(self) -> tuple[Any, Any, Any]:
         srow = self.gtk.Box(orientation=self.gtk.Orientation.HORIZONTAL, spacing=6)
@@ -147,6 +186,7 @@ class StepListView:
             for child in self.box.get_children():
                 self.box.remove(child)
             self.task_blocks.clear()
+            self.user_expanded.clear()
             self.last_scroll_key = (-1, -1)
         while len(self.task_blocks) < len(tasks):
             blk = self._create_task_block()
@@ -156,6 +196,7 @@ class StepListView:
         target_widget: Any = None
         active_sub_idx = -1
         for i, (item, blk) in enumerate(zip(tasks, self.task_blocks)):
+            blk["idx"] = i
             st = self._set_state_classes(blk["row"], "ds-row-", str(item.get("state") or "pending"))
             self._set_state_classes(blk["ic"], "ds-badge-", st)
             blk["ic"].set_text({"done": "✓", "failed": "✗", "retrying": "↻", "thinking": "…", "confirm": "!", "stopped": "!", "pending": str(i + 1)}.get(st, "●"))
@@ -163,7 +204,8 @@ class StepListView:
 
             subs = item.get("subtasks") or []
             attempt = int(item.get("attempt", item.get("attempts", 1)))
-            meta_txt = self._task_meta(st, subs, attempt)
+            elapsed_s = item.get("elapsed_s")
+            meta_txt = self._task_meta(st, subs, attempt, elapsed_s if isinstance(elapsed_s, (int, float)) else None)
             msc = blk["meta"].get_style_context()
             msc.remove_class("ds-task-meta-failed")
             msc.remove_class("ds-task-meta-retrying")
@@ -178,7 +220,8 @@ class StepListView:
                 blk["meta"].hide()
 
             self._sync_sub_rows(blk, subs)
-            want_reveal = bool(subs) and (i == active_task_idx) and st != "done"
+            auto_reveal = (i == active_task_idx) and st != "done"
+            want_reveal = bool(subs) and self.user_expanded.get(i, auto_reveal)
             if blk["revealer"].get_reveal_child() != want_reveal:
                 blk["revealer"].set_reveal_child(want_reveal)
 

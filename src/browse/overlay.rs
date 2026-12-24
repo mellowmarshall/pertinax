@@ -1,7 +1,9 @@
 pub mod control;
 pub mod latch;
 pub mod panel;
+pub mod prefs;
 mod script;
+pub mod spotlight;
 
 pub use control::{
     ControlPoll, HumanAction, clear_prior_trail, poll_control, read_prior_trail, set_acting, set_status, write_prior_trail,
@@ -71,14 +73,46 @@ pub fn scrub_text(s: &str, secret: Option<&str>, max_chars: usize) -> String {
     format!("{head}…")
 }
 
+pub fn clean_aria_label(raw: &str, max_chars: usize) -> String {
+    let mut s = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let lower = s.to_ascii_lowercase();
+    for marker in [" select this radio button", " select this checkbox", " press enter to", " click to"] {
+        if let Some(idx) = lower.find(marker)
+            && idx > 0
+        {
+            s.truncate(idx);
+            break;
+        }
+    }
+    let trimmed = s.trim();
+    let lower2 = trimmed.to_ascii_lowercase();
+    if let Some(idx) = lower2.find("exterior swatch").or_else(|| lower2.find("interior swatch")) {
+        let kind = if lower2[idx..].starts_with("exterior") { "Exterior" } else { "Interior" };
+        let rest = trimmed[idx + "exterior swatch".len()..].trim_start_matches([' ', '-', '–', '—', ':']);
+        if !rest.is_empty() {
+            return scrub_text(&format!("{kind}: {rest}"), None, max_chars);
+        }
+    }
+    let mut out = trimmed.to_string();
+    for suffix in [" Unselected", " Selected", " unselected", " selected"] {
+        if let Some(head) = out.strip_suffix(suffix)
+            && !head.trim().is_empty()
+        {
+            out = head.trim().to_string();
+            break;
+        }
+    }
+    scrub_text(&out, None, max_chars)
+}
+
 pub fn format_step_label(step: &Step, secret: Option<&str>) -> String {
     let raw_target = step.target.as_ref().map(|t| match t {
         TargetSpec::Ref(r) => scrub_text(r, secret, 24),
-        TargetSpec::Query { text, .. } => scrub_text(text, secret, 36),
+        TargetSpec::Query { text, .. } => clean_aria_label(&scrub_text(text, secret, 80), 40),
     });
     let quoted_target = step.target.as_ref().map(|t| match t {
         TargetSpec::Ref(r) => scrub_text(r, secret, 24),
-        TargetSpec::Query { text, .. } => format!("\"{}\"", scrub_text(text, secret, 36)),
+        TargetSpec::Query { text, .. } => format!("\"{}\"", clean_aria_label(&scrub_text(text, secret, 80), 40)),
     });
     match (step.verb, raw_target, quoted_target) {
         (Verb::Click, _, Some(t)) => format!("Click {t}"),
@@ -132,6 +166,14 @@ pub fn fetch_rect(d: &mut dyn Driver, tab: &str, ref_id: &str) -> Option<Rect> {
 pub fn paint_trail(d: &mut dyn Driver, tab: &str, state: &OverlayState) {
     if panel::enabled() {
         let _ = panel::send_state(state);
+        spotlight::ensure_human_watcher(d, tab);
+        if let Some(rect) = state.target_rect.as_ref()
+            && !matches!(state.status.as_str(), "done" | "stopped" | "paused")
+        {
+            spotlight::paint_spotlight(d, tab, rect, &state.status, false);
+        } else {
+            spotlight::clear_spotlight(d, tab);
+        }
         return;
     }
     let arg: Value = serde_json::to_value(state).unwrap_or(Value::Null);
@@ -141,6 +183,7 @@ pub fn paint_trail(d: &mut dyn Driver, tab: &str, state: &OverlayState) {
 pub fn clear(d: &mut dyn Driver, tab: &str) {
     if panel::enabled() {
         let _ = panel::clear_ctrl(false);
+        spotlight::clear_spotlight(d, tab);
         return;
     }
     let _ = d.call("eval", json!({"tab": tab, "expression": CLEAR_JS}), 2_000);
@@ -173,6 +216,9 @@ mod tests {
     fn scrub_redacts_strips_controls_and_truncates() {
         assert_eq!(scrub_text("tok=s3cr3t\nok\nnext", Some("s3cr3t"), 40), "tok=[redacted] ok next");
         assert_eq!(scrub_text("abcdefghij", None, 5), "abcd…");
+        assert_eq!(clean_aria_label("U.S. Citizen Select this radio button if citizen", 40), "U.S. Citizen");
+        assert_eq!(clean_aria_label("2027 Mazda3 Sedan Exterior Swatch – Soul Red Crystal Metallic", 48), "Exterior: Soul Red Crystal Metallic");
+        assert_eq!(clean_aria_label("2.5 S Preferred Unselected", 40), "2.5 S Preferred");
     }
 
     #[test]

@@ -176,7 +176,9 @@ impl Engine<'_> {
         let hit = find_dom_clickable(self.driver, &self.tab, query, within)?;
         let ask = confirm::Ask { query: Some(query), within, key: None, explicit_ref: false, secret: false };
         let tgt = confirm::Target { name: &hit.text, role: hit.role_or_tag(), ancestor: &hit.ancestor, state: "" };
+        let skip_confirm = self.full_auto && confirm::detect_human_gate(&hit.text).is_none() && confirm::detect_human_gate(query).is_none();
         if !step.confirmed
+            && !skip_confirm
             && let Some(c) = confirm::check(Verb::Click, ask, Some(tgt))
         {
             clear_fallback_el(self.driver, &self.tab);

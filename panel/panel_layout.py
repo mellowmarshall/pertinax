@@ -10,8 +10,26 @@ from pathlib import Path
 from typing import Any
 
 PANEL_WIDTH = 372
+COLLAPSED_WIDTH = 204
+COLLAPSED_HEIGHT = 48
+DONE_HOLD_SEC = 8.0
 PANEL_INSET = (8, 8, 12, 14)  # top, left, right, bottom transparent shadow gutter
 MAX_PRIOR_TRAIL = 30
+
+
+def format_elapsed(seconds: float) -> str:
+    sec = max(0, int(seconds))
+    h, rem = divmod(sec, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h}:{m:02d}:{s:02d}" if h > 0 else f"{m}:{s:02d}"
+
+
+def format_short_dur(seconds: float) -> str:
+    sec = max(0, int(round(seconds)))
+    if sec < 60:
+        return f"{sec}s"
+    m, s = divmod(sec, 60)
+    return f"{m}m {s:02d}s"
 
 
 def default_socket_path() -> Path:
@@ -118,10 +136,14 @@ def overlay_bounds_for_window(
     win_geom: tuple[int, int, int, int],
     workarea: tuple[int, int, int, int],
     width: int = PANEL_WIDTH,
+    side: str = "left",
 ) -> tuple[int, int, int, int]:
-    x, y, _w, h = win_geom
-    wx, wy, _ww, wh = workarea
-    ox = max(x, wx)
+    x, y, w, h = win_geom
+    wx, wy, ww, wh = workarea
+    if side == "right":
+        ox = max(wx, min(x + w, wx + ww) - width)
+    else:
+        ox = max(x, wx)
     oy = max(y, wy)
     oh = max(240, min(h, wy + wh - oy))
     return (ox, oy, width, oh)
@@ -133,12 +155,14 @@ def should_auto_quit(
     owner_alive: bool,
     paused: bool,
     stopped: bool,
+    done_elapsed: float = 0.0,
+    hovering: bool = False,
 ) -> bool:
-    if not owner_alive:
-        return True
     if stopped and idle_sec >= 1.0:
         return True
-    if status in ("stopped", "done") and idle_sec >= 10.0:
+    if status == "done":
+        return done_elapsed >= DONE_HOLD_SEC and not hovering
+    if not owner_alive:
         return True
     if not paused and idle_sec >= 60.0:
         return True
