@@ -7,15 +7,17 @@ from typing import Any, Callable
 import torch
 
 from gpu_backend import configure_modernbert_gpu, gpu_serve_dtype, prepare_cuda_runtime, uses_rocm_triton
+from listwise_model import strip_specials
 from set_model import (
     PAIRS_PER_CHUNK,
     cast_set_dtype,
-    collate_pairs,
+    collate_pairs_serve,
     format_pairs,
     is_set_bundle,
     load_set_bundle,
     set_model_name,
 )
+from v5_format import extract_verb_and_clean_query, hoist_shared_ancestor
 
 __all__ = ["SetRunner", "is_set_bundle", "relative_scores"]
 
@@ -25,6 +27,17 @@ def relative_scores(logits: list[float]) -> tuple[list[float], list[float], floa
     rel = [x - none for x in logits[1:]]
     sm = torch.softmax(torch.tensor([0.0, *rel], dtype=torch.float32), dim=-1)
     return [float(p) for p in sm[1:].tolist()], rel, float(sm[0].item())
+
+
+def _move_chunks(chunks: list[tuple[torch.Tensor, torch.Tensor, bool]], device: torch.device, use_triton: bool) -> list[tuple[torch.Tensor, torch.Tensor, bool]]:
+    return [
+        (
+            ids.to(device, non_blocking=True),
+            mask if (use_triton and mask.ndim == 2) else mask.to(device, non_blocking=True),
+            has_pad,
+        )
+        for ids, mask, has_pad in chunks
+    ]
 
 
 class SetRunner:
@@ -63,13 +76,43 @@ class SetRunner:
         if not cand_texts:
             return [], [], 1.0
         pairs = format_pairs(query, cand_texts, self.specials, self.model.cfg, within=None, verb=verb)
-        chunks, restore = collate_pairs(pairs, self.tok, self.model.cfg.max_length, self.pairs_per_chunk, tight_buckets=self.tight_buckets)
+        lengths_only = self.use_triton and self.model.cfg.pooling == "cls"
+        chunks, restore = collate_pairs_serve(
+            pairs, self.tok, self.model.cfg.max_length, self.pairs_per_chunk,
+            tight_buckets=self.tight_buckets, lengths_only=lengths_only,
+        )
         with guard():
-            moved = [(ids.to(self.device), mask if self.use_triton else mask.to(self.device)) for ids, mask in chunks]
-            logits = self.model(moved, restore.to(self.device), [len(cand_texts)], use_triton=self.use_triton)[0][0].float().cpu()
+            moved = _move_chunks(chunks, self.device, self.use_triton)
+            logits = self.model(moved, restore.to(self.device, non_blocking=True), [len(cand_texts)], use_triton=self.use_triton)[0][0].float().cpu()
         if not torch.isfinite(logits).all():
             raise RuntimeError("non-finite logits from set model")
         return relative_scores([float(x) for x in logits.tolist()])
+
+    def _expand_batch_pairs(self, active: list[tuple[int, str, list[str], str | None]]) -> tuple[list[list[str]], list[int]]:
+        pairs: list[list[str]] = []
+        sizes: list[int] = []
+        first_cands = active[0][2]
+        shared = len(active) > 1 and all(cands is first_cands or cands == first_cands for _, _, cands, _ in active[1:])
+        if shared:
+            if self.model.cfg.title_hoist and len(first_cands) >= 2:
+                shared_title, out_cands = hoist_shared_ancestor(first_cands)
+            else:
+                shared_title, out_cands = "", list(first_cands)
+            clean_cands = [strip_specials(c, self.specials) for c in out_cands]
+            for _, q, cands, verb in active:
+                q_clean, eff_verb = extract_verb_and_clean_query(q, verb)
+                if shared_title and f"title: {shared_title}" not in q_clean:
+                    q_clean = f"{q_clean} | title: {shared_title}"
+                if eff_verb:
+                    q_clean = f"[{eff_verb}] {q_clean}"
+                clean_q = strip_specials(q_clean, self.specials)
+                pairs.extend([clean_q, c] for c in clean_cands)
+                sizes.append(len(cands))
+            return pairs, sizes
+        for _, q, cands, verb in active:
+            pairs.extend(format_pairs(q, cands, self.specials, self.model.cfg, within=None, verb=verb))
+            sizes.append(len(cands))
+        return pairs, sizes
 
     @torch.inference_mode()
     def score_batch(
@@ -81,21 +124,19 @@ class SetRunner:
         active = [(idx, q, cands, verb) for idx, (q, cands, verb) in enumerate(items) if cands]
         if not active:
             return results
-        pairs: list[list[str]] = []
-        sizes: list[int] = []
-        for _, q, cands, verb in active:
-            pairs.extend(format_pairs(q, cands, self.specials, self.model.cfg, within=None, verb=verb))
-            sizes.append(len(cands))
-        chunks, restore = collate_pairs(
+        pairs, sizes = self._expand_batch_pairs(active)
+        lengths_only = self.use_triton and self.model.cfg.pooling == "cls"
+        chunks, restore = collate_pairs_serve(
             pairs,
             self.tok,
             self.model.cfg.max_length,
             self.pairs_per_chunk,
             tight_buckets=self.tight_buckets,
+            lengths_only=lengths_only,
         )
         with guard():
-            moved = [(ids.to(self.device), mask if self.use_triton else mask.to(self.device)) for ids, mask in chunks]
-            logits = self.model(moved, restore.to(self.device), sizes, use_triton=self.use_triton)[0].float().cpu()
+            moved = _move_chunks(chunks, self.device, self.use_triton)
+            logits = self.model(moved, restore.to(self.device, non_blocking=True), sizes, use_triton=self.use_triton)[0].float().cpu()
         if not torch.isfinite(logits).all():
             raise RuntimeError("non-finite logits from set model")
         for row_idx, (orig_idx, _, _, _) in enumerate(active):

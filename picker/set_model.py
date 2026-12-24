@@ -87,13 +87,36 @@ class SetRerankerPicker(nn.Module):
         nn.init.zeros_(self.delta.weight)
         nn.init.zeros_(self.delta.bias)
 
-    def pooled(self, input_ids: torch.Tensor, attention_mask: torch.Tensor, use_triton: bool = False) -> torch.Tensor:
+    def pooled(
+        self,
+        input_ids: torch.Tensor,
+        attention_mask: torch.Tensor,
+        use_triton: bool = False,
+        has_padding: bool | None = None,
+    ) -> torch.Tensor:
         mask_arg: Any = attention_mask
         if use_triton:
-            if attention_mask.shape != input_ids.shape:
-                raise ValueError("Input and attention mask shapes differ")
-            lens = right_padded_lengths(attention_mask).to(input_ids.device)
+            if attention_mask.ndim == 1:
+                if attention_mask.dtype != torch.int32 or attention_mask.shape[0] != input_ids.shape[0] or self.cfg.pooling != "cls":
+                    raise ValueError("1D Triton lengths require int32 lengths matching batch size and CLS pooling")
+                lens = attention_mask if attention_mask.device == input_ids.device else attention_mask.to(input_ids.device, non_blocking=True)
+            else:
+                if attention_mask.shape != input_ids.shape:
+                    raise ValueError("Input and attention mask shapes differ")
+                lens = right_padded_lengths(attention_mask).to(input_ids.device)
             mask_arg = {"full_attention": lens, "sliding_attention": lens}
+        elif (
+            input_ids.is_cuda
+            and attention_mask.ndim == 2
+            and getattr(getattr(self.encoder, "config", None), "_attn_implementation", None) == "sdpa"
+        ):
+            local_radius = int(getattr(self.encoder.config, "local_attention", 128)) // 2
+            if input_ids.shape[1] <= local_radius + 1:
+                if has_padding is False:
+                    mask_arg = {"full_attention": None, "sliding_attention": None}
+                else:
+                    m4 = attention_mask[:, None, None, :].to(device=input_ids.device, dtype=torch.bool, non_blocking=True)
+                    mask_arg = {"full_attention": m4, "sliding_attention": m4}
         hidden = self.encoder(input_ids=input_ids, attention_mask=mask_arg).last_hidden_state
         if self.cfg.pooling == "cls":
             return hidden[:, 0].float()
@@ -106,6 +129,12 @@ class SetRerankerPicker(nn.Module):
             vec = self.norm(F.gelu(self.dense(pooled.float())))
             base = self.base_out(vec).squeeze(-1)
             slots = self.proj(vec)
+            if len(sizes) == 1:
+                x = torch.cat([self.none_vec.unsqueeze(0), slots], dim=0).unsqueeze(0)
+                prior = torch.cat([self.none_logit, base], dim=0).unsqueeze(0)
+                shift = self.delta(self.set_head(x)).squeeze(-1)
+                mask = torch.ones((1, sizes[0] + 1), device=vec.device, dtype=torch.bool)
+                return prior + shift, mask, base
             rows, width = len(sizes), max(sizes) + 1
             size_t = torch.tensor(sizes, device=vec.device)
             mask = torch.arange(width, device=vec.device).unsqueeze(0) <= size_t.unsqueeze(1)
@@ -121,16 +150,16 @@ class SetRerankerPicker(nn.Module):
 
     def forward(
         self,
-        chunks: list[tuple[torch.Tensor, torch.Tensor]],
+        chunks: list[tuple[torch.Tensor, torch.Tensor] | tuple[torch.Tensor, torch.Tensor, bool]],
         restore: torch.Tensor,
         sizes: list[int],
         use_triton: bool = False,
         checkpoint_chunks: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         if checkpoint_chunks and self.training and torch.is_grad_enabled():
-            vectors = [checkpoint(self.pooled, ids, mask, use_triton, use_reentrant=False) for ids, mask in chunks]
+            vectors = [checkpoint(self.pooled, c[0], c[1], use_triton, use_reentrant=False) for c in chunks]
         else:
-            vectors = [self.pooled(ids, mask, use_triton) for ids, mask in chunks]
+            vectors = [self.pooled(c[0], c[1], use_triton, c[2] if len(c) == 3 else None) for c in chunks]
         vec = torch.cat(vectors, dim=0)
         return self.rank(vec[restore], sizes)
 
@@ -141,6 +170,8 @@ def chunk_ends(lengths: list[int], chunk: int, budget: int | None = None, tight:
     if budget is not None and lengths and lengths[-1] > budget:
         raise ValueError("One pair exceeds --max-batch-tokens. Increase the budget or reduce --max-length")
     n = len(lengths)
+    if n and n <= chunk and (budget is None or n * lengths[-1] <= budget) and (not tight or n * lengths[-1] - sum(lengths) < 256):
+        return [n]
     if not tight:
         ends = []
         start = 0
@@ -178,6 +209,32 @@ def collate_pairs(
         t = torch.tensor([ids[i] + [pad] * (width - len(ids[i])) for i in order[start:end]], dtype=torch.long)
         mask = torch.arange(width) < torch.tensor(lengths[start:end])[:, None]
         chunks.append((t, mask.long()))
+        start = end
+    restore = torch.empty(len(order), dtype=torch.long)
+    restore[torch.tensor(order, dtype=torch.long)] = torch.arange(len(order))
+    return chunks, restore
+
+
+def collate_pairs_serve(
+    pairs: list[list[str]], tok: Any, max_length: int, pairs_per_chunk: int = PAIRS_PER_CHUNK,
+    *, max_chunk_tokens: int | None = None, tight_buckets: bool = False, lengths_only: bool = False,
+) -> tuple[list[tuple[torch.Tensor, torch.Tensor, bool]], torch.Tensor]:
+    ids = tok(pairs, padding=False, truncation=True, max_length=max_length, split_special_tokens=True)["input_ids"]
+    order = sorted(range(len(ids)), key=lambda i: len(ids[i]))
+    lengths = [len(ids[i]) for i in order]
+    pad = int(tok.pad_token_id)
+    chunks: list[tuple[torch.Tensor, torch.Tensor, bool]] = []
+    start = 0
+    for end in chunk_ends(lengths, pairs_per_chunk, max_chunk_tokens, tight_buckets):
+        width = lengths[end - 1]
+        has_pad = lengths[start] < width
+        t = torch.tensor([ids[i] + [pad] * (width - len(ids[i])) for i in order[start:end]], dtype=torch.long)
+        if lengths_only:
+            lens_t = torch.tensor(lengths[start:end], dtype=torch.int32)
+            chunks.append((t, lens_t, has_pad))
+        else:
+            mask = torch.arange(width) < torch.tensor(lengths[start:end])[:, None]
+            chunks.append((t, mask.long(), has_pad))
         start = end
     restore = torch.empty(len(order), dtype=torch.long)
     restore[torch.tensor(order, dtype=torch.long)] = torch.arange(len(order))
@@ -402,9 +459,15 @@ def load_set_bundle(bundle_dir: Path, model_root: Path) -> tuple[SetRerankerPick
     if model_root.resolve() not in base_dir.parents or not base_dir.is_dir():
         raise ValueError(f"Unsafe or missing base model: {cfg.base_model!r}")
     tok = load_tokenizer(str(base_dir))
-    encoder = AutoModel.from_pretrained(str(base_dir), local_files_only=True).float()
-    encoder.config.attention_dropout = 0.0
-    model = SetRerankerPicker(encoder, cfg).float()
+    enc_cfg = AutoConfig.from_pretrained(str(base_dir), local_files_only=True)
+    enc_cfg.attention_dropout = 0.0
+    try:
+        from transformers.initialization import no_init_weights
+    except ImportError:
+        no_init_weights = contextlib.nullcontext
+    with no_init_weights():
+        encoder = AutoModel.from_config(enc_cfg).float()
+        model = SetRerankerPicker(encoder, cfg).float()
     want = model.state_dict()
     with safetensors.safe_open(str(w_path), framework="pt", device="cpu") as sf:
         if set(sf.keys()) != set(want.keys()):

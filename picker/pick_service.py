@@ -77,6 +77,7 @@ class PickerEngine:
         max_length: int = 256,
         lock_timeout: float = LOCK_TIMEOUT_S,
         bundle_dir: Path | None = None,
+        tunableop_csv: Path | None = None,
     ) -> None:
         self.lock = gpu_lock
         self.lock_timeout = lock_timeout
@@ -112,6 +113,8 @@ class PickerEngine:
                 dev = torch.device(device)
                 if self.use_gpu and torch.cuda.is_initialized():
                     assert_rocm_blas_safe(dev)
+                elif tunableop_csv is not None:
+                    rocm_preflight(dev, tunableop_csv=tunableop_csv)
                 else:
                     rocm_preflight(dev)
                 self.listwise = SetRunner(active_bundle, model_root, device, self.use_gpu, tight_buckets=True)
