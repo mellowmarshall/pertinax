@@ -149,15 +149,15 @@ def _handle_windows_list(panel: Any, glib: Any, pm: Any, wins: list[dict[str, An
     if match is None:
         panel.quit()
         return
+    panel.last_win_geom = (
+        int(match.get("x", 0)),
+        int(match.get("y", 0)),
+        int(match.get("w", 2560)),
+        int(match.get("h", 1392)),
+    )
     pid = match.get("pid")
     focused = bool(match.get("focused") or (pid and any(w.get("pid") == pid and w.get("focused") for w in wins)))
     if focused or panel.steer_open or panel.confirm_pending:
-        panel.last_win_geom = (
-            int(match.get("x", 0)),
-            int(match.get("y", 0)),
-            int(match.get("w", 2560)),
-            int(match.get("h", 1392)),
-        )
         nx, ny, max_h = compute_anchor(panel, COLLAPSED_WIDTH if panel.is_collapsed_visual() else PANEL_WIDTH)
         moved = (nx, ny) != panel.anchor_xy or max_h != panel.max_panel_h
         was_hidden = not panel.win.get_visible()

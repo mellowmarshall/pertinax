@@ -118,6 +118,7 @@ impl<'a> Engine<'a> {
                 self.tab = t.clone();
                 self.url = act::current_url(self.driver, t);
                 self.active_surface = surface::ActiveSurface::Web;
+                self.raise_web_window();
                 Ok(())
             }
             (None, Some(u), _) => {

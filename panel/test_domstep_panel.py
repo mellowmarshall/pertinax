@@ -718,12 +718,13 @@ class TestDomstepPanel(unittest.TestCase):
             target_window_id=None,
             last_win_geom=None,
             schedule_height_refresh=lambda: refreshed.append(True),
-            track_target_window=lambda: False,
+            track_target_window=lambda: True,
         )
         fake_glib = types.SimpleNamespace(idle_add=lambda fn: idled.append(fn))
         res = panel_ctrl.handle_query_cmd(wp, "target_window", {"window_id": 42, "geom": [0, 0, 2560, 1392]}, fake_glib, 30)
         self.assertEqual(res, {"ok": True})
         self.assertEqual((wp.target_window_id, wp.last_win_geom, len(refreshed), len(idled)), (42, (0, 0, 2560, 1392), 1, 1))
+        self.assertIs(idled[0](), False)
 
         # DBUS_WINDOW_ENDPOINTS tries Greenshot before DesktopBridge
         self.assertEqual(panel_layout.DBUS_WINDOW_ENDPOINTS[0], ("/org/devtools/Greenshot", "org.devtools.Greenshot"))
@@ -752,6 +753,38 @@ class TestDomstepPanel(unittest.TestCase):
             _proxy, wins = panel_layout.list_windows_dbus(None)
         self.assertEqual(seen_paths, ["/org/devtools/Greenshot"])
         self.assertEqual(wins, [{"id": 9, "title": "Agent Chrome"}])
+
+        # _handle_windows_list updates last_win_geom even when unfocused, and anchors y >= 112 when focused
+        shown = []
+        hidden = []
+        hw = types.SimpleNamespace(
+            quitting=False,
+            stopped=False,
+            target_window_id=9,
+            steer_open=False,
+            confirm_pending=False,
+            last_win_geom=None,
+            viewport_h=None,
+            workarea=(0, 0, 2560, 1392),
+            prefs={"dock_side": "right", "collapsed": False},
+            anchor_xy=(2188, 0),
+            max_panel_h=1392,
+            is_collapsed_visual=lambda: False,
+            schedule_height_refresh=lambda: shown.append("refresh"),
+            quit=lambda: shown.append("quit"),
+            win=types.SimpleNamespace(
+                get_visible=lambda: True,
+                show=lambda: shown.append("show"),
+                hide=lambda: hidden.append("hide"),
+            ),
+        )
+        panel_window._handle_windows_list(hw, fake_glib, None, [{"id": 9, "pid": 100, "x": 0, "y": 0, "w": 2560, "h": 1392, "focused": False}])
+        self.assertEqual(hw.last_win_geom, (0, 0, 2560, 1392))
+        self.assertEqual(hidden, ["hide"])
+        hw.win.get_visible = lambda: False
+        panel_window._handle_windows_list(hw, fake_glib, None, [{"id": 9, "pid": 100, "x": 0, "y": 0, "w": 2560, "h": 1392, "focused": True}])
+        self.assertEqual(shown, ["show", "refresh"])
+        self.assertGreaterEqual(panel_window.compute_anchor(hw, 372)[1], 112)
 
     def test_toggle_switches_style_and_state_classes(self):
         import panel_chrome

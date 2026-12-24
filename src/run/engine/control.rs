@@ -299,6 +299,13 @@ impl Engine<'_> {
                     }
                 }
             }
+            if self.foreground
+                && !self.tab.is_empty()
+                && super::surface::resolve_step_surface(step, &self.active_surface, true, plan.surface)
+                    == crate::grammar::step::Surface::Web
+            {
+                self.raise_web_window();
+            }
             if let Some(t) = self.trail.as_mut() {
                 t.status = "running".into();
                 t.set_active(trail_idx, TrailState::Active);

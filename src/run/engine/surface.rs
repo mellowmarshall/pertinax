@@ -11,7 +11,7 @@ use crate::run::escalate::Reason;
 use crate::run::report::{self, StepCtx};
 use serde_json::Value;
 use std::collections::HashSet;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 #[derive(Debug, Clone)]
 pub enum ActiveSurface {
@@ -143,7 +143,7 @@ impl Engine<'_> {
                 .and_then(|d| d.list_windows().ok())
                 .map(|ws| {
                     ws.into_iter()
-                        .filter(|w| w.app_name.to_ascii_lowercase().contains("chrome") || w.wm_class.to_ascii_lowercase().contains("chrome"))
+                        .filter(crate::desktop::gnome::is_chrome_window)
                         .map(|w| w.window_id)
                         .collect()
                 })
@@ -155,24 +155,16 @@ impl Engine<'_> {
             let note = self.brain_summary.as_deref().unwrap_or("Opening browser and preparing steps");
             let _ = crate::browse::overlay::panel::send_status("planning", Some(note), Some("Opening browser"));
         }
+        let had_group = self.foreground && act::has_group_tab(self.driver, "domstep");
         let (tab, final_url) = act::open_tab_opts(self.driver, url, &self.allow_origins, self.foreground)?;
         if self.foreground && let Some(d) = self.desktop.clone() {
-            let deadline = Instant::now() + Duration::from_millis(2_000);
-            while Instant::now() < deadline {
-                if let Ok(ws) = d.list_windows()
-                    && let Some(w) = ws.into_iter().find(|w| {
-                        !before_chrome.contains(&w.window_id)
-                            && (w.app_name.to_ascii_lowercase().contains("chrome") || w.wm_class.to_ascii_lowercase().contains("chrome"))
-                    })
-                {
-                    self.web_window_id = Some(w.window_id);
-                    d.maximize_window(w.window_id);
-                    if self.overlay {
-                        crate::browse::overlay::panel::set_target_window(w.window_id, Some([w.x, w.y, w.w, w.h]));
-                    }
-                    break;
+            let title = act::tab_title(self.driver, &tab);
+            if let Some(found) = d.find_web_window(&before_chrome, self.web_window_id, title.as_deref(), !had_group) {
+                let w = d.maximize_window(found.window_id).unwrap_or(found);
+                self.web_window_id = Some(w.window_id);
+                if self.overlay {
+                    crate::browse::overlay::panel::set_target_window(w.window_id, Some([w.x, w.y, w.w, w.h]));
                 }
-                std::thread::sleep(Duration::from_millis(40));
             }
         }
         if self.overlay {
@@ -183,9 +175,20 @@ impl Engine<'_> {
     }
 
     pub(super) fn raise_web_window(&mut self) {
-        if self.foreground && let Some(wid) = self.web_window_id && let Some(d) = self.desktop.as_ref() {
-            let _ = d.activate_window(wid);
-            std::thread::sleep(Duration::from_millis(60));
+        if !self.foreground {
+            return;
+        }
+        let Some(d) = self.desktop.clone() else { return };
+        let wid = self.web_window_id.or_else(|| {
+            let title = if self.tab.is_empty() { None } else { act::tab_title(self.driver, &self.tab) };
+            d.find_web_window(&HashSet::new(), None, title.as_deref(), false).map(|w| w.window_id)
+        });
+        if let Some(wid) = wid {
+            let w = d.focus_window_if_unfocused(wid);
+            self.web_window_id = Some(wid);
+            if self.overlay {
+                crate::browse::overlay::panel::set_target_window(wid, w.map(|win| [win.x, win.y, win.w, win.h]));
+            }
         }
     }
 

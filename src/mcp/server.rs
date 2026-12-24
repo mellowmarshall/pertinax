@@ -158,12 +158,8 @@ impl Server {
         if args.get("auto_accept").is_none() && default_auto {
             plan.auto_accept = true;
         }
-        let prefs = crate::browse::overlay::prefs::load();
         if args.get("foreground").is_none() {
-            plan.foreground = match prefs.focus_mode {
-                crate::browse::overlay::prefs::FocusMode::Background => false,
-                crate::browse::overlay::prefs::FocusMode::Focus => std::env::var("DOMSTEP_FOREGROUND").ok().as_deref() == Some("1") || crate::browse::overlay::prefs::prefs_path().is_some(),
-            };
+            plan.foreground = crate::browse::overlay::prefs::effective_foreground(None);
         }
         if args.get("overlay").is_none() && std::env::var("DOMSTEP_OVERLAY").ok().as_deref() == Some("1") && (plan.foreground || !plan_needs_web(&plan)) {
             plan.overlay = true;
@@ -292,6 +288,12 @@ impl Server {
         let failed_tasks: Option<Vec<String>> = args["failed_tasks"].as_array().map(|arr| {
             arr.iter().filter_map(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect()
         });
+        if let Some(t) = tab
+            && !matches!(state, "done" | "failed" | "stopped" | "clear")
+            && crate::browse::overlay::prefs::effective_foreground(None)
+        {
+            self.focus_web_tab(t, true, None);
+        }
         if (goal.is_some() || tasks.is_some() || active_task.is_some() || done_tasks.is_some() || failed_tasks.is_some())
             && crate::browse::overlay::panel::enabled()
         {

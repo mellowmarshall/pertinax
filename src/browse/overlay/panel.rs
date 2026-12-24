@@ -11,10 +11,12 @@ const CONNECT_WAIT_MS: u64 = 2_500;
 const IO_TIMEOUT: Duration = Duration::from_millis(1_500);
 
 static LAST_OWNER: OnceLock<Mutex<Option<(PathBuf, u32, String)>>> = OnceLock::new();
+static LAST_WIN_GEOM: OnceLock<Mutex<Option<(u64, [i64; 4])>>> = OnceLock::new();
 
 fn owner_cache() -> &'static Mutex<Option<(PathBuf, u32, String)>> {
     LAST_OWNER.get_or_init(|| Mutex::new(None))
 }
+fn geom_cache() -> &'static Mutex<Option<(u64, [i64; 4])>> { LAST_WIN_GEOM.get_or_init(|| Mutex::new(None)) }
 
 pub fn sock_path() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("DOMSTEP_PANEL_SOCK") {
@@ -128,7 +130,9 @@ fn spawn_panel(path: &Path) -> Option<()> {
             *owner_cache().lock().unwrap_or_else(|e| e.into_inner()) =
                 Some((path.to_path_buf(), ctx.owner_pid, ctx.session_id));
             if let Some(wid) = ctx.window_id {
-                let _ = exchange(path, &json!({"cmd": "target_window", "window_id": wid}));
+                let mut req = json!({"cmd": "target_window", "window_id": wid});
+                if let Some((w, g)) = *geom_cache().lock().unwrap_or_else(|e| e.into_inner()) && w == wid { req["geom"] = json!(g); }
+                let _ = exchange(path, &req);
             }
             return Some(());
         }
@@ -384,6 +388,7 @@ pub fn send_plan(
 
 pub fn set_target_window(window_id: u64, geom: Option<[i64; 4]>) -> bool {
     super::latch::set_window_id(Some(window_id));
+    if let Some(g) = geom { *geom_cache().lock().unwrap_or_else(|e| e.into_inner()) = Some((window_id, g)); }
     if !enabled() || is_stopped() || is_dismissed() {
         return false;
     }
