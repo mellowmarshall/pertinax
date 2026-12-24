@@ -466,6 +466,52 @@ class TestDomstepPanel(unittest.TestCase):
         self.assertIsNotNone(tree.run_ended_ts)
         self.assertIn("Done ·", tree.done_summary_text())
 
+    def test_hover_crossing_events_expand_ignore_inferior_and_collapse(self):
+        import types
+        import unittest.mock as mock
+        import panel_modes
+
+        fake_gdk = types.SimpleNamespace(
+            NotifyType=types.SimpleNamespace(INFERIOR=2, ANCESTOR=1),
+            CrossingMode=types.SimpleNamespace(NORMAL=0, GRAB=1),
+        )
+        scheduled = []
+
+        class FakeGlib:
+            @staticmethod
+            def source_remove(_id):
+                return None
+
+            @staticmethod
+            def timeout_add(_ms, fn):
+                scheduled.append(fn)
+                return len(scheduled)
+
+        class DummyPanel:
+            def __init__(self):
+                self.hovering = False
+                self.hover_expanded = False
+                self.steer_open = False
+                self.confirm_pending = False
+                self.prefs = {"collapsed": True, "dock_side": "left", "full_auto": True, "focus_mode": "focus"}
+                self._leave_timer_id = 0
+                self._resize_guard_until = 0.0
+
+        p = DummyPanel()
+        with mock.patch.object(panel_modes, "sync_collapse_mode") as sync_mock:
+            panel_modes.handle_hover_enter(p, fake_gdk, FakeGlib, types.SimpleNamespace(detail=2))
+            self.assertFalse(p.hovering)
+            panel_modes.handle_hover_enter(p, fake_gdk, FakeGlib, types.SimpleNamespace(detail=1))
+            self.assertTrue(p.hovering and p.hover_expanded)
+            panel_modes.handle_hover_leave(p, fake_gdk, FakeGlib, types.SimpleNamespace(detail=2, mode=0))
+            panel_modes.handle_hover_leave(p, fake_gdk, FakeGlib, types.SimpleNamespace(detail=1, mode=1))
+            self.assertEqual(len(scheduled), 0)
+            panel_modes.handle_hover_leave(p, fake_gdk, FakeGlib, types.SimpleNamespace(detail=1, mode=0))
+            self.assertEqual(len(scheduled), 1)
+            self.assertFalse(scheduled[0]())
+            self.assertEqual((p.hovering, p.hover_expanded, p._leave_timer_id), (False, False, 0))
+            self.assertEqual(sync_mock.call_count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

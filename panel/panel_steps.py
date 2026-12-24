@@ -83,6 +83,7 @@ class StepListView:
         container = self.gtk.Box(orientation=self.gtk.Orientation.VERTICAL, spacing=0)
         row_ev = self.gtk.EventBox()
         row_ev.set_visible_window(False)
+        row_ev.set_above_child(True)
         if self.gdk is not None:
             row_ev.add_events(self.gdk.EventMask.BUTTON_PRESS_MASK)
         row = self.gtk.Box(orientation=self.gtk.Orientation.HORIZONTAL, spacing=8)

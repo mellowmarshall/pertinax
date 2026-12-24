@@ -57,25 +57,17 @@ def handle_hover_enter(panel: Any, gdk: Any, glib: Any, ev: Any) -> bool:
 
 
 def handle_hover_leave(panel: Any, gdk: Any, glib: Any, ev: Any) -> bool:
-    if ev.detail == gdk.NotifyType.INFERIOR or time.monotonic() < panel._resize_guard_until:
+    if ev.detail == gdk.NotifyType.INFERIOR or ev.mode != gdk.CrossingMode.NORMAL:
+        return False
+    if time.monotonic() < panel._resize_guard_until:
         return False
     panel._leave_timer_id = clear_glib_source(glib, panel._leave_timer_id)
-    panel._leave_timer_id = glib.timeout_add(280, lambda: finish_hover_leave(panel, gdk, glib))
+    panel._leave_timer_id = glib.timeout_add(280, lambda: finish_hover_leave(panel, glib))
     return False
 
 
-def finish_hover_leave(panel: Any, gdk: Any, glib: Any) -> bool:
+def finish_hover_leave(panel: Any, glib: Any) -> bool:
     panel._leave_timer_id = 0
-    gdk_win = panel.win.get_window()
-    disp = gdk.Display.get_default()
-    if gdk_win is not None and disp is not None:
-        seat = disp.get_default_seat()
-        ptr = seat.get_pointer() if seat else None
-        if ptr is not None:
-            _w, px, py, _m = gdk_win.get_device_position(ptr)
-            lw, lh = panel.win.get_size()
-            if 0 <= px <= lw and 0 <= py <= lh:
-                return False
     panel.hovering = False
     if panel.prefs["collapsed"] and panel.hover_expanded and not panel.steer_open and not panel.confirm_pending:
         panel.hover_expanded = False
