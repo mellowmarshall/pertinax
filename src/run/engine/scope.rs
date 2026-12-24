@@ -29,7 +29,9 @@ impl Engine<'_> {
         }
         let Some(trail) = self.trail.as_ref() else { return };
         let mut final_state = trail.to_state(None, target_ref.map(String::from), target_prob);
-        final_state.target_rect = target_ref.and_then(|r| overlay::fetch_rect(self.driver, &self.tab, r));
+        if !overlay::panel::enabled() {
+            final_state.target_rect = target_ref.and_then(|r| overlay::fetch_rect(self.driver, &self.tab, r));
+        }
         overlay::paint_trail(self.driver, &self.tab, &final_state);
     }
 

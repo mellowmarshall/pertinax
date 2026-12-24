@@ -4,10 +4,17 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const CONNECT_WAIT_MS: u64 = 2_500;
 const IO_TIMEOUT: Duration = Duration::from_millis(1_500);
+
+static LAST_OWNER: OnceLock<Mutex<Option<(PathBuf, u32, String)>>> = OnceLock::new();
+
+fn owner_cache() -> &'static Mutex<Option<(PathBuf, u32, String)>> {
+    LAST_OWNER.get_or_init(|| Mutex::new(None))
+}
 
 pub fn sock_path() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("DOMSTEP_PANEL_SOCK") {
@@ -89,16 +96,8 @@ pub fn rotate_session() -> String {
     super::latch::rotate_session(sock_path().as_deref())
 }
 
-pub fn ensure_running() -> Option<PathBuf> {
-    if is_stopped() || is_dismissed() {
-        return None;
-    }
-    let path = sock_path()?;
+fn spawn_panel(path: &Path) -> Option<()> {
     let ctx = super::latch::current_session();
-    if UnixStream::connect(&path).is_ok() {
-        let _ = exchange(&path, &json!({"cmd": "owner", "pid": ctx.owner_pid, "session_id": ctx.session_id}));
-        return Some(path);
-    }
     let bin = find_panel_bin()?;
     let mut cmd = if bin.extension().is_some_and(|e| e == "py") {
         let mut c = Command::new("python3");
@@ -109,7 +108,7 @@ pub fn ensure_running() -> Option<PathBuf> {
     };
     crate::desktop::session_env::discover().apply_to(&mut cmd);
     cmd.env("GDK_BACKEND", "x11")
-        .env("DOMSTEP_PANEL_SOCK", &path)
+        .env("DOMSTEP_PANEL_SOCK", path)
         .env("DOMSTEP_PANEL_OWNER_PID", ctx.owner_pid.to_string())
         .env("DOMSTEP_PANEL_SESSION_ID", &ctx.session_id)
         .stdin(Stdio::null())
@@ -122,17 +121,55 @@ pub fn ensure_running() -> Option<PathBuf> {
             Ok(())
         });
     }
-    if cmd.spawn().is_err() {
-        return None;
-    }
+    cmd.spawn().ok()?;
     let deadline = Instant::now() + Duration::from_millis(CONNECT_WAIT_MS);
     while Instant::now() < deadline {
-        if UnixStream::connect(&path).is_ok() {
-            return Some(path);
+        if UnixStream::connect(path).is_ok() {
+            *owner_cache().lock().unwrap_or_else(|e| e.into_inner()) =
+                Some((path.to_path_buf(), ctx.owner_pid, ctx.session_id));
+            return Some(());
         }
         std::thread::sleep(Duration::from_millis(30));
     }
     None
+}
+
+fn sync_owner_if_changed(path: &Path) {
+    let ctx = super::latch::current_session();
+    let key = (path.to_path_buf(), ctx.owner_pid, ctx.session_id);
+    let mut guard = owner_cache().lock().unwrap_or_else(|e| e.into_inner());
+    if guard.as_ref() == Some(&key) {
+        return;
+    }
+    if exchange(path, &json!({"cmd": "owner", "pid": key.1, "session_id": key.2})).is_ok() {
+        *guard = Some(key);
+    }
+}
+
+fn send_ensured(req: &Value) -> Result<Value, String> {
+    let path = sock_path().ok_or("panel socket unavailable")?;
+    if let Ok(resp) = exchange(&path, req) {
+        sync_owner_if_changed(&path);
+        return Ok(resp);
+    }
+    *owner_cache().lock().unwrap_or_else(|e| e.into_inner()) = None;
+    spawn_panel(&path).ok_or("failed to start panel")?;
+    exchange(&path, req)
+}
+
+pub fn ensure_running() -> Option<PathBuf> {
+    if is_stopped() || is_dismissed() {
+        return None;
+    }
+    let path = sock_path()?;
+    if path.exists() {
+        sync_owner_if_changed(&path);
+        if owner_cache().lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|(p, _, _)| p == &path) {
+            return Some(path);
+        }
+    }
+    spawn_panel(&path)?;
+    Some(path)
 }
 
 pub fn send_state_to(path: &Path, state: &OverlayState) -> Result<(), String> {
@@ -201,8 +238,7 @@ pub fn prompt_confirm(label: &str, detail: &str) -> bool {
     if !enabled() || is_stopped() || is_dismissed() {
         return false;
     }
-    let Some(path) = ensure_running() else { return false };
-    exchange(&path, &json!({"cmd": "confirm_prompt", "label": label, "detail": detail})).is_ok()
+    send_ensured(&json!({"cmd": "confirm_prompt", "label": label, "detail": detail})).is_ok()
 }
 
 pub fn poll_from(path: &Path) -> Result<ControlPoll, String> {
@@ -235,14 +271,7 @@ pub fn send_state(state: &OverlayState) -> bool {
     if !enabled() || is_stopped() || is_dismissed() {
         return false;
     }
-    for _ in 0..2 {
-        if let Some(path) = ensure_running()
-            && send_state_to(&path, state).is_ok()
-        {
-            return true;
-        }
-    }
-    false
+    send_ensured(&json!({"cmd": "state", "state": state})).is_ok_and(|r| r["ok"].as_bool() == Some(true))
 }
 
 pub fn send_status(status: &str, text: Option<&str>, active_step: Option<&str>) -> bool {
@@ -252,14 +281,8 @@ pub fn send_status(status: &str, text: Option<&str>, active_step: Option<&str>) 
     if !enabled() || is_stopped() || is_dismissed() {
         return false;
     }
-    for _ in 0..2 {
-        if let Some(path) = ensure_running()
-            && send_status_to(&path, status, text, active_step).is_ok()
-        {
-            return true;
-        }
-    }
-    false
+    send_ensured(&json!({"cmd": "status", "status": status, "llm_text": text, "active_step": active_step}))
+        .is_ok_and(|r| r["ok"].as_bool() == Some(true))
 }
 
 pub fn poll() -> Option<ControlPoll> {
@@ -351,14 +374,7 @@ pub fn send_plan(
         req.insert("failed_tasks".into(), json!(ft));
     }
     let body = Value::Object(req);
-    for _ in 0..2 {
-        if let Some(path) = ensure_running()
-            && exchange(&path, &body).is_ok_and(|r| r["ok"].as_bool() == Some(true))
-        {
-            return true;
-        }
-    }
-    false
+    send_ensured(&body).is_ok_and(|r| r["ok"].as_bool() == Some(true))
 }
 
 pub fn set_target_window(window_id: u64) -> bool {
@@ -446,6 +462,7 @@ mod tests {
             target_prob: None,
             run_id: None,
             task: None,
+            viewport_h: None,
         };
         send_state_to(&sock, &state).unwrap();
         send_status_to(&sock, "thinking", Some("low margin"), Some("Click Docs")).unwrap();

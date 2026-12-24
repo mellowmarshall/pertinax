@@ -1,45 +1,149 @@
-(_el, arg)=>{
-  if(!arg||!arg.rect)return false;
+(el, arg)=>{
   const id='__domstep_spotlight_root';
+  const CLEAR_MS=140;
+  const GLIDE_MS=180;
+  const EASE='cubic-bezier(.2,0,0,1)';
+  const reduced=window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const stopLoop=(h)=>{
+    if(!h)return;
+    if(h.__dsRaf){cancelAnimationFrame(h.__dsRaf);h.__dsRaf=0;}
+    if(h.__dsFadeTimer){clearTimeout(h.__dsFadeTimer);h.__dsFadeTimer=0;}
+    if(h.__dsChildTimer){clearTimeout(h.__dsChildTimer);h.__dsChildTimer=0;}
+  };
+  const fadeAndHide=(h)=>{
+    if(!h||!h.__dsRing)return false;
+    stopLoop(h);
+    h.__dsTarget=null;
+    const ring=h.__dsRing;
+    const done=()=>{
+      try{if(h.hidePopover&&h.matches&&h.matches(':popover-open'))h.hidePopover();}catch(_e){}
+      ring.style.opacity='0';
+      ring.style.boxShadow='none';
+    };
+    if(reduced||!ring.animate){done();return true;}
+    try{
+      const a=ring.animate([{opacity:getComputedStyle(ring).opacity||'1'},{opacity:0}],{duration:CLEAR_MS,easing:EASE,fill:'forwards'});
+      h.__dsFadeTimer=setTimeout(done,CLEAR_MS+20);
+      a.onfinish=done;
+    }catch(_e){done();}
+    return true;
+  };
+  if(arg&&arg.clear){
+    return fadeAndHide(document.getElementById(id));
+  }
+  const hasEl=el&&typeof el.getBoundingClientRect==='function';
+  const rawRect=hasEl?el.getBoundingClientRect():(arg&&arg.rect?arg.rect:null);
+  if(!rawRect||rawRect.width<=1||rawRect.height<=1)return false;
   let host=document.getElementById(id);
-  if(host&&!host.__dsShadow){host.remove();host=null;}
+  if(host&&!host.__dsShadow){stopLoop(host);host.remove();host=null;}
+  const cssText=`
+    :host{position:fixed;inset:0;width:0;height:0;margin:0;padding:0;border:0;background:transparent;overflow:visible;pointer-events:none;z-index:2147483646;}
+    .ds-ring{position:fixed;box-sizing:border-box;border:2px solid #2F80ED;pointer-events:none;opacity:0;will-change:transform,width,height,opacity;}
+    @keyframes dsRipple{0%{opacity:.78;transform:translate(-50%,-50%) scale(.28)}100%{opacity:0;transform:translate(-50%,-50%) scale(2.4)}}
+    .ds-ripple{position:fixed;width:28px;height:28px;border-radius:999px;pointer-events:none;border:2px solid #2F80ED;animation:dsRipple 480ms ${EASE} forwards;}
+  `;
   if(!host){
     host=document.createElement('div');
     host.id=id;
     host.setAttribute('aria-hidden','true');
-    host.style.cssText='position:fixed;inset:0;width:0;height:0;overflow:visible;pointer-events:none;z-index:2147483646;';
+    host.setAttribute('popover','manual');
+    host.style.cssText='position:fixed;inset:0;width:0;height:0;margin:0;padding:0;border:0;background:transparent;overflow:visible;pointer-events:none;z-index:2147483646;';
     host.__dsShadow=host.attachShadow({mode:'closed'});
-    const st=document.createElement('style');
-    st.textContent=`
-      .ds-ring{position:fixed;box-sizing:border-box;border-radius:10px;border:2.5px solid #34D399;pointer-events:none;transition:left .14s cubic-bezier(.22,1,.36,1),top .14s cubic-bezier(.22,1,.36,1),width .14s cubic-bezier(.22,1,.36,1),height .14s cubic-bezier(.22,1,.36,1),border-color .14s,box-shadow .14s;}
-      @keyframes dsRipple{0%{opacity:.78;transform:translate(-50%,-50%) scale(.25)}100%{opacity:0;transform:translate(-50%,-50%) scale(2.4)}}
-      .ds-ripple{position:fixed;width:28px;height:28px;border-radius:999px;pointer-events:none;border:2.5px solid #34D399;animation:dsRipple .52s cubic-bezier(.22,1,.36,1) forwards;}
-    `;
+    let styled=false;
+    if('adoptedStyleSheets' in host.__dsShadow&&typeof CSSStyleSheet==='function'){
+      try{
+        const sheet=new CSSStyleSheet();
+        sheet.replaceSync(cssText);
+        host.__dsShadow.adoptedStyleSheets=[sheet];
+        styled=true;
+      }catch(_e){}
+    }
+    if(!styled){
+      const st=document.createElement('style');
+      st.textContent=cssText;
+      host.__dsShadow.appendChild(st);
+    }
     const ring=document.createElement('div');
     ring.className='ds-ring';
-    host.__dsShadow.append(st,ring);
+    host.__dsShadow.appendChild(ring);
     host.__dsRing=ring;
     (document.documentElement||document.body).appendChild(host);
   }
-  const color=String(arg.color||'#34D399');
-  const r=arg.rect;
-  const pad=3;
+  stopLoop(host);
+  try{if(host.showPopover&&(!host.matches||!host.matches(':popover-open')))host.showPopover();}catch(_e){}
   const ring=host.__dsRing;
-  ring.style.left=Math.max(0,r.x-pad)+'px';
-  ring.style.top=Math.max(0,r.y-pad)+'px';
-  ring.style.width=Math.max(4,r.w+pad*2)+'px';
-  ring.style.height=Math.max(4,r.h+pad*2)+'px';
+  const color=String((arg&&arg.color)||'#2F80ED');
+  const dim=!!(arg&&arg.dim);
+  const pad=4;
+  let br=10;
+  if(hasEl){
+    try{
+      const parsed=parseFloat(getComputedStyle(el).borderTopLeftRadius||'0');
+      if(Number.isFinite(parsed)&&parsed>=0)br=Math.min(28,Math.round(parsed+4));
+    }catch(_e){}
+  }
+  const boxOf=(r)=>({
+    left:Math.max(0,r.left!==undefined?r.left:r.x)-pad,
+    top:Math.max(0,r.top!==undefined?r.top:r.y)-pad,
+    w:Math.max(8,r.width!==undefined?r.width:r.w)+pad*2,
+    h:Math.max(8,r.height!==undefined?r.height:r.h)+pad*2,
+  });
+  const applyBox=(b)=>{
+    ring.style.left=b.left+'px';
+    ring.style.top=b.top+'px';
+    ring.style.width=b.w+'px';
+    ring.style.height=b.h+'px';
+    ring.style.borderRadius=br+'px';
+  };
+  const prevBox=host.__dsBox||null;
+  const nextBox=boxOf(rawRect);
+  host.__dsBox=nextBox;
+  host.__dsTarget=hasEl?el:null;
   ring.style.borderColor=color;
-  ring.style.boxShadow=`0 0 0 2px ${color}2e, 0 0 18px ${color}44`;
-  if(arg.pulse){
+  const inner='inset 0 0 0 1px rgba(255,255,255,0.92)';
+  const outer='0 0 0 1px rgba(0,0,0,0.55)';
+  ring.style.boxShadow=dim?`${inner}, ${outer}, 0 0 0 100vmax rgba(0,0,0,0.38)`:`${inner}, ${outer}, 0 0 14px ${color}44`;
+  applyBox(nextBox);
+  ring.style.opacity='1';
+  if(!reduced&&ring.animate){
+    try{
+      if(prevBox){
+        ring.animate([
+          {left:prevBox.left+'px',top:prevBox.top+'px',width:prevBox.w+'px',height:prevBox.h+'px',opacity:1},
+          {left:nextBox.left+'px',top:nextBox.top+'px',width:nextBox.w+'px',height:nextBox.h+'px',opacity:1},
+        ],{duration:GLIDE_MS,easing:EASE});
+      }else{
+        ring.animate([{opacity:0},{opacity:1}],{duration:140,easing:EASE});
+      }
+    }catch(_e){}
+  }
+  if(arg&&arg.pulse&&!reduced){
     const rip=document.createElement('div');
     rip.className='ds-ripple';
-    rip.style.left=(r.x+r.w/2)+'px';
-    rip.style.top=(r.y+r.h/2)+'px';
+    rip.style.left=(nextBox.left+nextBox.w/2)+'px';
+    rip.style.top=(nextBox.top+nextBox.h/2)+'px';
     rip.style.borderColor=color;
-    rip.style.background=`${color}22`;
     host.__dsShadow.appendChild(rip);
-    setTimeout(()=>{try{rip.remove();}catch(_e){}},560);
+    setTimeout(()=>{try{rip.remove();}catch(_e){}},520);
+  }
+  if(hasEl){
+    const tick=()=>{
+      if(!host.isConnected||!host.__dsTarget||!host.__dsTarget.isConnected){host.__dsRaf=0;return;}
+      const rr=host.__dsTarget.getBoundingClientRect();
+      if(rr.width>1&&rr.height>1){
+        const b=boxOf(rr);
+        const p=host.__dsBox;
+        if(!p||Math.abs(b.left-p.left)>0.5||Math.abs(b.top-p.top)>0.5||Math.abs(b.w-p.w)>0.5||Math.abs(b.h-p.h)>0.5){
+          host.__dsBox=b;
+          applyBox(b);
+        }
+      }
+      host.__dsRaf=requestAnimationFrame(tick);
+    };
+    host.__dsRaf=requestAnimationFrame(tick);
+  }
+  if(window!==window.top){
+    host.__dsChildTimer=setTimeout(()=>fadeAndHide(host),2500);
   }
   return true;
 }

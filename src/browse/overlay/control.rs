@@ -234,6 +234,7 @@ pub fn set_status(
             target_prob: None,
             run_id: None,
             task: None,
+            viewport_h: None,
         };
         let payload = serde_json::to_value(&state).unwrap_or(Value::Null);
         let r = d
