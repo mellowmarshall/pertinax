@@ -302,6 +302,20 @@ def compute_panel_height(step_count: int, has_goal: bool, drawer_open: bool, max
     return max(172, min(cap, base + steps_h))
 
 
+def reconcile_panel_state(
+    status: str,
+    llm_text: str,
+    rendered_steps: list[dict[str, Any]],
+    active_index: int,
+) -> tuple[str, str, int]:
+    if status == "done" and rendered_steps:
+        pending_idx = next((i for i, s in enumerate(rendered_steps) if s.get("state") == "pending"), None)
+        if pending_idx is not None:
+            next_text = llm_text.strip() or "Planning next step…"
+            return ("thinking", next_text, pending_idx)
+    return (status, llm_text, active_index)
+
+
 def format_status_badge(
     status: str,
     steps: list[dict[str, Any]],
@@ -312,10 +326,10 @@ def format_status_badge(
     _color, label, has_ell = STATE_META[st]
     total = len(steps)
     done_cnt = sum(1 for s in steps if s.get("state") == "done")
-    if total == 0 or st == "planning":
+    if total == 0:
         prog = ""
-    elif st == "done":
-        prog = f"{done_cnt} / {total}"
+    elif st == "done" and done_cnt == total:
+        prog = f"{total} / {total}"
     else:
         active_states = ("active", "thinking", "paused", "confirm", "stopped")
         idx = next((i for i, s in enumerate(steps) if s.get("state") in active_states), None)

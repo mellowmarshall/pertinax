@@ -18,7 +18,7 @@ use crate::pick::gate::{self, Mode};
 use crate::pick::policy::Policy;
 use crate::pick::wire::Picker;
 use crate::visual::VisualTier;
-use control::TrailSession;
+use trail::TrailSession;
 use std::time::Instant;
 
 pub struct Engine<'a> {
@@ -111,7 +111,7 @@ impl<'a> Engine<'a> {
         self.overlay = plan.overlay;
         self.foreground = plan.foreground;
         self.brain_summary = plan.brain_summary.clone();
-        self.overlay_hold_ms = plan.overlay_hold();
+        self.overlay_hold_ms = plan.overlay_hold(); self.send_plan_goal(plan);
         match (&plan.tab, &plan.url, &plan.app) {
             (Some(t), _, _) => {
                 self.tab = t.clone();
@@ -350,7 +350,7 @@ impl<'a> Engine<'a> {
         }
         let probe = deliver::probe_for(self.driver, &self.tab, step.verb, resolved.ref_id.as_deref(), &role);
         let job = Delivery { verb: step.verb, ref_id: resolved.ref_id.as_deref(), value: value.as_deref(), role: &role, probe, timeout_ms: step.timeout(), expect_url: expect.url.as_deref(), natural: self.foreground };
-        let mut rb = deliver::send(self.driver, &self.tab, &job, before_url.as_deref());
+        let mut rb = self.deliver_with_popup_retry(&job, before_url.as_deref());
         if let Some(r) = escalate::from_readback(&rb) {
             if self.overlay {
                 overlay::set_acting(self.driver, &self.tab, false);
@@ -491,10 +491,9 @@ mod batch;
 mod control;
 mod scope;
 pub mod surface;
+mod trail;
 mod visual_step;
-
 #[cfg(test)]
 mod tests;
-
 #[cfg(test)]
 mod tests_visual;

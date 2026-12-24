@@ -1,2 +1,3 @@
-pub mod server;
+mod observe;
 pub mod schema;
+pub mod server;
