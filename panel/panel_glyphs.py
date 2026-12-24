@@ -8,6 +8,7 @@ from typing import Any
 ICONS_DIR = Path(__file__).resolve().parent / "icons"
 
 ALL_GLYPHS = (
+    "active",
     "work",
     "done",
     "fail",

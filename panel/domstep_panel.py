@@ -169,6 +169,9 @@ def run_panel(sock_path: Path) -> None:
 
         def toggle_auto(self) -> None:
             self.prefs = save_prefs({**self.prefs, "full_auto": not self.prefs["full_auto"]})
+            if self.prefs["full_auto"] and self.confirm_pending:
+                self.decide_confirm(True)
+                return
             apply_toggle_styles(
                 self.toggles["auto_btn"], self.toggles["focus_btn"],
                 self.prefs["full_auto"], self.prefs["focus_mode"],
