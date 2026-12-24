@@ -11,7 +11,7 @@ use crate::run::escalate::Reason;
 use crate::run::report::StepCtx;
 use crate::safety::confirm;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 
 const FIND_DOM_CLICKABLE_JS: &str = r#"(_el, arg) => {
   const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
@@ -327,6 +327,7 @@ mod tests {
     use crate::handoff::packet::NoHint;
     use crate::pick::policy::Policy;
     use crate::pick::wire::{PickResponse, Picker};
+    use serde_json::Value;
 
     struct EmptyPicker;
     impl Picker for EmptyPicker {
