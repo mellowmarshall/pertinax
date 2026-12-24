@@ -11,6 +11,7 @@ import torch.nn.functional as F
 
 from rocm_env import DEFAULT_VRAM_FRACTION, check_rocm_env, vram_fraction
 from rocm_replay import configure_rocm_tunableop
+from triton_geglu import has_triton_geglu, triton_safe_geglu
 
 MAX_KFD_QUEUES = 9
 EST_TRAIN_KFD_QUEUES = 3
@@ -152,6 +153,8 @@ def _load_modernbert_kernels(fused_ops: bool):
 
 
 def safe_geglu(wi: torch.Tensor, activation, fused=None) -> torch.Tensor:
+    if not torch.is_grad_enabled() and not wi.requires_grad and wi.is_cuda and wi.dtype in (torch.float16, torch.bfloat16) and has_triton_geglu():
+        return triton_safe_geglu(wi)
     if fused is not None and wi.dtype == torch.float16:
         product = fused(wi.float())
     else:

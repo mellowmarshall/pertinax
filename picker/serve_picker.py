@@ -51,13 +51,14 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Standalone domstep W2_Ettin picker server")
     parser.add_argument("--sock", default=_default_sock())
     parser.add_argument("--device", default="cuda:0")
+    parser.add_argument("--tunableop-csv", type=Path, default=Path(os.getenv("DOMSTEP_TUNABLEOP_CSV")) if os.getenv("DOMSTEP_TUNABLEOP_CSV", "").strip() else None)
     parser.add_argument("--no-warmup", action="store_true")
     args = parser.parse_args()
 
-    picker = PickerEngine(Lock(), device=args.device)
+    picker = PickerEngine(Lock(), device=args.device, tunableop_csv=args.tunableop_csv)
     if not args.no_warmup:
         picker.warm()
-        for count in (16, 40):
+        for count in (8, 16, 32, 48):
             picker.pick(
                 PickRequest(
                     query="Click Save in dialog",
