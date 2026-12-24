@@ -1,5 +1,8 @@
+use super::recover::{pick_web_window, screen_point_for};
 use super::{Engine, Halt, halt};
 use crate::browse::act::{self, Readback, Scope};
+use crate::browse::activate::{self, Activation};
+use crate::browse::overlay;
 use crate::browse::snapshot::Snapshot;
 use crate::desktop::session_env;
 use crate::dom::diff::{self, Outcome, SnapshotDiff};
@@ -73,13 +76,74 @@ impl Engine<'_> {
         )
     }
 
+    fn try_label_click(&mut self, job: &Delivery<'_>, force: bool) -> Option<Readback> {
+        if job.verb != Verb::Click || !activate::is_label_choice_role(job.role) {
+            return None;
+        }
+        let r = job.ref_id?;
+        if job.probe.is_some_and(|p| !p.enabled) {
+            return None;
+        }
+        if !force && !job.probe.is_some_and(|p| p.connected && (!p.visible || !p.uncovered)) {
+            return None;
+        }
+        if overlay::panel::is_stopped() {
+            return Some(Readback { ok: false, user_stopped: true, error: Some("stopped by user".into()), ..Readback::default() });
+        }
+        if self.foreground
+            && let Some(desktop) = self.desktop.clone()
+            && let Ok(wins) = desktop.list_windows()
+            && let Some(win) = pick_web_window(&wins, self.web_window_id)
+            && let Some(pos) = activate::label_viewport_pos(self.driver, &self.tab, r)
+            && let Some((sx, sy)) = screen_point_for(&win, pos)
+            && !overlay::panel::covers_point(sx, sy)
+        {
+            self.web_window_id = Some(win.window_id);
+            let bounds = (win.x, win.y, win.w, win.h);
+            if desktop.click_point(Some(win.window_id), sx, sy, Some(bounds)).is_ok() {
+                if !cfg!(test) {
+                    let mut left = 120u64;
+                    while left > 0 {
+                        let slice = left.min(50);
+                        std::thread::sleep(std::time::Duration::from_millis(slice));
+                        if overlay::panel::is_stopped() {
+                            return Some(Readback { ok: false, user_stopped: true, activation: Some("label_pointer"), error: Some("stopped by user".into()), ..Readback::default() });
+                        }
+                        left -= slice;
+                    }
+                }
+                return Some(Readback { ok: true, activation: Some("label_pointer"), ..Readback::default() });
+            }
+        }
+        match activate::dom_click_label(self.driver, &self.tab, r) {
+            Activation::Done => Some(Readback { ok: true, activation: Some("label_dom"), ..Readback::default() }),
+            Activation::Dialog(t) => Some(Readback { ok: true, dialog: Some(t), activation: Some("label_dom"), ..Readback::default() }),
+            Activation::NotActionable | Activation::Error(_) => None,
+        }
+    }
+
     pub(super) fn deliver_with_popup_retry(&mut self, job: &Delivery<'_>, before_url: Option<&str>) -> Readback {
+        if let Some(rb) = self.try_label_click(job, false) {
+            return rb;
+        }
         let rb = deliver::send(self.driver, &self.tab, job, before_url);
         if !rb.ok
             && rb.error.as_deref().is_some_and(session_env::is_extension_popup_err)
             && self.try_dismiss_extension_popup()
         {
-            return deliver::send(self.driver, &self.tab, job, before_url);
+            let rb2 = deliver::send(self.driver, &self.tab, job, before_url);
+            if rb2.ok || rb2.user_stopped || rb2.dialog.is_some() || rb2.challenge.is_some() {
+                return rb2;
+            }
+            return self.try_label_click(job, true).unwrap_or(rb2);
+        }
+        if !rb.ok
+            && !rb.user_stopped
+            && rb.dialog.is_none()
+            && rb.challenge.is_none()
+            && let Some(lrb) = self.try_label_click(job, true)
+        {
+            return lrb;
         }
         rb
     }

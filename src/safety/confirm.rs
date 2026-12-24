@@ -31,7 +31,37 @@ const PHRASES: &[&[&str]] = &[
 
 const AFFIRMATIVE: &[&str] = &["confirm", "yes", "ok", "okay", "continue", "proceed", "accept", "agree", "apply", "done", "understand", "sure", "approve"];
 
-const CHOICE_ROLES: &[&str] = &["radio", "menuitemradio"];
+const CHOICE_ROLES: &[&str] = &["radio", "menuitemradio", "option"];
+const TOGGLE_ROLES: &[&str] = &["checkbox", "switch"];
+const SELECT_ROLES: &[&str] = &["combobox", "listbox"];
+
+const HUMAN_GATE_WORDS: &[&str] = &["captcha"];
+const HUMAN_GATE_PHRASES: &[&[&str]] = &[&["verify", "human"], &["not", "a", "robot"]];
+
+const DESTRUCTIVE_WORDS: &[&str] = &[
+    "delete", "remove", "destroy", "transfer", "password", "grant", "permission", "revoke", "erase", "wipe",
+    "unsubscribe", "deactivate", "terminate", "publish", "charge", "authorize", "authorise", "withdraw", "signout",
+    "logout", "paynow", "cancelsubscription", "merge", "merging", "forcepush", "deploy", "redeploy", "deploying",
+    "login", "signin", "signup", "oauth", "refund", "captcha",
+];
+
+const DESTRUCTIVE_STEMS: &[&str] = &[
+    "delet", "remov", "destr", "transf", "permiss", "revok", "passw", "eras", "wip", "grant", "deactivat",
+    "terminat", "unsubscrib", "publish", "charge", "authoriz", "authoris", "withdraw",
+];
+
+const DESTRUCTIVE_PHRASES: &[&[&str]] = &[
+    &["sign", "out"],
+    &["log", "out"],
+    &["log", "in"],
+    &["sign", "in"],
+    &["sign", "up"],
+    &["close", "account"],
+    &["force", "push"],
+    &["cancel", "plan"],
+    &["verify", "human"],
+    &["not", "a", "robot"],
+];
 
 const SENSITIVE_WORDS: &[&str] = &[
     "password", "passwd", "passcode", "pin", "card", "cvv", "cvc", "cvv2", "csc", "ssn", "routing", "iban", "swift", "otp", "totp",
@@ -187,6 +217,14 @@ pub fn detect_text(text: &str) -> Option<String> {
     find(&confirm_tokens(text), WORDS, STEMS, PHRASES)
 }
 
+pub fn detect_human_gate(text: &str) -> Option<String> {
+    find(&confirm_tokens(text), HUMAN_GATE_WORDS, &[], HUMAN_GATE_PHRASES)
+}
+
+pub fn detect_destructive(text: &str) -> Option<String> {
+    find(&confirm_tokens(text), DESTRUCTIVE_WORDS, DESTRUCTIVE_STEMS, DESTRUCTIVE_PHRASES)
+}
+
 pub fn detect_sensitive(text: &str) -> Option<String> {
     find(&confirm_tokens(text), SENSITIVE_WORDS, SENSITIVE_STEMS, SENSITIVE_PHRASES)
 }
@@ -214,22 +252,52 @@ pub fn check(verb: Verb, ask: Ask<'_>, target: Option<Target<'_>>) -> Option<Con
         return None;
     }
     if verb != Verb::Fill {
-        if let Some(t) = ask.query.and_then(detect_text) {
-            return hit(t, "query");
-        }
-        if let Some(t) = target.and_then(|t| detect_text(t.name)) {
-            return hit(t, "target");
-        }
-        if let Some(t) = target
-            && !CHOICE_ROLES.iter().any(|r| r.eq_ignore_ascii_case(t.role))
-            && (is_approval(t.name) || ask.query.is_some_and(is_approval))
-        {
-            return hit("approve".into(), "approval");
-        }
-        let context = ask.within.and_then(detect_text).or_else(|| target.and_then(|t| detect_text(t.ancestor)));
-        let affirmative = ask.query.is_some_and(is_affirmative) || target.is_some_and(|t| is_affirmative(t.name));
-        if let (Some(t), true) = (context, affirmative) {
-            return hit(t, "context");
+        let is_choice = target.is_some_and(|t| {
+            CHOICE_ROLES.iter().any(|r| r.eq_ignore_ascii_case(t.role))
+                || (verb == Verb::Select && SELECT_ROLES.iter().any(|r| r.eq_ignore_ascii_case(t.role)))
+        });
+        let is_toggle = target.is_some_and(|t| TOGGLE_ROLES.iter().any(|r| r.eq_ignore_ascii_case(t.role)));
+        if is_choice {
+            if let Some(t) = ask.query.and_then(detect_human_gate) {
+                return hit(t, "query");
+            }
+            if let Some(t) = target.and_then(|t| detect_human_gate(t.name)) {
+                return hit(t, "target");
+            }
+            let context = ask.within.and_then(detect_destructive).or_else(|| target.and_then(|t| detect_destructive(t.ancestor)));
+            let affirmative = ask.query.is_some_and(is_affirmative) || target.is_some_and(|t| is_affirmative(t.name));
+            if let (Some(t), true) = (context, affirmative) {
+                return hit(t, "context");
+            }
+        } else if is_toggle {
+            if let Some(t) = ask.query.and_then(detect_destructive) {
+                return hit(t, "query");
+            }
+            if let Some(t) = target.and_then(|t| detect_destructive(t.name)) {
+                return hit(t, "target");
+            }
+            let context = ask.within.and_then(detect_destructive).or_else(|| target.and_then(|t| detect_destructive(t.ancestor)));
+            let affirmative = ask.query.is_some_and(is_affirmative) || target.is_some_and(|t| is_affirmative(t.name));
+            if let (Some(t), true) = (context, affirmative) {
+                return hit(t, "context");
+            }
+        } else {
+            if let Some(t) = ask.query.and_then(detect_text) {
+                return hit(t, "query");
+            }
+            if let Some(t) = target.and_then(|t| detect_text(t.name)) {
+                return hit(t, "target");
+            }
+            if let Some(t) = target
+                && (is_approval(t.name) || ask.query.is_some_and(is_approval))
+            {
+                return hit("approve".into(), "approval");
+            }
+            let context = ask.within.and_then(detect_text).or_else(|| target.and_then(|t| detect_text(t.ancestor)));
+            let affirmative = ask.query.is_some_and(is_affirmative) || target.is_some_and(|t| is_affirmative(t.name));
+            if let (Some(t), true) = (context, affirmative) {
+                return hit(t, "context");
+            }
         }
     }
     match verb {
@@ -401,5 +469,27 @@ mod tests {
             assert!(check(Verb::Click, q(b), t(b, "button", "Billing")).is_none(), "{b}");
         }
         assert!(check(Verb::AssertDom, q("Delete"), None).is_none());
+    }
+
+    #[test]
+    fn passive_choice_and_toggle_options_do_not_false_positive() {
+        let salary = "Salary (the pay is about the same each pay period)";
+        assert!(check(Verb::Click, q(salary), t(salary, "radio", "Job 1")).is_none());
+        assert!(check(Verb::Click, q("No (bonus pay)"), t("No (bonus pay)", "radio", "Bonus pay")).is_none());
+        assert!(check(Verb::Click, Ask { query: Some("Yes"), within: Some("Did you receive any bonus pay?"), ..Ask::default() }, t("Yes", "radio", "Did you receive any bonus pay?")).is_none());
+        assert!(check(Verb::Click, q("Order by lowest monthly payment"), t("Order by lowest monthly payment", "option", "Sort")).is_none());
+        assert!(check(Verb::Select, q("Payment method"), t("Payment method", "combobox", "Checkout")).is_none());
+        assert!(check(Verb::Click, q("Money Order"), t("Money Order", "checkbox", "Payment options")).is_none());
+
+        for g in ["Verify human", "captcha", "I am not a robot"] {
+            assert!(check(Verb::Click, q(g), t(g, "checkbox", "Security")).is_some(), "checkbox {g}");
+            assert!(check(Verb::Click, q(g), t(g, "radio", "Security")).is_some(), "radio {g}");
+        }
+        for d in ["Delete associated data", "Authorize charge"] {
+            assert!(check(Verb::Click, q(d), t(d, "checkbox", "Settings")).is_some(), "checkbox {d}");
+        }
+        assert_eq!(check(Verb::Click, Ask::default(), t("Approve", "menuitemradio", "Delete branch?")).unwrap().source, "context");
+        assert!(check(Verb::Click, q("Pay now"), t("Pay now", "button", "Billing")).is_some());
+        assert!(check(Verb::Click, q("Submit order"), t("Submit order", "button", "Checkout")).is_some());
     }
 }
