@@ -74,15 +74,16 @@ fn looks_like_file(s: &str) -> bool {
 }
 
 fn path_has_segment(path: &str, seg: &str) -> bool {
-    let trimmed = seg.trim_matches('/');
+    let trimmed = seg.trim_matches('/').to_ascii_lowercase();
     if trimmed.is_empty() {
         return path == "/";
     }
+    let path_low = path.to_ascii_lowercase();
     let needle = format!("/{trimmed}");
     let mut start = 0;
-    while let Some(rel) = path[start..].find(&needle) {
+    while let Some(rel) = path_low[start..].find(&needle) {
         let end = start + rel + needle.len();
-        if end == path.len() || matches!(path.as_bytes()[end], b'/' | b'_' | b'-') {
+        if end == path_low.len() || matches!(path_low.as_bytes()[end], b'/' | b'_' | b'-') {
             return true;
         }
         start += rel + 1;
@@ -124,7 +125,9 @@ pub fn url_matches(url: &str, want: &str) -> bool {
 }
 
 fn path_prefix(path: &str, prefix: &str) -> bool {
-    path == prefix || path.starts_with(&format!("{prefix}/"))
+    let p = path.to_ascii_lowercase();
+    let pre = prefix.to_ascii_lowercase();
+    p == pre || p.starts_with(&format!("{pre}/"))
 }
 
 pub fn expect_holds(expect: &Expect, after: &Snapshot, url: Option<&str>) -> Option<bool> {
@@ -176,6 +179,13 @@ mod tests {
         assert!(d.is_empty());
         let rb = Readback { ok: true, ..Readback::default() };
         assert_eq!(classify(Verb::Click, &Expect::default(), &d, &rb, &a, Some("u")), Outcome::NoEffect);
+    }
+
+    #[test]
+    fn url_matches_slug_case_insensitively() {
+        assert!(url_matches("https://en.wikipedia.org/wiki/Analytical_engine", "en.wikipedia.org/wiki/Analytical_Engine"));
+        assert!(url_matches("https://en.wikipedia.org/wiki/Analytical_engine", "/wiki/Analytical_Engine"));
+        assert!(url_matches("https://en.wikipedia.org/wiki/Analytical_engine", "wiki/Analytical_Engine"));
     }
 
     #[test]

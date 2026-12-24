@@ -222,6 +222,17 @@ pub fn clear_ctrl(reset_trail: bool) -> bool {
     true
 }
 
+pub fn set_target_window(window_id: u64) -> bool {
+    if !enabled() {
+        return false;
+    }
+    let Some(path) = sock_path() else { return false };
+    if !path.exists() {
+        return false;
+    }
+    exchange(&path, &json!({"cmd": "target_window", "window_id": window_id})).is_ok()
+}
+
 pub fn close() -> bool {
     if !enabled() {
         return false;
