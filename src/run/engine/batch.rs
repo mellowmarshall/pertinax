@@ -323,6 +323,10 @@ impl Engine<'_> {
             }
         }
         if let Some((mut rep, ctx, reason, pos)) = halted_tail {
+            if reason == Reason::ConfirmRequired && self.overlay && !self.full_auto && overlay::panel::enabled() {
+                out.push(self.step_at(start_idx + pos, trail_start + pos, &steps[pos]));
+                return out;
+            }
             let detail = rep.escalation.as_ref().and_then(|e| e.detail.clone());
             let wp = rep.escalation.as_ref().and_then(|e| e.would_pick.as_ref().map(|p| p.id.clone()));
             let secret = report::sensitive_value(&steps[pos]);

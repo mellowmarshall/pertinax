@@ -191,6 +191,9 @@ impl<'a> Engine<'a> {
                 break (ctx, result);
             }
             attempt = attempt.saturating_add(1);
+            if let Err(e) = &result {
+                self.paint_internal_retry(trail_idx, e.0.reason);
+            }
             if self.retry_settle_ms > 0 {
                 std::thread::sleep(std::time::Duration::from_millis(self.retry_settle_ms));
             }

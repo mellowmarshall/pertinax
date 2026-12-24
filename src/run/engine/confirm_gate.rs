@@ -17,10 +17,8 @@ impl Engine<'_> {
             return;
         }
         let Some(r) = ref_id else { return };
-        if let Some(rect) = overlay::fetch_rect(self.driver, &self.tab, r) {
-            let status = self.trail.as_ref().map(|t| t.status.as_str()).unwrap_or("active");
-            overlay::spotlight::paint_spotlight(self.driver, &self.tab, &rect, status, true);
-        }
+        let status = self.trail.as_ref().map(|t| t.status.as_str()).unwrap_or("active");
+        overlay::spotlight::paint_spotlight_ref(self.driver, &self.tab, r, status, true, false);
     }
 
     pub(super) fn is_human_gate_step(&self, step: &Step, h: &Halt) -> bool {
@@ -39,10 +37,8 @@ impl Engine<'_> {
         if self.full_auto || !self.overlay || !overlay::panel::enabled() || self.is_human_gate_step(step, h) {
             return ConfirmOutcome::NotPrompted;
         }
-        if let Some(pick) = h.would_pick.as_ref()
-            && let Some(rect) = overlay::fetch_rect(self.driver, &self.tab, &pick.id)
-        {
-            overlay::spotlight::paint_spotlight(self.driver, &self.tab, &rect, "confirm", false);
+        if let Some(pick) = h.would_pick.as_ref() {
+            overlay::spotlight::paint_spotlight_ref(self.driver, &self.tab, &pick.id, "confirm", false, true);
         }
         let label = self
             .trail

@@ -186,7 +186,27 @@ impl TrailSession {
             target_prob,
             run_id: self.run_id.clone(),
             task: self.task.clone(),
+            viewport_h: None,
         }
+    }
+}
+
+impl super::Engine<'_> {
+    pub(super) fn paint_internal_retry(&mut self, trail_idx: usize, reason: crate::run::escalate::Reason) {
+        if !self.overlay {
+            return;
+        }
+        let msg = match reason {
+            crate::run::escalate::Reason::NoEffect => "No effect. Trying again",
+            crate::run::escalate::Reason::Contradicted => "Page changed. Trying again",
+            _ => "Trying again",
+        };
+        if let Some(t) = self.trail.as_mut() {
+            t.status = "retrying".into();
+            t.llm_text = Some(msg.into());
+            t.set_active(trail_idx, TrailState::Thinking);
+        }
+        self.paint_current_trail(None, None);
     }
 }
 

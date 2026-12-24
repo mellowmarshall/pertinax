@@ -5,7 +5,7 @@ use serde_json::json;
 
 pub const SPOTLIGHT_JS: &str = include_str!("js/spotlight.js");
 
-pub const CLEAR_SPOTLIGHT_JS: &str = "(()=>{const h=document.getElementById('__domstep_spotlight_root');if(h)h.remove();return true;})()";
+pub const CLEAR_SPOTLIGHT_JS: &str = "(()=>{const h=document.getElementById('__domstep_spotlight_root');if(!h)return true;if(h.__dsRaf){cancelAnimationFrame(h.__dsRaf);h.__dsRaf=0;}h.__dsTarget=null;const r=h.__dsRing;if(r){r.style.opacity='0';r.style.boxShadow='none';}setTimeout(()=>{try{if(h.hidePopover&&h.matches&&h.matches(':popover-open'))h.hidePopover();}catch(_e){}},150);return true;})()";
 
 pub const SET_ACTING_JS: &str = "(_el, arg)=>{const on=!!arg;window.__domstepActing=on;if(!on)window.__domstepActEndTs=Date.now()+250;return true;}";
 
@@ -17,19 +17,27 @@ pub const CLEAR_HUMAN_PAUSE_JS: &str = "(()=>{const c=window.__domstepCtrl;if(c)
 
 pub fn accent_color(status: &str) -> &'static str {
     match status {
-        "thinking" | "retrying" => "#FBBF24",
-        "visual" => "#A78BFA",
-        "confirm" | "failed" | "stopped" => "#F87171",
-        "active" | "planning" => "#38BDF8",
-        _ => "#34D399",
+        "thinking" | "retrying" => "#B7791F",
+        "paused" | "takeover" => "#7C5CF0",
+        "confirm" | "approve" | "needs_input" | "failed" | "step_failed" | "stopped" => "#E5484D",
+        _ => "#2F80ED",
     }
 }
 
+pub fn paint_spotlight_ref(d: &mut dyn Driver, tab: &str, ref_id: &str, status: &str, pulse: bool, dim: bool) {
+    if tab.is_empty() || ref_id.is_empty() {
+        return;
+    }
+    let arg = json!({"color": accent_color(status), "pulse": pulse, "dim": dim});
+    let _ = d.call("eval", json!({"tab": tab, "ref": ref_id, "arg": arg, "expression": SPOTLIGHT_JS}), 1_500);
+}
+
+#[allow(dead_code)]
 pub fn paint_spotlight(d: &mut dyn Driver, tab: &str, rect: &Rect, status: &str, pulse: bool) {
     if tab.is_empty() {
         return;
     }
-    let arg = json!({"rect": rect, "color": accent_color(status), "pulse": pulse});
+    let arg = json!({"rect": rect, "color": accent_color(status), "pulse": pulse, "dim": status == "confirm"});
     let _ = d.call("eval", json!({"tab": tab, "arg": arg, "expression": SPOTLIGHT_JS}), 1_500);
 }
 
@@ -40,11 +48,26 @@ pub fn clear_spotlight(d: &mut dyn Driver, tab: &str) {
     let _ = d.call("eval", json!({"tab": tab, "expression": CLEAR_SPOTLIGHT_JS}), 1_500);
 }
 
-pub fn ensure_human_watcher(d: &mut dyn Driver, tab: &str) {
+pub fn sync_top_frame(d: &mut dyn Driver, tab: &str, clear_spot: bool) -> Option<f64> {
     if tab.is_empty() {
-        return;
+        return None;
     }
-    let _ = d.call("eval", json!({"tab": tab, "expression": WATCH_HUMAN_JS}), 1_500);
+    let out = d
+        .call(
+            "eval",
+            json!({"tab": tab, "arg": {"clearSpotlight": clear_spot}, "expression": WATCH_HUMAN_JS}),
+            1_500,
+        )
+        .ok()?;
+    if out.is_error {
+        return None;
+    }
+    out.structured
+        .as_ref()?
+        .get("value")?
+        .get("viewport_h")?
+        .as_f64()
+        .filter(|v| v.is_finite() && *v > 100.0)
 }
 
 pub fn set_acting_flag(d: &mut dyn Driver, tab: &str, acting: bool) {
@@ -89,13 +112,17 @@ mod tests {
     #[test]
     fn watch_human_js_never_reads_values_and_masks_sensitive_fields() {
         assert!(!WATCH_HUMAN_JS.contains(".value"));
-        for needle in ["isTrusted", "__domstepActEndTs", "sensitiveKind", "password", "cc-", "one-time-code", "Password", "Card field"] {
+        for needle in ["isTrusted", "__domstepActEndTs", "sensitiveKind", "password", "cc-", "one-time-code", "Password", "Card field", "viewport_h"] {
             assert!(WATCH_HUMAN_JS.contains(needle), "missing {needle}");
         }
         assert!(SPOTLIGHT_JS.contains("pointer-events:none"));
         assert!(SPOTLIGHT_JS.contains("attachShadow({mode:'closed'})"));
-        assert_eq!(accent_color("thinking"), "#FBBF24");
-        assert_eq!(accent_color("running"), "#34D399");
-        assert_eq!(accent_color("failed"), "#F87171");
+        assert!(SPOTLIGHT_JS.contains("adoptedStyleSheets"));
+        assert!(SPOTLIGHT_JS.contains("popover"));
+        assert!(SPOTLIGHT_JS.contains("requestAnimationFrame"));
+        assert_eq!(accent_color("thinking"), "#B7791F");
+        assert_eq!(accent_color("running"), "#2F80ED");
+        assert_eq!(accent_color("paused"), "#7C5CF0");
+        assert_eq!(accent_color("failed"), "#E5484D");
     }
 }

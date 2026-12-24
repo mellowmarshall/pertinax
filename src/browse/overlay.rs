@@ -56,6 +56,8 @@ pub struct OverlayState {
     pub run_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub viewport_h: Option<f64>,
 }
 
 pub fn scrub_text(s: &str, secret: Option<&str>, max_chars: usize) -> String {
@@ -165,14 +167,17 @@ pub fn fetch_rect(d: &mut dyn Driver, tab: &str, ref_id: &str) -> Option<Rect> {
 
 pub fn paint_trail(d: &mut dyn Driver, tab: &str, state: &OverlayState) {
     if panel::enabled() {
-        let _ = panel::send_state(state);
-        spotlight::ensure_human_watcher(d, tab);
-        if let Some(rect) = state.target_rect.as_ref()
-            && !matches!(state.status.as_str(), "done" | "stopped" | "paused")
+        let clear_spot = state.target_ref.is_none() || matches!(state.status.as_str(), "done" | "stopped" | "paused" | "takeover");
+        let vh = spotlight::sync_top_frame(d, tab, clear_spot);
+        let mut with_vh = state.clone();
+        if vh.is_some() {
+            with_vh.viewport_h = vh;
+        }
+        let _ = panel::send_state(&with_vh);
+        if !clear_spot
+            && let Some(ref_id) = state.target_ref.as_deref()
         {
-            spotlight::paint_spotlight(d, tab, rect, &state.status, false);
-        } else {
-            spotlight::clear_spotlight(d, tab);
+            spotlight::paint_spotlight_ref(d, tab, ref_id, &state.status, false, state.status == "confirm");
         }
         return;
     }
@@ -269,6 +274,7 @@ mod tests {
             target_prob: Some(0.45),
             run_id: None,
             task: None,
+            viewport_h: None,
         };
         paint_trail(&mut d, "7", &state);
         assert_eq!(d.calls.len(), 2);
