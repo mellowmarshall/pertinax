@@ -265,11 +265,12 @@ pub fn send_plan(
     tasks: Option<&[String]>,
     active_task: Option<&str>,
     done_tasks: Option<&[String]>,
+    failed_tasks: Option<&[String]>,
 ) -> bool {
     if !enabled() || is_stopped() || is_dismissed() {
         return false;
     }
-    if goal.is_none() && tasks.is_none() && active_task.is_none() && done_tasks.is_none() {
+    if goal.is_none() && tasks.is_none() && active_task.is_none() && done_tasks.is_none() && failed_tasks.is_none() {
         return true;
     }
     let mut req = serde_json::Map::new();
@@ -285,6 +286,9 @@ pub fn send_plan(
     }
     if let Some(dt) = done_tasks {
         req.insert("done_tasks".into(), json!(dt));
+    }
+    if let Some(ft) = failed_tasks {
+        req.insert("failed_tasks".into(), json!(ft));
     }
     let body = Value::Object(req);
     for _ in 0..2 {

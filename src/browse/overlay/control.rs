@@ -193,6 +193,7 @@ pub fn set_status(
             "paused" => TrailState::Paused,
             "done" => TrailState::Done,
             "confirm" => TrailState::Confirm,
+            "failed" => TrailState::Failed,
             "stopped" => TrailState::Stopped,
             _ => TrailState::Active,
         };

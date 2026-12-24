@@ -255,7 +255,7 @@ impl Server {
 
     fn web_overlay(&mut self, args: &Value) -> Result<Value, String> {
         let state = args["state"].as_str().unwrap_or("thinking");
-        if !["planning", "thinking", "active", "paused", "done", "confirm", "stopped", "visual", "clear"].contains(&state) {
+        if !["planning", "thinking", "active", "paused", "done", "failed", "confirm", "stopped", "visual", "clear"].contains(&state) {
             return Err(format!("invalid state `{state}`"));
         }
         let tab = args["tab"].as_str().map(str::trim).filter(|t| !t.is_empty());
@@ -281,10 +281,13 @@ impl Server {
         let done_tasks: Option<Vec<String>> = args["done_tasks"].as_array().map(|arr| {
             arr.iter().filter_map(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect()
         });
-        if (goal.is_some() || tasks.is_some() || active_task.is_some() || done_tasks.is_some())
+        let failed_tasks: Option<Vec<String>> = args["failed_tasks"].as_array().map(|arr| {
+            arr.iter().filter_map(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect()
+        });
+        if (goal.is_some() || tasks.is_some() || active_task.is_some() || done_tasks.is_some() || failed_tasks.is_some())
             && crate::browse::overlay::panel::enabled()
         {
-            crate::browse::overlay::panel::send_plan(goal, tasks.as_deref(), active_task, done_tasks.as_deref());
+            crate::browse::overlay::panel::send_plan(goal, tasks.as_deref(), active_task, done_tasks.as_deref(), failed_tasks.as_deref());
         }
         if let Some(t) = tab {
             self.ensure_client()?;
@@ -417,6 +420,10 @@ mod tests {
         assert!(ok["result"]["content"][0]["text"].as_str().unwrap().contains("native panel is unavailable"), "{ok}");
         let bad = s.handle_line(r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"web_overlay","arguments":{"state":"bogus"}}}"#).unwrap();
         assert!(bad["result"]["content"][0]["text"].as_str().unwrap().contains("invalid state"), "{bad}");
+        let fail = s.handle_line(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"web_overlay","arguments":{"state":"failed","failed_tasks":["Complete checkout"]}}}"#).unwrap();
+        assert!(!fail["result"]["content"][0]["text"].as_str().unwrap().contains("invalid state"), "{fail}");
+        let p = s.plan(&json!({"url": "https://a.test/", "failed_tasks": ["Complete checkout"], "steps": []})).unwrap();
+        assert_eq!(p.failed_tasks, vec!["Complete checkout"]);
         let _ = std::fs::remove_dir_all(root);
     }
 

@@ -30,6 +30,7 @@ pub enum TrailState {
     Thinking,
     Paused,
     Confirm,
+    Failed,
     Stopped,
 }
 

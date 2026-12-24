@@ -100,13 +100,25 @@ impl Engine<'_> {
             Reason::ConfirmRequired => (TrailState::Confirm, "confirm"),
             Reason::UserStopped => (TrailState::Stopped, "stopped"),
             Reason::ShadowHold => (TrailState::Paused, "paused"),
+            Reason::NoEffect
+            | Reason::Contradicted
+            | Reason::Timeout
+            | Reason::ToolError
+            | Reason::NoCandidate
+            | Reason::UnexpectedNav
+            | Reason::NeedsValue
+            | Reason::JsDialog
+            | Reason::Challenge => (TrailState::Failed, "failed"),
             _ => (TrailState::Thinking, "thinking"),
         };
-        let note = match (self.brain_summary.as_deref().map(str::trim).filter(|s| !s.is_empty()), detail) {
-            (Some(b), Some(d)) if matches!(reason, Reason::UserSteer | Reason::UserTakeover) => format!("{b} ({d})"),
-            (Some(b), _) => b.to_string(),
-            (None, Some(d)) => d.to_string(),
-            (None, None) => format!("{} — asking LLM", reason.as_str()),
+        let step_label = self.trail.as_ref().and_then(|t| t.steps.get(step_idx)).map(|s| s.label.as_str());
+        let note = match (self.brain_summary.as_deref().map(str::trim).filter(|s| !s.is_empty()), trail_state, step_label, detail) {
+            (Some(b), _, _, Some(d)) if matches!(reason, Reason::UserSteer | Reason::UserTakeover) => format!("{b} ({d})"),
+            (Some(b), _, _, _) => b.to_string(),
+            (None, TrailState::Failed, Some(lbl), Some(d)) => format!("{lbl} failed: {d}"),
+            (None, TrailState::Failed, Some(lbl), None) => format!("{lbl} failed ({})", reason.as_str()),
+            (None, _, _, Some(d)) => d.to_string(),
+            (None, _, _, None) => format!("{} — asking LLM", reason.as_str()),
         };
         if let Some(trail) = self.trail.as_mut() {
             trail.set_active(step_idx, trail_state);
@@ -304,13 +316,18 @@ impl Engine<'_> {
 
     pub(super) fn send_plan_goal(&self, plan: &Plan) {
         if self.overlay
-            && (plan.goal.is_some() || !plan.tasks.is_empty() || plan.task.is_some() || !plan.done_tasks.is_empty())
+            && (plan.goal.is_some()
+                || !plan.tasks.is_empty()
+                || plan.task.is_some()
+                || !plan.done_tasks.is_empty()
+                || !plan.failed_tasks.is_empty())
         {
             overlay::panel::send_plan(
                 plan.goal.as_deref(),
                 (!plan.tasks.is_empty()).then_some(plan.tasks.as_slice()),
                 plan.task.as_deref(),
                 (!plan.done_tasks.is_empty()).then_some(plan.done_tasks.as_slice()),
+                (!plan.failed_tasks.is_empty()).then_some(plan.failed_tasks.as_slice()),
             );
         }
     }

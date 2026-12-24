@@ -118,32 +118,70 @@ class TestDomstepPanel(unittest.TestCase):
         self.assertEqual(pt.format_status_badge("thinking", steps, 2), ("thinking", "THINKING...", "2 / 3"))
         self.assertEqual(pt.format_status_badge("done", [{"label": "a", "state": "done"}, {"label": "b", "state": "done"}], 0), ("done", "DONE", "2 / 2"))
 
-    def test_task_tree_revisit_reopens_accordion_marks_retrying_and_resets_downstream(self):
+    def test_task_tree_keeps_failed_rows_and_spawns_chronological_retry_tasks(self):
+        # Toolshop failure-and-retry storyboard
         tree = TaskTree()
-        tree.apply_plan("Shop", ["Task 1", "Task 2", "Task 3", "Task 4"])
-        tree.apply_plan(None, None, active_task="Task 2")
-        tree.apply_run_state("r1", [{"label": "Add item", "state": "done"}], 0, "done", None, "Task 2")
-        tree.apply_plan(None, None, active_task="Task 4")
-        self.assertEqual(tree.progress(), (4, 4))
-        self.assertEqual(tree.tasks[1]["state"], "done")
+        tree.apply_plan("Buy tools", ["Register and sign in", "Add tools", "Complete checkout", "Verify invoice"])
+        tree.apply_plan(None, None, active_task="Register and sign in")
+        tree.apply_plan(None, None, active_task="Add tools")
+        tree.apply_run_state("r1", [{"label": "Check payment", "state": "done"}], 0, "done", None, "Complete checkout")
+        tree.apply_run_state("r2", [{"label": 'Click "Confirm"', "state": "failed"}], 0, "failed", 'Click "Confirm" failed: no_effect', "Complete checkout")
+        self.assertEqual(len(tree.tasks), 4)
+        self.assertEqual((tree.tasks[2]["state"], tree.tasks[2]["attempt"]), ("failed", 1))
+        self.assertEqual(tree.tasks[2]["subtasks"][-1]["state"], "failed")
+        self.assertIn("failed", tree.tasks[2]["fail_reason"])
+        # Repeating same run_id does not spawn a duplicate retry task
+        tree.apply_run_state("r2", [{"label": 'Click "Confirm"', "state": "failed"}], 0, "failed", "still failed", "Complete checkout")
+        self.assertEqual(len(tree.tasks), 4)
 
-        # Revisit Task 2: flips to retrying (attempts=2), keeps Task 1 done, resets Tasks 3 & 4 pending
-        tree.apply_plan(None, None, active_task="Task 2")
-        self.assertEqual(tree.progress(), (2, 4))
-        self.assertEqual(tree.tasks[0]["state"], "done")
-        self.assertEqual((tree.tasks[1]["state"], tree.tasks[1]["attempts"]), ("retrying", 2))
-        self.assertEqual((tree.tasks[2]["state"], tree.tasks[3]["state"]), ("pending", "pending"))
-        self.assertGreater(tree.active_subtask_count(), 0)
+        # Moving to Task 4 keeps Task 3 failed (never falsely green)
+        tree.apply_plan(None, None, active_task="Verify invoice")
+        self.assertEqual(tree.tasks[2]["state"], "failed")
+        self.assertEqual(tree.tasks[3]["state"], "active")
 
-        # Running a new run_id under Task 2 preserves retrying state and appends subtasks
-        tree.apply_run_state("r2", [{"label": "Re-add item", "state": "active"}], 0, "running", None, "Task 2")
-        self.assertEqual((tree.tasks[1]["state"], tree.tasks[1]["attempts"]), ("retrying", 2))
-        self.assertEqual(len(tree.tasks[1]["subtasks"]), 2)
+        # Retrying Complete checkout with r3 marks Task 4 failed and appends Task 5 (attempt=2) with fresh subtasks
+        tree.apply_plan(None, None, active_task="Complete checkout")
+        tree.apply_run_state("r3", [{"label": "Open cart", "state": "done"}], 0, "done", None, "Complete checkout")
+        self.assertEqual(len(tree.tasks), 5)
+        self.assertEqual(tree.tasks[3]["state"], "failed")
+        self.assertEqual((tree.tasks[4]["base_title"], tree.tasks[4]["state"], tree.tasks[4]["attempt"]), ("Complete checkout", "retrying", 2))
+        self.assertEqual([s["run_id"] for s in tree.tasks[2]["subtasks"]], ["r1", "r2"])
+        self.assertEqual([s["run_id"] for s in tree.tasks[4]["subtasks"]], ["r3"])
+        self.assertEqual(tree.progress(), (5, 5))
 
-        # Advancing forward marks Task 2 done with attempts=2 intact
-        tree.apply_plan(None, None, active_task="Task 3")
-        self.assertEqual((tree.tasks[1]["state"], tree.tasks[1]["attempts"]), ("done", 2))
-        self.assertEqual(tree.progress(), (3, 4))
+        # Second batch r4 stays on Task 5; r5 fails Task 5; final done keeps overall status failed
+        tree.apply_run_state("r4", [{"label": "Fill address", "state": "done"}], 0, "done", None, "Complete checkout")
+        self.assertEqual(len(tree.tasks), 5)
+        tree.apply_run_state("r5", [{"label": 'Click "Confirm"', "state": "failed"}], 0, "failed", "no_effect", "Complete checkout")
+        self.assertEqual((tree.tasks[4]["state"], tree.tasks[4]["attempt"]), ("failed", 2))
+        tree.apply_status("done", "Finished with error")
+        self.assertEqual(tree.status, "failed")
+        self.assertEqual(tree.tasks[2]["state"], "failed")
+        self.assertEqual(tree.tasks[4]["state"], "failed")
+
+        # Successful immediate retry storyboard: retry inserts BEFORE pending T3
+        ok_tree = TaskTree()
+        ok_tree.apply_plan("Goal", ["T1", "T2", "T3"])
+        ok_tree.apply_plan(None, None, active_task="T2")
+        ok_tree.apply_run_state("a1", [{"label": "Try T2", "state": "failed"}], 0, "failed", "boom", "T2")
+        ok_tree.apply_plan(None, None, active_task="T2")
+        self.assertEqual([t["base_title"] for t in ok_tree.tasks], ["T1", "T2", "T2", "T3"])
+        self.assertEqual((ok_tree.tasks[1]["state"], ok_tree.tasks[2]["state"], ok_tree.tasks[2]["attempt"], ok_tree.tasks[3]["state"]), ("failed", "retrying", 2, "pending"))
+        ok_tree.apply_plan(None, None, active_task="T3")
+        self.assertEqual((ok_tree.tasks[1]["state"], ok_tree.tasks[2]["state"], ok_tree.tasks[3]["state"]), ("failed", "done", "active"))
+        ok_tree.apply_status("done", "All good")
+        self.assertEqual(ok_tree.status, "done")
+        self.assertEqual(ok_tree.tasks[1]["state"], "failed")
+
+    def test_failed_theme_and_step_accordion_rules(self):
+        css = pt.PANEL_CSS.decode("utf-8")
+        self.assertIn("failed", pt.STATE_META)
+        for cls in (".ds-pill-failed", ".ds-row-failed", ".ds-badge-failed", ".ds-sub-failed", ".ds-task-meta-failed"):
+            self.assertIn(cls, css)
+        steps_src = (Path(__file__).resolve().parent / "panel_steps.py").read_text(encoding="utf-8")
+        self.assertIn('"failed": "✗"', steps_src)
+        self.assertIn("want_reveal = bool(subs) and (i == active_task_idx) and st != \"done\"", steps_src)
+        self.assertNotIn('"failed"', steps_src.split("EXPAND_STATES = (", 1)[1].split(")", 1)[0])
 
     def test_panel_ctrl_writes_atomic_stop_and_dismiss_latches(self):
         import json

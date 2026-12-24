@@ -1108,3 +1108,25 @@ fn settle_async_effect_aborts_when_user_stops() {
     assert_eq!(reason(&r), Some(Reason::UserStopped), "{r:?}");
     assert_eq!(tab.snaps, 2);
 }
+
+#[test]
+fn no_effect_paints_failed_state_while_low_score_paints_thinking() {
+    let mut tab = BackgroundTab::default();
+    let mut pk = FakePicker;
+    let mut eng = Engine::new(&mut tab, &mut pk, &NoHint, None, Policy::builtin());
+    eng.overlay = true;
+    eng.tab = "1".into();
+    let p: Plan = serde_json::from_value(json!({"tab": "1", "steps": [{"verb": "click", "target": {"text": "Confirm"}}]})).unwrap();
+    eng.trail = Some(TrailSession::init(eng.driver, &eng.tab, &p, "r-fail"));
+    eng.paint_escalation(0, Reason::NoEffect, Some("no dom, url or readback change"), None, None, None);
+    let t = eng.trail.as_ref().unwrap();
+    assert_eq!(t.status, "failed");
+    assert_eq!(t.steps[0].state, TrailState::Failed);
+    let note = t.llm_text.as_deref().unwrap_or_default();
+    assert!(note.contains("Click \"Confirm\"") && note.contains("failed"), "{note}");
+
+    eng.paint_escalation(0, Reason::LowScore, Some("uncertain target"), None, None, None);
+    let t2 = eng.trail.as_ref().unwrap();
+    assert_eq!(t2.status, "thinking");
+    assert_eq!(t2.steps[0].state, TrailState::Thinking);
+}
