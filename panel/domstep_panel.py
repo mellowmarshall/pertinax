@@ -15,6 +15,7 @@ if __name__ == "__main__":
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from panel_ipc import PanelServer
+from panel_steps import StepListView
 from panel_theme import (
     MAX_PRIOR_TRAIL,
     PANEL_CSS,
@@ -46,7 +47,6 @@ def run_panel(sock_path: Path) -> None:
             self.prior_trail: list[str] = []
             self.roadmap_locked = False
             self.active_index = 0
-            self.last_scrolled_idx = -1
             self.paused = False
             self.auto_paused = False
             self.prev_paused = False
@@ -55,12 +55,10 @@ def run_panel(sock_path: Path) -> None:
             self.steer: str | None = None
             self.steer_open = False
             self.ell_step = 0
-            self.anim_id = 0
             self.owner_pid = int(os.environ.get("DOMSTEP_PANEL_OWNER_PID") or 0)
             self.target_window_id: int | None = None
             self.dbus_proxy: Any = None
             self.last_activity_ts = time.monotonic()
-            self.row_widgets: list[tuple[Gtk.Box, Gtk.Label, Gtk.Label]] = []
             self.quitting = False
 
             display = Gdk.Display.get_default()
@@ -169,13 +167,8 @@ def run_panel(sock_path: Path) -> None:
             self.goal_box.set_no_show_all(True)
             root.pack_start(self.goal_box, False, False, 0)
 
-            self.steps_scroll = Gtk.ScrolledWindow()
-            self.steps_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-            self.steps_scroll.get_style_context().add_class("ds-steps-scroll")
-            self.steps_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-            self.steps_box.get_style_context().add_class("ds-steps-box")
-            self.steps_scroll.add(self.steps_box)
-            root.pack_start(self.steps_scroll, True, True, 0)
+            self.step_view = StepListView(Gtk, Pango, GLib)
+            root.pack_start(self.step_view.scroll, True, True, 0)
 
             self.drawer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
             self.drawer.get_style_context().add_class("ds-drawer")
@@ -289,73 +282,8 @@ def run_panel(sock_path: Path) -> None:
                 return False
             return True
 
-        def update_row(self, row: Gtk.Box, icon: Gtk.Label, txt: Gtk.Label, item: dict[str, Any], idx: int) -> None:
-            st = str(item.get("state") or "pending")
-            if st not in ("done", "active", "planning", "thinking", "paused", "confirm", "stopped"):
-                st = "pending"
-            sc = row.get_style_context()
-            for c in ("done", "active", "planning", "thinking", "paused", "confirm", "stopped", "pending"):
-                sc.remove_class(f"ds-row-{c}")
-            sc.add_class(f"ds-row-{st}")
-            icon.set_text("✓" if st == "done" else ("●" if st != "pending" else str(idx + 1)))
-            txt.set_text(str(item.get("label") or ""))
-
         def render_steps(self) -> None:
-            if len(self.row_widgets) != len(self.steps):
-                for child in self.steps_box.get_children():
-                    self.steps_box.remove(child)
-                self.row_widgets = []
-                for i, item in enumerate(self.steps):
-                    row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-                    row.get_style_context().add_class("ds-row")
-                    ic = Gtk.Label()
-                    ic.set_valign(Gtk.Align.START)
-                    ic.get_style_context().add_class("ds-row-icon")
-                    lbl = Gtk.Label()
-                    lbl.set_xalign(0.0)
-                    lbl.set_line_wrap(True)
-                    lbl.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
-                    lbl.get_style_context().add_class("ds-row-text")
-                    row.pack_start(ic, False, False, 0)
-                    row.pack_start(lbl, True, True, 0)
-                    self.update_row(row, ic, lbl, item, i)
-                    self.steps_box.pack_start(row, False, False, 0)
-                    self.row_widgets.append((row, ic, lbl))
-                self.steps_box.show_all()
-            else:
-                for i, item in enumerate(self.steps):
-                    self.update_row(*self.row_widgets[i], item, i)
-            if 0 <= self.active_index < len(self.row_widgets) and self.active_index != self.last_scrolled_idx:
-                self.last_scrolled_idx = self.active_index
-                GLib.idle_add(self.scroll_to_active)
-
-        def scroll_to_active(self) -> bool:
-            if not (0 <= self.active_index < len(self.row_widgets)):
-                return False
-            row = self.row_widgets[self.active_index][0]
-            alloc = row.get_allocation()
-            adj = self.steps_scroll.get_vadjustment()
-            view_h = adj.get_page_size()
-            if view_h <= 0 or alloc.height <= 0:
-                return False
-            cur, top, bot = adj.get_value(), float(alloc.y), float(alloc.y + alloc.height)
-            if cur + 20 <= top and bot <= cur + view_h - 36:
-                return False
-            target = max(0.0, min(max(0.0, adj.get_upper() - view_h), top - max(24.0, (view_h - alloc.height) / 3.0)))
-            if self.anim_id:
-                GLib.source_remove(self.anim_id)
-            start, t0 = cur, time.monotonic()
-
-            def step_anim() -> bool:
-                u = min(1.0, (time.monotonic() - t0) / 0.18)
-                adj.set_value(start + (target - start) * (1.0 - (1.0 - u) ** 3))
-                if u >= 1.0:
-                    self.anim_id = 0
-                    return False
-                return True
-
-            self.anim_id = GLib.timeout_add(16, step_anim)
-            return False
+            self.step_view.render(self.steps, self.active_index)
 
         def toggle_steer(self) -> None:
             if self.steer_open:
@@ -477,7 +405,8 @@ def run_panel(sock_path: Path) -> None:
                 self.paused = self.auto_paused = self.stopped = False
                 self.steer = None
                 if req.get("reset_trail"):
-                    self.prior_trail, self.last_scrolled_idx, self.roadmap_locked = [], -1, False
+                    self.prior_trail, self.roadmap_locked = [], False
+                    self.step_view.reset_scroll_marker()
                 self.apply_header()
                 return {"ok": True}
             if cmd == "geometry":
