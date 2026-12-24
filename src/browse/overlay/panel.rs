@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 const CONNECT_WAIT_MS: u64 = 2_500;
-const IO_TIMEOUT: Duration = Duration::from_millis(800);
+const IO_TIMEOUT: Duration = Duration::from_millis(1_500);
 
 pub fn sock_path() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("DOMSTEP_PANEL_SOCK") {
@@ -166,8 +166,14 @@ pub fn send_state(state: &OverlayState) -> bool {
     if !enabled() {
         return false;
     }
-    let Some(path) = ensure_running() else { return false };
-    send_state_to(&path, state).is_ok()
+    for _ in 0..2 {
+        if let Some(path) = ensure_running()
+            && send_state_to(&path, state).is_ok()
+        {
+            return true;
+        }
+    }
+    false
 }
 
 pub fn send_status(status: &str, text: Option<&str>, active_step: Option<&str>) -> bool {
@@ -177,8 +183,14 @@ pub fn send_status(status: &str, text: Option<&str>, active_step: Option<&str>) 
     if status == "clear" {
         return close();
     }
-    let Some(path) = ensure_running() else { return false };
-    send_status_to(&path, status, text, active_step).is_ok()
+    for _ in 0..2 {
+        if let Some(path) = ensure_running()
+            && send_status_to(&path, status, text, active_step).is_ok()
+        {
+            return true;
+        }
+    }
+    false
 }
 
 pub fn poll() -> Option<ControlPoll> {
@@ -221,22 +233,41 @@ pub fn clear_ctrl(reset_trail: bool) -> bool {
     true
 }
 
-pub fn send_goal(goal: Option<&str>, upcoming: Option<&[String]>) -> bool {
+pub fn send_plan(
+    goal: Option<&str>,
+    tasks: Option<&[String]>,
+    active_task: Option<&str>,
+    done_tasks: Option<&[String]>,
+) -> bool {
     if !enabled() {
         return false;
     }
-    let Some(path) = ensure_running() else { return false };
-    let req = if let Some(g) = goal {
-        match upcoming {
-            Some(u) => json!({"cmd": "goal", "goal": g, "upcoming": u}),
-            None => json!({"cmd": "goal", "goal": g}),
-        }
-    } else if let Some(u) = upcoming {
-        json!({"cmd": "upcoming", "labels": u})
-    } else {
+    if goal.is_none() && tasks.is_none() && active_task.is_none() && done_tasks.is_none() {
         return true;
-    };
-    exchange(&path, &req).is_ok_and(|r| r["ok"].as_bool() == Some(true))
+    }
+    let mut req = serde_json::Map::new();
+    req.insert("cmd".into(), json!("plan"));
+    if let Some(g) = goal {
+        req.insert("goal".into(), json!(g));
+    }
+    if let Some(ts) = tasks {
+        req.insert("tasks".into(), json!(ts));
+    }
+    if let Some(at) = active_task {
+        req.insert("active_task".into(), json!(at));
+    }
+    if let Some(dt) = done_tasks {
+        req.insert("done_tasks".into(), json!(dt));
+    }
+    let body = Value::Object(req);
+    for _ in 0..2 {
+        if let Some(path) = ensure_running()
+            && exchange(&path, &body).is_ok_and(|r| r["ok"].as_bool() == Some(true))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 pub fn set_target_window(window_id: u64) -> bool {
@@ -305,6 +336,8 @@ mod tests {
             target_rect: None,
             target_ref: None,
             target_prob: None,
+            run_id: None,
+            task: None,
         };
         send_state_to(&sock, &state).unwrap();
         send_status_to(&sock, "thinking", Some("low margin"), Some("Click Docs")).unwrap();

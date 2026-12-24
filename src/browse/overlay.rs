@@ -48,6 +48,10 @@ pub struct OverlayState {
     pub target_rect: Option<Rect>,
     pub target_ref: Option<String>,
     pub target_prob: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
 }
 
 pub fn scrub_text(s: &str, secret: Option<&str>, max_chars: usize) -> String {
@@ -124,7 +128,8 @@ pub fn fetch_rect(d: &mut dyn Driver, tab: &str, ref_id: &str) -> Option<Rect> {
 }
 
 pub fn paint_trail(d: &mut dyn Driver, tab: &str, state: &OverlayState) {
-    if panel::send_state(state) {
+    if panel::enabled() {
+        let _ = panel::send_state(state);
         return;
     }
     let arg: Value = serde_json::to_value(state).unwrap_or(Value::Null);
@@ -132,7 +137,8 @@ pub fn paint_trail(d: &mut dyn Driver, tab: &str, state: &OverlayState) {
 }
 
 pub fn clear(d: &mut dyn Driver, tab: &str) {
-    if panel::clear_ctrl(false) {
+    if panel::enabled() {
+        let _ = panel::clear_ctrl(false);
         return;
     }
     let _ = d.call("eval", json!({"tab": tab, "expression": CLEAR_JS}), 2_000);
@@ -213,6 +219,8 @@ mod tests {
             target_rect: rect,
             target_ref: Some("e1".into()),
             target_prob: Some(0.45),
+            run_id: None,
+            task: None,
         };
         paint_trail(&mut d, "7", &state);
         assert_eq!(d.calls.len(), 2);

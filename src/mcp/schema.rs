@@ -47,8 +47,11 @@ pub fn tools() -> Value {
     run_props["overlay"] = json!({"type": "boolean", "description": "Paint subtitle-style bottom scrim step trail, target glow, and Pause/Stop/Steer controls"});
     run_props["foreground"] = json!({"type": "boolean", "description": "Open new tab with keepVisible=true"});
     run_props["brain_summary"] = json!({"type": "string", "description": "Summary/thinking text shown in the overlay scrim"});
-    run_props["goal"] = json!({"type": "string", "description": "Overall task objective displayed at the top of the overlay HUD"});
-    run_props["upcoming"] = json!({"type": "array", "items": {"type": "string"}, "description": "Planned upcoming milestone labels displayed in the overlay step list"});
+    run_props["goal"] = json!({"type": "string", "description": "Overall task objective displayed prominently at the top of the overlay HUD"});
+    run_props["tasks"] = json!({"type": "array", "items": {"type": "string"}, "description": "Top-level tasks planned by the agent (never wiped when subtasks run); alias: upcoming"});
+    run_props["task"] = json!({"type": "string", "description": "Which top-level task this call executes so its steps nest as subtasks under that task without changing the top-level counter"});
+    run_props["done_tasks"] = json!({"type": "array", "items": {"type": "string"}, "description": "Optional titles of top-level tasks to mark completed"});
+    run_props["upcoming"] = json!({"type": "array", "items": {"type": "string"}, "description": "Alias for tasks"});
     run_props["overlay_hold_ms"] = json!({"type": "integer", "minimum": 0, "maximum": 10000, "default": 250});
     let mut resolve_props = page;
     resolve_props["verb"] = json!({"type": "string", "enum": ["click", "fill", "select", "press"]});
@@ -60,7 +63,7 @@ pub fn tools() -> Value {
     json!([
         {
             "name": "computer_run",
-            "description": "Unified computer-use loop routing automatically across Chrome DOM (W2_Ettin), native Linux desktop AT-SPI (GNOME/AT-SPI + W2_Ettin), and DeskDive visual fallback (Dexter + VLX) within one plan. Pass goal and upcoming milestones and batch multiple steps per call rather than sending single steps. Actions auto-wait for DOM settle; avoid fixed sleeps.",
+            "description": "Unified computer-use loop routing automatically across Chrome DOM (W2_Ettin), native Linux desktop AT-SPI (GNOME/AT-SPI + W2_Ettin), and DeskDive visual fallback (Dexter + VLX) within one plan. Declare top-level tasks once via web_overlay(state=\"planning\", goal=..., tasks=[...]), pass task on each computer_run call so actions nest as subtasks under that task without changing the top-level counter, batch multiple steps per call, and call web_overlay(state=\"done\") when finished. Actions auto-wait for DOM settle; avoid fixed sleeps.",
             "inputSchema": {"type": "object", "properties": unified_props, "required": ["steps"]}
         },
         {
@@ -78,7 +81,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "web_run",
-            "description": "Run deterministic DOM steps in the user's browser through browse. Pass goal and upcoming milestones and batch multiple steps per call rather than sending single steps. Stops at the first step that needs a decision and returns a versioned handoff packet. Auto-accept only applies to origins also listed in DOMSTEP_ALLOW_ORIGINS. Actions auto-wait for DOM settle; avoid fixed sleeps.",
+            "description": "Run deterministic DOM steps in the user's browser through browse. Declare top-level tasks once via web_overlay(state=\"planning\", goal=..., tasks=[...]), pass task on each call so actions nest as subtasks, and batch multiple steps per call. Stops at the first step that needs a decision and returns a versioned handoff packet. Auto-accept only applies to origins also listed in DOMSTEP_ALLOW_ORIGINS.",
             "inputSchema": {"type": "object", "properties": run_props, "required": ["steps"]}
         },
         {
@@ -98,14 +101,17 @@ pub fn tools() -> Value {
         },
         {
             "name": "web_overlay",
-            "description": "Update the left-docked overlay panel (or tab fallback) status, objective, upcoming steps, and live thinking text.",
+            "description": "Update the left-docked overlay panel status, objective, top-level tasks, active task, completed tasks, and live thinking text. Declare tasks once at state=\"planning\"; pass task on computer_run calls so steps nest as subtasks; pass state=\"done\" (or done_tasks) when complete.",
             "inputSchema": {"type": "object", "properties": {
                 "tab": {"type": "string", "description": "Optional browse tab id (not required when native panel is active)"},
                 "state": {"type": "string", "enum": ["planning", "thinking", "active", "paused", "done", "confirm", "stopped", "visual", "clear"], "default": "thinking"},
                 "text": {"type": "string", "description": "Live LLM thinking/output text shown in the panel"},
                 "step": {"type": "string", "description": "Optional active step label"},
                 "goal": {"type": "string", "description": "Optional objective text shown at the top of the panel"},
-                "upcoming": {"type": "array", "items": {"type": "string"}, "description": "Optional upcoming milestone labels"}
+                "tasks": {"type": "array", "items": {"type": "string"}, "description": "Top-level tasks planned by the agent"},
+                "task": {"type": "string", "description": "Optional active top-level task title"},
+                "done_tasks": {"type": "array", "items": {"type": "string"}, "description": "Optional completed top-level task titles"},
+                "upcoming": {"type": "array", "items": {"type": "string"}, "description": "Alias for tasks"}
             }}
         }
     ])

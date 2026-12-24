@@ -1,17 +1,16 @@
-"""Theme CSS, status metadata, dock-aware workarea math, and window helpers for domstep-panel."""
+"""Theme CSS, status badges, and height math for domstep-panel."""
 
 from __future__ import annotations
 
-import json
-import os
-import re
-import subprocess
-from pathlib import Path
 from typing import Any
 
-PANEL_WIDTH = 304
-PANEL_INSET = (8, 8, 12, 14)  # top, left, right, bottom transparent shadow gutter
-MAX_PRIOR_TRAIL = 30
+from panel_layout import (
+    MAX_PRIOR_TRAIL, PANEL_INSET, PANEL_WIDTH,
+    compute_workarea, default_socket_path, detect_fixed_left_dock_px,
+    draw_card_shadow, list_windows_dbus, overlay_bounds_for_window,
+    parse_net_workarea, pid_alive, query_workarea, should_auto_quit,
+)
+
 STATE_META = {
     "planning": ("#38BDF8", "PLANNING", True),
     "running": ("#34D399", "RUNNING", False),
@@ -36,11 +35,11 @@ window, window.background {
     border-radius: 14px;
 }
 .ds-header {
-    padding: 12px 10px 10px 12px;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    padding: 12px 12px 10px 14px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.09);
 }
 .ds-pill {
-    padding: 4px 10px;
+    padding: 4px 11px;
     border-radius: 999px;
     border: 1px solid rgba(255, 255, 255, 0.12);
     background-color: rgba(255, 255, 255, 0.06);
@@ -51,19 +50,19 @@ window, window.background {
 .ds-pill-paused { background-color: rgba(245, 158, 11, 0.14); border-color: rgba(245, 158, 11, 0.36); color: #F59E0B; }
 .ds-pill-confirm, .ds-pill-stopped { background-color: rgba(248, 113, 113, 0.16); border-color: rgba(248, 113, 113, 0.38); color: #F87171; }
 .ds-pill-visual { background-color: rgba(167, 139, 250, 0.16); border-color: rgba(167, 139, 250, 0.36); color: #A78BFA; }
-.ds-dot { font-size: 9px; }
+.ds-dot { font-size: 11px; }
 .ds-status {
     font-family: "Inter", "Ubuntu", sans-serif;
-    font-size: 11px;
+    font-size: 15px;
     font-weight: 700;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.06em;
 }
 .ds-prog {
     font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
-    font-size: 12px;
-    font-weight: 600;
-    color: #CBD5E1;
-    padding: 0 4px;
+    font-size: 15px;
+    font-weight: 700;
+    color: #E2E8F0;
+    padding: 0 6px;
 }
 .ds-close {
     background-image: none;
@@ -72,9 +71,9 @@ window, window.background {
     border: 1px solid transparent;
     border-radius: 7px;
     padding: 0px 6px;
-    min-width: 26px;
-    min-height: 26px;
-    font-size: 16px;
+    min-width: 28px;
+    min-height: 28px;
+    font-size: 17px;
     font-weight: 600;
     box-shadow: none;
 }
@@ -84,30 +83,30 @@ window, window.background {
     color: #F87171;
 }
 .ds-goal-box {
-    padding: 9px 14px 10px 12px;
-    background-color: rgba(255, 255, 255, 0.03);
-    border-left: 3px solid #38BDF8;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    padding: 11px 16px 12px 14px;
+    background-color: rgba(255, 255, 255, 0.035);
+    border-left: 4px solid #38BDF8;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.09);
 }
 .ds-goal-kicker {
     font-family: "Inter", "Ubuntu", sans-serif;
-    font-size: 10px;
+    font-size: 11.5px;
     font-weight: 700;
     letter-spacing: 0.10em;
     color: #7DD3FC;
 }
 .ds-goal-text {
     font-family: "Inter", "Ubuntu", sans-serif;
-    font-size: 13.5px;
-    font-weight: 600;
+    font-size: 20px;
+    font-weight: 700;
     color: #F8FAFC;
 }
-.ds-detail-wrap { padding: 7px 14px 8px 14px; border-bottom: 1px solid rgba(255, 255, 255, 0.07); }
+.ds-detail-wrap { padding: 8px 16px 9px 16px; border-bottom: 1px solid rgba(255, 255, 255, 0.08); }
 .ds-detail {
     font-family: "Inter", "Ubuntu", sans-serif;
-    font-size: 12.5px;
+    font-size: 14.5px;
     font-weight: 400;
-    color: #B4BCCB;
+    color: #CBD5E1;
 }
 .ds-detail-thinking { color: #FCD34D; }
 .ds-detail-confirm, .ds-detail-stopped { color: #FCA5A5; }
@@ -120,9 +119,9 @@ window, window.background {
     border-radius: 4px;
     border: none;
 }
-.ds-steps-box { padding: 8px 10px 10px 10px; }
+.ds-steps-box { padding: 9px 11px 11px 11px; }
 .ds-row {
-    padding: 7px 9px;
+    padding: 8px 10px;
     border-radius: 9px;
     margin-bottom: 4px;
     border: 1px solid transparent;
@@ -135,11 +134,11 @@ window, window.background {
 .ds-row-confirm, .ds-row-stopped { background-color: rgba(248, 113, 113, 0.14); border-color: rgba(248, 113, 113, 0.30); color: #FCA5A5; }
 .ds-row-pending { background-color: transparent; color: #CBD5E1; }
 .ds-badge {
-    min-width: 22px;
-    min-height: 22px;
+    min-width: 24px;
+    min-height: 24px;
     border-radius: 999px;
     font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 700;
     padding: 0px 4px;
 }
@@ -152,7 +151,41 @@ window, window.background {
 .ds-badge-pending { background-color: rgba(255, 255, 255, 0.08); color: #94A3B8; }
 .ds-row-text {
     font-family: "Inter", "Ubuntu", sans-serif;
-    font-size: 13px;
+    font-size: 15px;
+    font-weight: 600;
+}
+.ds-task-meta {
+    font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #94A3B8;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background-color: rgba(255, 255, 255, 0.07);
+}
+.ds-sub-box {
+    margin-left: 16px;
+    margin-bottom: 6px;
+    padding-left: 10px;
+    border-left: 2px solid rgba(56, 189, 248, 0.34);
+}
+.ds-sub-row { padding: 4px 8px; border-radius: 7px; margin-bottom: 2px; }
+.ds-sub-done { color: #86EFAC; }
+.ds-sub-active { background-color: rgba(255, 255, 255, 0.07); color: #F8FAFC; }
+.ds-sub-planning { background-color: rgba(56, 189, 248, 0.09); color: #BAE6FD; }
+.ds-sub-thinking { background-color: rgba(251, 191, 36, 0.11); color: #FDE68A; }
+.ds-sub-paused { background-color: rgba(245, 158, 11, 0.11); color: #FCD34D; }
+.ds-sub-confirm, .ds-sub-stopped { background-color: rgba(248, 113, 113, 0.13); color: #FCA5A5; }
+.ds-sub-pending { color: #94A3B8; }
+.ds-sub-glyph {
+    min-width: 14px;
+    font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
+    font-size: 11.5px;
+    font-weight: 700;
+}
+.ds-sub-text {
+    font-family: "Inter", "Ubuntu", sans-serif;
+    font-size: 13.5px;
     font-weight: 500;
 }
 .ds-drawer {
@@ -160,16 +193,16 @@ window, window.background {
     background-color: rgba(11, 13, 18, 0.96);
     border-top: 1px solid rgba(255, 255, 255, 0.10);
 }
-.ds-drawer-title { font-size: 12px; font-weight: 600; color: #CBD5E1; }
+.ds-drawer-title { font-size: 12.5px; font-weight: 600; color: #CBD5E1; }
 .ds-entry {
     background-color: rgba(255, 255, 255, 0.06);
     color: #F8FAFC;
     border: 1px solid rgba(255, 255, 255, 0.16);
     border-radius: 8px;
     padding: 6px 10px;
-    font-size: 13px;
+    font-size: 13.5px;
 }
-.ds-controls { padding: 9px 10px 10px 10px; border-top: 1px solid rgba(255, 255, 255, 0.08); }
+.ds-controls { padding: 10px 12px 11px 12px; border-top: 1px solid rgba(255, 255, 255, 0.09); }
 .ds-btn {
     background-image: none;
     background-color: rgba(255, 255, 255, 0.06);
@@ -178,7 +211,7 @@ window, window.background {
     border-radius: 8px;
     padding: 6px 10px;
     font-family: "Inter", "Ubuntu", sans-serif;
-    font-size: 12.5px;
+    font-size: 13px;
     font-weight: 600;
     box-shadow: none;
 }
@@ -200,120 +233,38 @@ window, window.background {
     border: none;
     border-radius: 8px;
     padding: 6px 12px;
-    font-size: 12.5px;
+    font-size: 13px;
     font-weight: 700;
 }
 """
 
 
-def default_socket_path() -> Path:
-    env = os.environ.get("DOMSTEP_PANEL_SOCK")
-    if env:
-        return Path(env)
-    base = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
-    return Path(base) / "domstep" / "panel.sock"
-
-
-def parse_net_workarea(text: str) -> tuple[int, int, int, int] | None:
-    m = re.search(r"=\s*(\d+),\s*(\d+),\s*(\d+),\s*(\d+)", text)
-    if not m:
-        return None
-    x, y, w, h = (int(m.group(i)) for i in range(1, 5))
-    return (x, y, w, h) if w > 0 and h > 0 else None
-
-
-def compute_workarea(
-    net_workarea: tuple[int, int, int, int] | None,
-    geom: tuple[int, int, int, int],
-    scale: int,
-    left_dock_px: int = 0,
-) -> tuple[int, int, int, int]:
-    gx, gy, gw, gh = geom
-    sc = max(1, int(scale))
-    if net_workarea is not None:
-        nx, ny, nw, nh = net_workarea
-        if nw > gw * 1.15 or nh > gh * 1.15:
-            wx, wy, ww, wh = nx // sc, ny // sc, nw // sc, nh // sc
-        else:
-            wx, wy, ww, wh = nx, ny, nw, nh
-    else:
-        wx, wy, ww, wh = gx, gy, gw, gh
-    wx = max(wx, gx)
-    wy = max(wy, gy)
-    ww = min(ww, gx + gw - wx)
-    wh = min(wh, gy + gh - wy)
-    if wx == gx and left_dock_px > 0:
-        wx += left_dock_px
-        ww = max(PANEL_WIDTH + 200, ww - left_dock_px)
-    return (wx, wy, ww, wh)
-
-
-def detect_fixed_left_dock_px() -> int:
-    try:
-        pos = subprocess.run(
-            ["gsettings", "get", "org.gnome.shell.extensions.dash-to-dock", "dock-position"],
-            capture_output=True, text=True, timeout=2, check=False,
-        ).stdout.strip().strip("'")
-        if pos.upper() == "LEFT":
-            ih = subprocess.run(
-                ["gsettings", "get", "org.gnome.shell.extensions.dash-to-dock", "intellihide"],
-                capture_output=True, text=True, timeout=2, check=False,
-            ).stdout.strip().lower()
-            if ih != "true":
-                sz = subprocess.run(
-                    ["gsettings", "get", "org.gnome.shell.extensions.dash-to-dock", "dash-max-icon-size"],
-                    capture_output=True, text=True, timeout=2, check=False,
-                ).stdout.strip()
-                icon = int(sz) if sz.isdigit() else 48
-                return icon + 20
-    except Exception:
-        pass
-    try:
-        dump = subprocess.run(
-            ["dconf", "dump", "/org/gnome/shell/extensions/dash-to-panel/"],
-            capture_output=True, text=True, timeout=2, check=False,
-        ).stdout
-        if "'LEFT'" in dump and "intellihide=true" not in dump:
-            return 48
-    except Exception:
-        pass
-    return 0
-
-
-def query_workarea(geom: tuple[int, int, int, int], scale: int) -> tuple[int, int, int, int]:
-    nw = None
-    try:
-        out = subprocess.run(
-            ["xprop", "-root", "_NET_WORKAREA"],
-            capture_output=True, text=True, timeout=2, check=False,
-        ).stdout
-        nw = parse_net_workarea(out)
-    except Exception:
-        pass
-    left_dock = detect_fixed_left_dock_px() if nw is None or nw[0] == 0 else 0
-    return compute_workarea(nw, geom, scale, left_dock)
-
-
-def compute_panel_height(step_count: int, has_goal: bool, drawer_open: bool, max_h: int, has_detail: bool = False) -> int:
+def compute_panel_height(
+    task_count: int,
+    has_goal: bool,
+    drawer_open: bool,
+    max_h: int,
+    has_detail: bool = False,
+    active_sub_count: int = 0,
+) -> int:
     pad_y = PANEL_INSET[0] + PANEL_INSET[3]
-    base = pad_y + 58 + (44 if has_detail else 0) + (68 if has_goal else 0) + 52 + (84 if drawer_open else 0)
-    steps_h = max(44, max(0, step_count) * 44 + 18) if step_count > 0 else 20
-    cap = max(240, int(max_h * 0.78))
-    return max(172, min(cap, base + steps_h))
+    base = pad_y + 66 + (52 if has_detail else 0) + (96 if has_goal else 0) + 56 + (86 if drawer_open else 0)
+    steps_h = max(48, max(0, task_count) * 48 + max(0, active_sub_count) * 32 + 22) if task_count > 0 else 24
+    cap = max(280, int(max_h * 0.84))
+    return max(196, min(cap, base + steps_h))
 
 
-def reconcile_panel_state(
+def format_status_badge_from_progress(
     status: str,
-    llm_text: str,
-    rendered_steps: list[dict[str, Any]],
-    active_index: int,
-) -> tuple[str, str, int]:
-    if status == "done" and rendered_steps:
-        pending_idx = next((i for i, s in enumerate(rendered_steps) if s.get("state") == "pending"), None)
-        if pending_idx is not None:
-            next_text = llm_text.strip() or "Planning next step…"
-            return ("thinking", next_text, pending_idx)
-    return (status, llm_text, active_index)
+    cur: int,
+    total: int,
+    dots: int,
+) -> tuple[str, str, str]:
+    st = status if status in STATE_META else "running"
+    _color, label, has_ell = STATE_META[st]
+    prog = f"{cur} / {total}" if total > 0 else ""
+    ell = "." * ((dots % 3) + 1) if has_ell else ""
+    return (st, f"{label}{ell}", prog)
 
 
 def format_status_badge(
@@ -323,13 +274,12 @@ def format_status_badge(
     active_index: int | None = None,
 ) -> tuple[str, str, str]:
     st = status if status in STATE_META else "running"
-    _color, label, has_ell = STATE_META[st]
     total = len(steps)
     done_cnt = sum(1 for s in steps if s.get("state") == "done")
     if total == 0:
-        prog = ""
+        cur = 0
     elif st == "done" and done_cnt == total:
-        prog = f"{total} / {total}"
+        cur = total
     else:
         active_states = ("active", "thinking", "paused", "confirm", "stopped")
         idx = next((i for i, s in enumerate(steps) if s.get("state") in active_states), None)
@@ -339,9 +289,7 @@ def format_status_badge(
             cur = active_index + 1
         else:
             cur = min(total, done_cnt + 1)
-        prog = f"{cur} / {total}"
-    ell = "." * ((dots % 3) + 1) if has_ell else ""
-    return (st, f"{label}{ell}", prog)
+    return format_status_badge_from_progress(st, cur, total, dots)
 
 
 def format_status_title(
@@ -352,111 +300,3 @@ def format_status_title(
 ) -> tuple[str, str]:
     st, pill, prog = format_status_badge(status, steps, dots, active_index)
     return (st, f"{pill} · {prog}" if prog else pill)
-
-
-def pid_alive(pid: int) -> bool:
-    if pid <= 0:
-        return True
-    try:
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-
-
-def overlay_bounds_for_window(
-    win_geom: tuple[int, int, int, int],
-    workarea: tuple[int, int, int, int],
-    width: int = PANEL_WIDTH,
-) -> tuple[int, int, int, int]:
-    x, y, _w, h = win_geom
-    wx, wy, _ww, wh = workarea
-    ox = max(x, wx)
-    oy = max(y, wy)
-    oh = max(240, min(h, wy + wh - oy))
-    return (ox, oy, width, oh)
-
-
-def should_auto_quit(
-    status: str,
-    idle_sec: float,
-    owner_alive: bool,
-    paused: bool,
-    stopped: bool,
-) -> bool:
-    if not owner_alive:
-        return True
-    if stopped and idle_sec >= 1.0:
-        return True
-    if status in ("stopped", "done") and idle_sec >= 10.0:
-        return True
-    if not paused and idle_sec >= 60.0:
-        return True
-    return False
-
-
-def merge_live_and_upcoming(
-    live_steps: list[dict[str, Any]],
-    upcoming: list[str],
-) -> list[dict[str, Any]]:
-    merged = [dict(s) for s in live_steps]
-    seen = {str(s.get("label") or "").strip().lower() for s in merged}
-    for lbl in upcoming:
-        clean = str(lbl).strip()
-        if clean and clean.lower() not in seen:
-            merged.append({"label": clean, "state": "pending"})
-            seen.add(clean.lower())
-    return merged
-
-
-def draw_card_shadow(cr: Any, alloc: Any, cairo_mod: Any) -> None:
-    import math
-
-    cr.set_operator(cairo_mod.OPERATOR_SOURCE)
-    cr.set_source_rgba(0.0, 0.0, 0.0, 0.0)
-    cr.paint()
-    cr.set_operator(cairo_mod.OPERATOR_OVER)
-    if alloc.width <= 10 or alloc.height <= 10:
-        return
-    for pad, dy, alpha in ((5, 4, 0.10), (3, 2, 0.14), (1, 1, 0.18)):
-        x, y = alloc.x - pad, alloc.y - pad + dy
-        w, h, r = alloc.width + pad * 2, alloc.height + pad * 2, 14 + pad
-        cr.new_sub_path()
-        cr.arc(x + w - r, y + r, r, -math.pi / 2, 0)
-        cr.arc(x + w - r, y + h - r, r, 0, math.pi / 2)
-        cr.arc(x + r, y + h - r, r, math.pi / 2, math.pi)
-        cr.arc(x + r, y + r, r, math.pi, 3 * math.pi / 2)
-        cr.close_path()
-        cr.set_source_rgba(0.0, 0.0, 0.0, alpha)
-        cr.fill()
-
-
-def list_windows_dbus(proxy: Any = None) -> tuple[Any, list[dict[str, Any]] | None]:
-    from gi.repository import Gio
-
-    endpoints = (
-        ("/org/devtools/DesktopBridge", "org.devtools.DesktopBridge"),
-        ("/org/devtools/Greenshot", "org.devtools.Greenshot"),
-    )
-    candidates = [proxy] if proxy is not None else []
-    for path, iface in endpoints:
-        try:
-            p = Gio.DBusProxy.new_for_bus_sync(
-                Gio.BusType.SESSION, Gio.DBusProxyFlags.NONE, None, "org.gnome.Shell", path, iface, None
-            )
-            candidates.append(p)
-        except Exception:
-            continue
-    for p in candidates:
-        try:
-            res = p.call_sync("ListWindows", None, 0, 500, None)
-            raw = res.unpack()[0]
-            data = json.loads(raw) if isinstance(raw, str) else raw
-            wins = data.get("windows", data) if isinstance(data, dict) else data
-            if isinstance(wins, list):
-                return (p, wins)
-        except Exception:
-            continue
-    return (None, None)

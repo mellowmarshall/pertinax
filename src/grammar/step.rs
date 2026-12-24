@@ -195,8 +195,12 @@ pub struct Plan {
     pub brain_summary: Option<String>,
     #[serde(default)]
     pub goal: Option<String>,
+    #[serde(default, alias = "upcoming")]
+    pub tasks: Vec<String>,
     #[serde(default)]
-    pub upcoming: Vec<String>,
+    pub task: Option<String>,
+    #[serde(default)]
+    pub done_tasks: Vec<String>,
     #[serde(default)]
     pub overlay_hold_ms: Option<u64>,
     #[serde(default, alias = "step")]

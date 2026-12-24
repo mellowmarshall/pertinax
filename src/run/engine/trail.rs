@@ -10,11 +10,19 @@ pub struct TrailSession {
     pub status: String,
     pub llm_text: Option<String>,
     pub steer_error: Option<String>,
+    pub run_id: Option<String>,
+    pub task: Option<String>,
 }
 
 impl TrailSession {
-    pub fn init(d: &mut dyn act::Driver, tab: &str, plan: &Plan) -> TrailSession {
-        let prior = if plan.tab.is_some() {
+    pub fn init(d: &mut dyn act::Driver, tab: &str, plan: &Plan, run_id: &str) -> TrailSession {
+        let panel_on = overlay::panel::enabled();
+        let prior = if panel_on {
+            if plan.tab.is_none() {
+                overlay::panel::clear_ctrl(false);
+            }
+            Vec::new()
+        } else if plan.tab.is_some() {
             overlay::read_prior_trail(d, tab)
         } else {
             overlay::clear_prior_trail(d, tab);
@@ -33,7 +41,16 @@ impl TrailSession {
             });
         }
         let llm_text = plan.brain_summary.as_deref().map(|b| overlay::scrub_text(b, None, 280));
-        TrailSession { steps, prior_count, active_index: prior_count, status: "running".into(), llm_text, steer_error: None }
+        TrailSession {
+            steps,
+            prior_count,
+            active_index: prior_count,
+            status: "running".into(),
+            llm_text,
+            steer_error: None,
+            run_id: Some(run_id.to_string()),
+            task: plan.task.clone(),
+        }
     }
 
     pub fn set_active(&mut self, idx: usize, state: TrailState) {
@@ -63,6 +80,8 @@ impl TrailSession {
             target_rect,
             target_ref,
             target_prob,
+            run_id: self.run_id.clone(),
+            task: self.task.clone(),
         }
     }
 }

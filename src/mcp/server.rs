@@ -227,11 +227,20 @@ impl Server {
         }
         let tab = args["tab"].as_str().map(str::trim).filter(|t| !t.is_empty());
         let goal = args["goal"].as_str().map(str::trim).filter(|g| !g.is_empty());
-        let upcoming: Option<Vec<String>> = args["upcoming"].as_array().map(|arr| {
+        let tasks: Option<Vec<String>> = args["tasks"]
+            .as_array()
+            .or_else(|| args["upcoming"].as_array())
+            .map(|arr| {
+                arr.iter().filter_map(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect()
+            });
+        let active_task = args["task"].as_str().map(str::trim).filter(|t| !t.is_empty());
+        let done_tasks: Option<Vec<String>> = args["done_tasks"].as_array().map(|arr| {
             arr.iter().filter_map(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect()
         });
-        if (goal.is_some() || upcoming.is_some()) && crate::browse::overlay::panel::enabled() {
-            crate::browse::overlay::panel::send_goal(goal, upcoming.as_deref());
+        if (goal.is_some() || tasks.is_some() || active_task.is_some() || done_tasks.is_some())
+            && crate::browse::overlay::panel::enabled()
+        {
+            crate::browse::overlay::panel::send_plan(goal, tasks.as_deref(), active_task, done_tasks.as_deref());
         }
         if let Some(t) = tab {
             self.ensure_client()?;

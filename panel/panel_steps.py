@@ -1,4 +1,4 @@
-"""Step-list row rendering and smooth non-bouncing auto-scroll for domstep-panel."""
+"""Two-level Task -> Subtask rendering and smooth non-bouncing auto-scroll for domstep-panel."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import time
 from typing import Any
 
 ROW_STATES = ("done", "active", "planning", "thinking", "paused", "confirm", "stopped", "pending")
+EXPAND_STATES = ("active", "planning", "thinking", "paused", "confirm", "stopped")
 
 
 class StepListView:
@@ -19,66 +20,134 @@ class StepListView:
         self.box = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=0)
         self.box.get_style_context().add_class("ds-steps-box")
         self.scroll.add(self.box)
-        self.widgets: list[tuple[Any, Any, Any]] = []
-        self.last_scrolled_idx = -1
+        self.last_scroll_key: tuple[int, int] = (-1, -1)
+        self.last_signature: Any = None
         self.anim_id = 0
+        self.target_widget: Any = None
 
     def reset_scroll_marker(self) -> None:
-        self.last_scrolled_idx = -1
+        self.last_scroll_key = (-1, -1)
+        self.last_signature = None
 
-    def _update_row(self, row: Any, icon: Any, txt: Any, item: dict[str, Any], idx: int) -> None:
+    def _task_meta(self, st: str, subs: list[dict[str, Any]]) -> str:
+        if not subs:
+            return ""
+        done_cnt = sum(1 for s in subs if s.get("state") == "done")
+        if st == "done":
+            return f"{len(subs)} step" if len(subs) == 1 else f"{len(subs)} steps"
+        return f"{done_cnt}/{len(subs)}"
+
+    def _build_task_row(self, item: dict[str, Any], idx: int) -> Any:
         st = str(item.get("state") or "pending")
         if st not in ROW_STATES:
             st = "pending"
-        sc = row.get_style_context()
-        isc = icon.get_style_context()
-        for c in ROW_STATES:
-            sc.remove_class(f"ds-row-{c}")
-            isc.remove_class(f"ds-badge-{c}")
-        sc.add_class(f"ds-row-{st}")
-        isc.add_class(f"ds-badge-{st}")
-        glyph = {"done": "✓", "thinking": "…", "confirm": "!", "stopped": "!", "pending": str(idx + 1)}.get(st, "●")
-        icon.set_text(glyph)
-        txt.set_text(str(item.get("label") or ""))
+        subs = item.get("subtasks") or []
+        row = self.gtk.Box(orientation=self.gtk.Orientation.HORIZONTAL, spacing=8)
+        row.get_style_context().add_class("ds-row")
+        row.get_style_context().add_class(f"ds-row-{st}")
 
-    def render(self, steps: list[dict[str, Any]], active_index: int) -> None:
-        if len(self.widgets) != len(steps):
+        ic = self.gtk.Label()
+        ic.set_halign(self.gtk.Align.CENTER)
+        ic.set_valign(self.gtk.Align.CENTER)
+        ic.set_xalign(0.5)
+        ic.get_style_context().add_class("ds-badge")
+        ic.get_style_context().add_class(f"ds-badge-{st}")
+        ic.set_text({"done": "✓", "thinking": "…", "confirm": "!", "stopped": "!", "pending": str(idx + 1)}.get(st, "●"))
+
+        lbl = self.gtk.Label(label=str(item.get("title") or item.get("label") or ""))
+        lbl.set_xalign(0.0)
+        lbl.set_line_wrap(True)
+        lbl.set_line_wrap_mode(self.pango.WrapMode.WORD_CHAR)
+        lbl.set_width_chars(18)
+        lbl.set_max_width_chars(28)
+        lbl.get_style_context().add_class("ds-row-text")
+
+        row.pack_start(ic, False, False, 0)
+        row.pack_start(lbl, True, True, 0)
+
+        meta_txt = self._task_meta(st, subs)
+        if meta_txt:
+            meta = self.gtk.Label(label=meta_txt)
+            meta.set_valign(self.gtk.Align.CENTER)
+            meta.get_style_context().add_class("ds-task-meta")
+            row.pack_end(meta, False, False, 0)
+        return row
+
+    def _build_sub_row(self, sub: dict[str, Any]) -> Any:
+        st = str(sub.get("state") or "pending")
+        if st not in ROW_STATES:
+            st = "pending"
+        srow = self.gtk.Box(orientation=self.gtk.Orientation.HORIZONTAL, spacing=6)
+        srow.get_style_context().add_class("ds-sub-row")
+        srow.get_style_context().add_class(f"ds-sub-{st}")
+
+        glyph = self.gtk.Label()
+        glyph.set_halign(self.gtk.Align.CENTER)
+        glyph.set_valign(self.gtk.Align.CENTER)
+        glyph.set_xalign(0.5)
+        glyph.get_style_context().add_class("ds-sub-glyph")
+        glyph.set_text({"done": "✓", "thinking": "…", "confirm": "!", "stopped": "!", "pending": "·"}.get(st, "●"))
+
+        slbl = self.gtk.Label(label=str(sub.get("label") or ""))
+        slbl.set_xalign(0.0)
+        slbl.set_line_wrap(True)
+        slbl.set_line_wrap_mode(self.pango.WrapMode.WORD_CHAR)
+        slbl.set_width_chars(20)
+        slbl.set_max_width_chars(30)
+        slbl.get_style_context().add_class("ds-sub-text")
+
+        srow.pack_start(glyph, False, False, 0)
+        srow.pack_start(slbl, True, True, 0)
+        return srow
+
+    def render(self, tasks: list[dict[str, Any]], active_task_idx: int) -> None:
+        sig = tuple(
+            (
+                str(t.get("title") or t.get("label") or ""),
+                str(t.get("state") or "pending"),
+                tuple((str(s.get("label") or ""), str(s.get("state") or "pending")) for s in (t.get("subtasks") or [])),
+            )
+            for t in tasks
+        )
+        active_sub_idx = -1
+        if 0 <= active_task_idx < len(tasks):
+            subs = tasks[active_task_idx].get("subtasks") or []
+            active_sub_idx = next(
+                (j for j, s in enumerate(subs) if s.get("state") in EXPAND_STATES),
+                len(subs) - 1 if subs else -1,
+            )
+        if sig != self.last_signature:
+            self.last_signature = sig
             for child in self.box.get_children():
                 self.box.remove(child)
-            self.widgets = []
-            for i, item in enumerate(steps):
-                row = self.gtk.Box(orientation=self.gtk.Orientation.HORIZONTAL, spacing=8)
-                row.get_style_context().add_class("ds-row")
-                ic = self.gtk.Label()
-                ic.set_halign(self.gtk.Align.CENTER)
-                ic.set_valign(self.gtk.Align.CENTER)
-                ic.set_xalign(0.5)
-                ic.get_style_context().add_class("ds-badge")
-                lbl = self.gtk.Label()
-                lbl.set_xalign(0.0)
-                lbl.set_line_wrap(True)
-                lbl.set_line_wrap_mode(self.pango.WrapMode.WORD_CHAR)
-                lbl.set_width_chars(20)
-                lbl.set_max_width_chars(26)
-                lbl.get_style_context().add_class("ds-row-text")
-                row.pack_start(ic, False, False, 0)
-                row.pack_start(lbl, True, True, 0)
-                self._update_row(row, ic, lbl, item, i)
-                self.box.pack_start(row, False, False, 0)
-                self.widgets.append((row, ic, lbl))
+            self.target_widget = None
+            for i, item in enumerate(tasks):
+                st = str(item.get("state") or "pending")
+                trow = self._build_task_row(item, i)
+                self.box.pack_start(trow, False, False, 0)
+                if i == active_task_idx:
+                    self.target_widget = trow
+                subs = item.get("subtasks") or []
+                if subs and (i == active_task_idx or st in EXPAND_STATES) and st != "done":
+                    sub_box = self.gtk.Box(orientation=self.gtk.Orientation.VERTICAL, spacing=0)
+                    sub_box.get_style_context().add_class("ds-sub-box")
+                    for j, sub in enumerate(subs):
+                        srow = self._build_sub_row(sub)
+                        sub_box.pack_start(srow, False, False, 0)
+                        if i == active_task_idx and j == active_sub_idx:
+                            self.target_widget = srow
+                    self.box.pack_start(sub_box, False, False, 0)
             self.box.show_all()
-        else:
-            for i, item in enumerate(steps):
-                self._update_row(*self.widgets[i], item, i)
-        if 0 <= active_index < len(self.widgets) and active_index != self.last_scrolled_idx:
-            self.last_scrolled_idx = active_index
-            self.glib.idle_add(self._scroll_to, active_index)
 
-    def _scroll_to(self, idx: int) -> bool:
-        if not (0 <= idx < len(self.widgets)):
+        scroll_key = (active_task_idx, active_sub_idx)
+        if self.target_widget is not None and scroll_key != self.last_scroll_key:
+            self.last_scroll_key = scroll_key
+            self.glib.idle_add(self._scroll_to, self.target_widget)
+
+    def _scroll_to(self, widget: Any) -> bool:
+        if widget is None:
             return False
-        row = self.widgets[idx][0]
-        alloc = row.get_allocation()
+        alloc = widget.get_allocation()
         adj = self.scroll.get_vadjustment()
         view_h = adj.get_page_size()
         if view_h <= 0 or alloc.height <= 0:

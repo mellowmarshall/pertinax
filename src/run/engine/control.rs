@@ -294,14 +294,21 @@ impl Engine<'_> {
     }
 
     pub(super) fn send_plan_goal(&self, plan: &Plan) {
-        if self.overlay && (plan.goal.is_some() || !plan.upcoming.is_empty()) {
-            overlay::panel::send_goal(plan.goal.as_deref(), (!plan.upcoming.is_empty()).then_some(plan.upcoming.as_slice()));
+        if self.overlay
+            && (plan.goal.is_some() || !plan.tasks.is_empty() || plan.task.is_some() || !plan.done_tasks.is_empty())
+        {
+            overlay::panel::send_plan(
+                plan.goal.as_deref(),
+                (!plan.tasks.is_empty()).then_some(plan.tasks.as_slice()),
+                plan.task.as_deref(),
+                (!plan.done_tasks.is_empty()).then_some(plan.done_tasks.as_slice()),
+            );
         }
     }
 
     pub(super) fn run_steps(&mut self, plan: &Plan, report: &mut super::RunReport) {
         if self.overlay && !plan.steps.is_empty() && !self.tab.is_empty() {
-            self.trail = Some(TrailSession::init(self.driver, &self.tab, plan));
+            self.trail = Some(TrailSession::init(self.driver, &self.tab, plan, &self.run_id));
         }
         self.send_plan_goal(plan);
         if self.overlay && let Some(wid) = self.web_window_id {
