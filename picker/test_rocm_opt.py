@@ -219,6 +219,7 @@ class TestRocblasReplay(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             configure_rocm_tunableop(self.path.with_suffix(".absent"), CPU)
 
+    @unittest.skipUnless(hasattr(tunable, "write_file_on_exit"), "ROCm TunableOp API unavailable in this PyTorch build")
     def test_no_csv_disarms_inherited_replay_and_live_search(self):
         with contextlib.ExitStack() as stack:
             stack.enter_context(mock.patch.object(torch.version, "hip", "6.4"))
@@ -231,6 +232,7 @@ class TestRocblasReplay(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "inherited"):
                 configure_rocm_tunableop(None, CUDA)
 
+    @unittest.skipUnless(hasattr(tunable, "write_file_on_exit"), "ROCm TunableOp API unavailable in this PyTorch build")
     def test_runtime_checks_and_no_persistent_writeback(self):
         with contextlib.ExitStack() as stack:
             stack.enter_context(mock.patch.object(torch.version, "hip", "6.4"))
