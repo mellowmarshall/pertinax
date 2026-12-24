@@ -92,13 +92,16 @@ fn cmd_run(a: &Args) -> Result<ExitCode, String> {
     let path = a.positional.first().ok_or(USAGE)?;
     let src = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
     let mut plan = Plan::parse(&src, path.ends_with(".toml"))?;
-    plan.auto_accept |= a.has("auto-accept");
+    plan.auto_accept |= a.has("auto-accept") || std::env::var("DOMSTEP_DEFAULT_AUTO_ACCEPT").ok().as_deref() == Some("1");
     plan.allow_origins.extend(a.all("allow"));
+    if plan.allow_origins.is_empty() && let Some(env_allow) = mcp::server::policy_from_env() {
+        plan.allow_origins = env_allow;
+    }
     if let Some(n) = a.get("retries") {
         plan.max_retries = n.parse::<u8>().map_err(|_| "invalid --retries".to_string())?.min(3);
     }
     plan.overlay |= a.has("overlay") || std::env::var("DOMSTEP_OVERLAY").ok().as_deref() == Some("1");
-    plan.foreground |= a.has("foreground");
+    plan.foreground |= a.has("foreground") || std::env::var("DOMSTEP_FOREGROUND").ok().as_deref() == Some("1");
     if let Some(bs) = a.get("brain-summary") {
         plan.brain_summary = Some(bs.to_string());
     }

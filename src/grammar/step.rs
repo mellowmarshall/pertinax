@@ -157,6 +157,8 @@ pub struct Step {
     pub expect: Option<Expect>,
     #[serde(default)]
     pub timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub confirmed: bool,
 }
 
 impl Step {
@@ -251,5 +253,15 @@ expect = { text = "Billing saved" }
         let src = r#"{"steps":[{"verb":"assert_url","value":"/index"}]}"#;
         let plan = Plan::parse(src, false).unwrap();
         assert_eq!(plan.steps[0].verb, Verb::AssertUrl);
+        assert!(!plan.steps[0].confirmed);
+    }
+
+    #[test]
+    fn confirmed_defaults_false_and_parses_true_in_json_and_toml() {
+        let jp = Plan::parse(r#"{"steps":[{"verb":"click","target":{"text":"Log in"}},{"verb":"click","target":{"text":"Log in"},"confirmed":true}]}"#, false).unwrap();
+        assert!(!jp.steps[0].confirmed);
+        assert!(jp.steps[1].confirmed);
+        let tp = Plan::parse("[[step]]\nverb = \"click\"\ntarget = { text = \"Log in\" }\nconfirmed = true\n", true).unwrap();
+        assert!(tp.steps[0].confirmed);
     }
 }

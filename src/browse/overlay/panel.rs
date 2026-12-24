@@ -222,6 +222,24 @@ pub fn clear_ctrl(reset_trail: bool) -> bool {
     true
 }
 
+pub fn send_goal(goal: Option<&str>, upcoming: Option<&[String]>) -> bool {
+    if !enabled() {
+        return false;
+    }
+    let Some(path) = ensure_running() else { return false };
+    let req = if let Some(g) = goal {
+        match upcoming {
+            Some(u) => json!({"cmd": "goal", "goal": g, "upcoming": u}),
+            None => json!({"cmd": "goal", "goal": g}),
+        }
+    } else if let Some(u) = upcoming {
+        json!({"cmd": "upcoming", "labels": u})
+    } else {
+        return true;
+    };
+    exchange(&path, &req).is_ok_and(|r| r["ok"].as_bool() == Some(true))
+}
+
 pub fn set_target_window(window_id: u64) -> bool {
     if !enabled() {
         return false;

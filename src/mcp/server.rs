@@ -149,6 +149,7 @@ impl Server {
             plan.auto_accept = true;
         }
         plan.overlay |= std::env::var("DOMSTEP_OVERLAY").ok().as_deref() == Some("1");
+        plan.foreground |= std::env::var("DOMSTEP_FOREGROUND").ok().as_deref() == Some("1");
         match &self.policy {
             Some(server) => {
                 if plan.allow_origins.is_empty() && server.iter().any(|s| matches!(s.trim(), "*" | "https://*")) {
@@ -188,6 +189,11 @@ impl Server {
     }
 
     fn computer_observe(&mut self, args: &Value) -> Result<Value, String> {
+        let tab_arg = args["tab"].as_str().map(str::trim).filter(|s| !s.is_empty());
+        let url_arg = args["url"].as_str().map(str::trim).filter(|s| !s.is_empty());
+        if tab_arg.is_some() || url_arg.is_some() {
+            return self.web_observe(args, tab_arg, url_arg);
+        }
         let desktop = self.desktop.clone().or_else(GnomeDesktop::from_env).ok_or("desktop backend unavailable")?;
         let windows = desktop.list_windows()?;
         let snapshot = if let Some(app) = args["app"].as_str().filter(|s| !s.trim().is_empty()) {
@@ -203,6 +209,69 @@ impl Server {
             None
         };
         Ok(json!({"windows": windows, "snapshot": snapshot}))
+    }
+
+    fn web_observe(&mut self, args: &Value, tab_arg: Option<&str>, url_arg: Option<&str>) -> Result<Value, String> {
+        self.ensure_client()?;
+        let fg = args["foreground"].as_bool().unwrap_or(false)
+            || std::env::var("DOMSTEP_FOREGROUND").ok().as_deref() == Some("1");
+        let desktop = (fg && tab_arg.is_none())
+            .then(|| self.desktop.clone().or_else(GnomeDesktop::from_env))
+            .flatten();
+        let before_chrome: std::collections::HashSet<u64> = desktop
+            .as_ref()
+            .and_then(|d| d.list_windows().ok())
+            .map(|ws| ws.into_iter().filter(|w| w.app_name.to_ascii_lowercase().contains("chrome") || w.wm_class.to_ascii_lowercase().contains("chrome")).map(|w| w.window_id).collect())
+            .unwrap_or_default();
+        let client = self.browse.as_mut().ok_or("browse unavailable")?;
+        let tab = if let Some(t) = tab_arg {
+            t.to_string()
+        } else {
+            let url = url_arg.ok_or("tab or url required")?;
+            let allow = self.policy.clone().unwrap_or_default();
+            let (t, _u) = act::open_tab_opts(client, url, &allow, fg)?;
+            if let Some(d) = desktop {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(2_000);
+                while std::time::Instant::now() < deadline {
+                    if let Ok(ws) = d.list_windows()
+                        && let Some(w) = ws.into_iter().find(|w| !before_chrome.contains(&w.window_id) && (w.app_name.to_ascii_lowercase().contains("chrome") || w.wm_class.to_ascii_lowercase().contains("chrome")))
+                    {
+                        d.maximize_window(w.window_id);
+                        if crate::browse::overlay::panel::enabled() {
+                            crate::browse::overlay::panel::set_target_window(w.window_id);
+                        }
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(40));
+                }
+            }
+            t
+        };
+        let url = act::current_url(client, &tab).ok_or("could not read tab url")?;
+        if !parse_origin(&url).is_some_and(|o| o.is_web()) {
+            return Err("refusing to snapshot non-web url".into());
+        }
+        let compact = args["compact"].as_bool().unwrap_or(true);
+        let within = args["within"].as_str().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("body");
+        let (snap, raw) = if compact && within == "body" {
+            act::snapshot(client, &tab)?
+        } else {
+            let out = client
+                .call("snapshot", json!({"tab": tab, "within": within, "compact": compact, "maxItems": 200}), 10_000)
+                .map_err(|e| e.to_string())?;
+            if out.is_error {
+                return Err(out.text);
+            }
+            (crate::browse::snapshot::Snapshot::parse(&out.text), out.text)
+        };
+        Ok(json!({
+            "tab": tab,
+            "url": url,
+            "snapshot": raw,
+            "interactive_count": snap.interactive_count(),
+            "truncated": act::truncated(&raw),
+            "has_collapsed": act::has_collapsed(&raw),
+        }))
     }
 
     fn web_resolve(&mut self, args: &Value) -> Result<Value, String> {
@@ -224,15 +293,37 @@ impl Server {
     }
 
     fn web_overlay(&mut self, args: &Value) -> Result<Value, String> {
-        let tab = args["tab"].as_str().filter(|t| !t.trim().is_empty()).ok_or("tab required")?;
         let state = args["state"].as_str().unwrap_or("thinking");
-        if !["thinking", "active", "paused", "done", "confirm", "stopped", "visual", "clear"].contains(&state) {
+        if !["planning", "thinking", "active", "paused", "done", "confirm", "stopped", "visual", "clear"].contains(&state) {
             return Err(format!("invalid state `{state}`"));
         }
-        self.ensure_client()?;
-        let client = self.browse.as_mut().ok_or("browse unavailable")?;
-        crate::browse::overlay::set_status(client, tab, state, args["text"].as_str(), args["step"].as_str())?;
-        Ok(json!({"ok": true, "tab": tab, "state": state}))
+        let tab = args["tab"].as_str().map(str::trim).filter(|t| !t.is_empty());
+        let goal = args["goal"].as_str().map(str::trim).filter(|g| !g.is_empty());
+        let upcoming: Option<Vec<String>> = args["upcoming"].as_array().map(|arr| {
+            arr.iter().filter_map(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect()
+        });
+        if (goal.is_some() || upcoming.is_some()) && crate::browse::overlay::panel::enabled() {
+            crate::browse::overlay::panel::send_goal(goal, upcoming.as_deref());
+        }
+        if let Some(t) = tab {
+            self.ensure_client()?;
+            let client = self.browse.as_mut().ok_or("browse unavailable")?;
+            crate::browse::overlay::set_status(client, t, state, args["text"].as_str(), args["step"].as_str())?;
+            Ok(json!({"ok": true, "tab": t, "state": state}))
+        } else if crate::browse::overlay::panel::enabled() {
+            let ok = if state == "clear" {
+                crate::browse::overlay::panel::close()
+            } else {
+                crate::browse::overlay::panel::send_status(state, args["text"].as_str(), args["step"].as_str())
+            };
+            if ok {
+                Ok(json!({"ok": true, "panel": true, "state": state}))
+            } else {
+                Err("persistent panel unavailable".into())
+            }
+        } else {
+            Err("tab required when native panel is unavailable".into())
+        }
     }
 
     fn web_feedback(&mut self, args: &Value) -> Result<Value, String> {
@@ -336,5 +427,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
         let _ = std::fs::remove_dir_all(root3);
         let _ = std::fs::remove_dir_all(root4);
+    }
+
+    #[test]
+    fn web_overlay_accepts_planning_goal_and_optional_tab() {
+        let (mut s, root) = server(None);
+        let ok = s.handle_line(r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"web_overlay","arguments":{"state":"planning","goal":"Check page","upcoming":["Open"]}}}"#).unwrap();
+        assert!(ok["result"]["content"][0]["text"].as_str().unwrap().contains("native panel is unavailable"), "{ok}");
+        let bad = s.handle_line(r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"web_overlay","arguments":{"state":"bogus"}}}"#).unwrap();
+        assert!(bad["result"]["content"][0]["text"].as_str().unwrap().contains("invalid state"), "{bad}");
+        let _ = std::fs::remove_dir_all(root);
     }
 }

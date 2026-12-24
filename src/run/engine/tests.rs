@@ -711,3 +711,121 @@ fn page_redirect_between_steps_does_not_trigger_user_takeover() {
     let rep = eng.run(&plan);
     assert_eq!((rep.completed, rep.halted_at, reason(&rep)), (1, None, None), "{rep:?}");
 }
+
+#[test]
+fn unconfirmed_query_grounds_would_pick_and_confirmed_executes_safely() {
+    struct LoginTab {
+        clicked: Option<String>,
+        fills: usize,
+        url: &'static str,
+    }
+    impl Driver for LoginTab {
+        fn call(&mut self, tool: &str, args: Value, _timeout_ms: u64) -> Result<ToolOutput, ClientError> {
+            let ok = |v: Value| Ok(ToolOutput { text: String::new(), structured: Some(json!({"value": v})), is_error: false });
+            let expr = args["expression"].as_str().unwrap_or_default();
+            match tool {
+                "snapshot" => Ok(ToolOutput {
+                    text: "- button \"Log in\" [ref=e1]\n- button \"Cancel\" [ref=e2]\n- textbox \"Password\" [ref=e3]\n".into(),
+                    structured: None,
+                    is_error: false,
+                }),
+                "click" => {
+                    self.clicked = args["ref"].as_str().map(String::from);
+                    self.url = "https://auth.test/login";
+                    ok(json!({"clicked": "button", "url": self.url}))
+                }
+                "fill" => {
+                    self.fills += 1;
+                    ok(json!({"filled": [{"target": "x"}], "url": self.url}))
+                }
+                "eval" if expr.contains("autocomplete") => ok(json!({"type": "password", "autocomplete": "current-password", "name": "password", "id": "pw", "label": "Password", "role": "textbox", "form_method": "post", "form_action": "/login"})),
+                "eval" if expr.contains("requestAnimationFrame") => ok(json!({"connected": true, "visible": true, "enabled": true, "uncovered": true, "stable": true, "frames": true})),
+                "eval" if expr.contains("location.href") => ok(json!(self.url)),
+                _ => ok(json!(true)),
+            }
+        }
+    }
+    struct LogitPicker {
+        want: &'static str,
+        logit: f64,
+    }
+    impl Picker for LogitPicker {
+        fn name(&self) -> String { "socket:test".into() }
+        fn pick(&mut self, _q: &str, cands: &[Candidate]) -> Result<PickResponse, String> {
+            let logits = cands.iter().map(|c| if c.id == self.want { self.logit } else { -4.0 }).collect();
+            Ok(PickResponse { scores: Vec::new(), logits, abstention: None, model: "ettin-400m-set".into(), latency_ms: Some(5.0) })
+        }
+    }
+
+    // 1. Unconfirmed "Log in" still halts ConfirmRequired AND populates grounded would_pick + candidates.
+    let unconf: Plan = serde_json::from_value(json!({
+        "tab": "1", "auto_accept": true, "allow_origins": ["https://auth.test"],
+        "steps": [{"verb": "click", "target": {"text": "Log in"}}]
+    })).unwrap();
+    let mut tab = LoginTab { clicked: None, fills: 0, url: "https://auth.test/" };
+    let mut pk = LogitPicker { want: "e1", logit: 5.0 };
+    let r = Engine::new(&mut tab, &mut pk, &NoHint, None, Policy::builtin()).run(&unconf);
+    let esc = r.steps[0].escalation.as_ref().unwrap();
+    assert_eq!(esc.reason, Reason::ConfirmRequired);
+    assert_eq!(esc.would_pick.as_ref().map(|p| p.id.as_str()), Some("e1"));
+    assert!(!esc.candidates.is_empty());
+    assert!(tab.clicked.is_none());
+
+    // 2. confirmed:true executes the high-confidence grounded click.
+    let conf: Plan = serde_json::from_value(json!({
+        "tab": "1", "auto_accept": true, "allow_origins": ["https://auth.test"],
+        "steps": [{"verb": "click", "target": {"text": "Log in"}, "confirmed": true}]
+    })).unwrap();
+    let mut tab2 = LoginTab { clicked: None, fills: 0, url: "https://auth.test/" };
+    let mut pk2 = LogitPicker { want: "e1", logit: 5.0 };
+    let r2 = Engine::new(&mut tab2, &mut pk2, &NoHint, None, Policy::builtin()).run(&conf);
+    assert_eq!((r2.completed, r2.halted_at, tab2.clicked.as_deref()), (1, None, Some("e1")), "{r2:?}");
+
+    // 3. confirmed:true NEVER bypasses low-confidence gate.
+    let mut tab3 = LoginTab { clicked: None, fills: 0, url: "https://auth.test/" };
+    let mut pk3 = LogitPicker { want: "e1", logit: 0.2 };
+    let r3 = Engine::new(&mut tab3, &mut pk3, &NoHint, None, Policy::builtin()).run(&conf);
+    assert_eq!((reason(&r3), tab3.clicked.as_deref()), (Some(Reason::LowScore), None), "{r3:?}");
+
+    // 4. confirmed:true NEVER bypasses sensitive plaintext Fill check.
+    let pw_fill: Plan = serde_json::from_value(json!({
+        "tab": "1", "auto_accept": true, "allow_origins": ["https://auth.test"],
+        "steps": [{"verb": "fill", "target": {"text": "Password"}, "value": "hunter2", "confirmed": true}]
+    })).unwrap();
+    let mut tab4 = LoginTab { clicked: None, fills: 0, url: "https://auth.test/" };
+    let mut pk4 = LogitPicker { want: "e3", logit: 5.0 };
+    let r4 = Engine::new(&mut tab4, &mut pk4, &NoHint, None, Policy::builtin()).run(&pw_fill);
+    assert_eq!((reason(&r4), tab4.fills), (Some(Reason::ConfirmRequired), 0), "{r4:?}");
+}
+
+#[test]
+fn numeric_wait_sleeps_ms_and_text_wait_still_calls_wait_for() {
+    struct WaitTab {
+        wait_for_calls: usize,
+        last_text: Option<String>,
+    }
+    impl Driver for WaitTab {
+        fn call(&mut self, tool: &str, args: Value, _timeout_ms: u64) -> Result<ToolOutput, ClientError> {
+            match tool {
+                "eval" => Ok(ToolOutput { text: String::new(), structured: Some(json!({"value": URL})), is_error: false }),
+                "wait_for" => {
+                    self.wait_for_calls += 1;
+                    self.last_text = args["text"].as_str().map(String::from);
+                    Ok(ToolOutput { text: String::new(), structured: Some(json!({"url": URL})), is_error: false })
+                }
+                other => Err(ClientError::Protocol(format!("unexpected tool {other}"))),
+            }
+        }
+    }
+    let mut tab = WaitTab { wait_for_calls: 0, last_text: None };
+    let mut pk = FakePicker;
+    let p_num: Plan = serde_json::from_value(json!({"tab": "1", "steps": [{"verb": "wait", "value": "30"}]})).unwrap();
+    let t0 = Instant::now();
+    let r_num = Engine::new(&mut tab, &mut pk, &NoHint, None, Policy::builtin()).run(&p_num);
+    assert!(t0.elapsed().as_millis() < 500, "numeric wait took {:?}", t0.elapsed());
+    assert_eq!((r_num.completed, r_num.steps[0].outcome, tab.wait_for_calls), (1, Some(Outcome::Confirmed), 0));
+
+    let p_txt: Plan = serde_json::from_value(json!({"tab": "1", "steps": [{"verb": "wait", "value": "Loaded"}]})).unwrap();
+    let r_txt = Engine::new(&mut tab, &mut pk, &NoHint, None, Policy::builtin()).run(&p_txt);
+    assert_eq!((r_txt.completed, tab.wait_for_calls, tab.last_text.as_deref()), (1, 1, Some("Loaded")));
+}
