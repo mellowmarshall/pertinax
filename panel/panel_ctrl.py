@@ -127,11 +127,13 @@ def apply_state_cmd(panel: Any, cmd: Any, req: dict[str, Any]) -> dict[str, Any]
     if cmd in ("plan", "goal"):
         raw_tasks = req.get("tasks") if isinstance(req.get("tasks"), list) else req.get("upcoming")
         raw_done = req.get("done_tasks") if isinstance(req.get("done_tasks"), list) else None
+        raw_failed = req.get("failed_tasks") if isinstance(req.get("failed_tasks"), list) else None
         panel.tree.apply_plan(
             req.get("goal"),
             [str(x) for x in raw_tasks] if isinstance(raw_tasks, list) else None,
             str(req["active_task"]) if req.get("active_task") else None,
             [str(x) for x in raw_done] if raw_done is not None else None,
+            [str(x) for x in raw_failed] if raw_failed is not None else None,
         )
     elif cmd == "upcoming" and isinstance(req.get("labels"), list):
         panel.tree.apply_plan(None, [str(x) for x in req["labels"]])

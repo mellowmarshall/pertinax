@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
-ROW_STATES = ("done", "active", "retrying", "planning", "thinking", "paused", "confirm", "stopped", "pending")
+ROW_STATES = ("done", "active", "retrying", "planning", "thinking", "paused", "confirm", "failed", "stopped", "pending")
 EXPAND_STATES = ("active", "retrying", "planning", "thinking", "paused", "confirm", "stopped")
 ACCORDION_MS = 220
 
@@ -28,12 +28,16 @@ class StepListView:
     def reset_scroll_marker(self) -> None:
         self.last_scroll_key = (-1, -1)
 
-    def _task_meta(self, st: str, subs: list[dict[str, Any]], attempts: int = 1) -> str:
+    def _task_meta(self, st: str, subs: list[dict[str, Any]], attempt: int = 1) -> str:
         done_cnt = sum(1 for s in subs if s.get("state") == "done")
+        if st == "failed":
+            if attempt > 1:
+                return f"retry {attempt} · failed"
+            return f"failed · {done_cnt}/{len(subs)}" if subs else "failed"
         if st == "retrying":
-            return f"retry {attempts} · {done_cnt}/{len(subs)}" if subs else f"retry {attempts}"
-        if st == "done" and attempts > 1:
-            return f"{len(subs)} steps · {attempts}x" if subs else f"{attempts}x"
+            return f"retry {attempt} · {done_cnt}/{len(subs)}" if subs else f"retry {attempt}"
+        if st == "done" and attempt > 1:
+            return f"retry {attempt} · {len(subs)} steps" if subs else f"retry {attempt}"
         if not subs:
             return ""
         if st == "done":
@@ -135,7 +139,7 @@ class StepListView:
             sub_rows.append(sr)
         for sub, (srow, glyph, slbl) in zip(subs, sub_rows):
             sst = self._set_state_classes(srow, "ds-sub-", str(sub.get("state") or "pending"))
-            glyph.set_text({"done": "✓", "thinking": "…", "confirm": "!", "stopped": "!", "pending": "·"}.get(sst, "●"))
+            glyph.set_text({"done": "✓", "failed": "✗", "thinking": "…", "confirm": "!", "stopped": "!", "pending": "·"}.get(sst, "●"))
             slbl.set_text(str(sub.get("label") or ""))
 
     def render(self, tasks: list[dict[str, Any]], active_task_idx: int) -> None:
@@ -154,11 +158,19 @@ class StepListView:
         for i, (item, blk) in enumerate(zip(tasks, self.task_blocks)):
             st = self._set_state_classes(blk["row"], "ds-row-", str(item.get("state") or "pending"))
             self._set_state_classes(blk["ic"], "ds-badge-", st)
-            blk["ic"].set_text({"done": "✓", "retrying": "↻", "thinking": "…", "confirm": "!", "stopped": "!", "pending": str(i + 1)}.get(st, "●"))
+            blk["ic"].set_text({"done": "✓", "failed": "✗", "retrying": "↻", "thinking": "…", "confirm": "!", "stopped": "!", "pending": str(i + 1)}.get(st, "●"))
             blk["lbl"].set_text(str(item.get("title") or item.get("label") or ""))
 
             subs = item.get("subtasks") or []
-            meta_txt = self._task_meta(st, subs, int(item.get("attempts", 1)))
+            attempt = int(item.get("attempt", item.get("attempts", 1)))
+            meta_txt = self._task_meta(st, subs, attempt)
+            msc = blk["meta"].get_style_context()
+            msc.remove_class("ds-task-meta-failed")
+            msc.remove_class("ds-task-meta-retrying")
+            if st == "failed":
+                msc.add_class("ds-task-meta-failed")
+            elif st == "retrying":
+                msc.add_class("ds-task-meta-retrying")
             if meta_txt:
                 blk["meta"].set_text(meta_txt)
                 blk["meta"].show()
@@ -166,14 +178,14 @@ class StepListView:
                 blk["meta"].hide()
 
             self._sync_sub_rows(blk, subs)
-            want_reveal = bool(subs) and (i == active_task_idx or st in EXPAND_STATES) and st != "done"
+            want_reveal = bool(subs) and (i == active_task_idx) and st != "done"
             if blk["revealer"].get_reveal_child() != want_reveal:
                 blk["revealer"].set_reveal_child(want_reveal)
 
             if i == active_task_idx:
                 if want_reveal and subs:
                     active_sub_idx = next(
-                        (j for j, s in enumerate(subs) if s.get("state") in EXPAND_STATES),
+                        (j for j, s in enumerate(subs) if s.get("state") in (*EXPAND_STATES, "failed")),
                         len(subs) - 1,
                     )
                     target_widget = blk["sub_rows"][active_sub_idx][0]

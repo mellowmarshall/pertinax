@@ -19,6 +19,7 @@ STATE_META = {
     "thinking": ("#FBBF24", "THINKING", True),
     "paused": ("#F59E0B", "PAUSED", False),
     "confirm": ("#F87171", "CONFIRM", False),
+    "failed": ("#F87171", "FAILED", False),
     "stopped": ("#F87171", "STOPPED", False),
     "visual": ("#A78BFA", "VISUAL", True),
     "done": ("#34D399", "DONE", False),
@@ -50,7 +51,7 @@ window, window.background {
 .ds-pill-thinking { background-color: rgba(251, 191, 36, 0.14); border-color: rgba(251, 191, 36, 0.36); color: #FBBF24; }
 .ds-pill-retrying { background-color: rgba(245, 158, 11, 0.16); border-color: rgba(245, 158, 11, 0.38); color: #FBBF24; }
 .ds-pill-paused { background-color: rgba(245, 158, 11, 0.14); border-color: rgba(245, 158, 11, 0.36); color: #F59E0B; }
-.ds-pill-confirm, .ds-pill-stopped { background-color: rgba(248, 113, 113, 0.16); border-color: rgba(248, 113, 113, 0.38); color: #F87171; }
+.ds-pill-confirm, .ds-pill-failed, .ds-pill-stopped { background-color: rgba(248, 113, 113, 0.16); border-color: rgba(248, 113, 113, 0.38); color: #F87171; }
 .ds-pill-visual { background-color: rgba(167, 139, 250, 0.16); border-color: rgba(167, 139, 250, 0.36); color: #A78BFA; }
 .ds-dot { font-size: 11px; }
 .ds-status {
@@ -111,7 +112,7 @@ window, window.background {
     color: #CBD5E1;
 }
 .ds-detail-thinking { color: #FCD34D; }
-.ds-detail-confirm, .ds-detail-stopped { color: #FCA5A5; }
+.ds-detail-confirm, .ds-detail-failed, .ds-detail-stopped { color: #FCA5A5; }
 .ds-detail-muted { color: #94A3B8; }
 .ds-detail-scroll, .ds-steps-scroll { background-color: transparent; }
 .ds-steps-scroll scrollbar, .ds-detail-scroll scrollbar { background-color: transparent; border: none; }
@@ -135,6 +136,7 @@ window, window.background {
 .ds-row-planning { background-color: rgba(56, 189, 248, 0.10); border-color: rgba(56, 189, 248, 0.24); color: #BAE6FD; }
 .ds-row-thinking { background-color: rgba(251, 191, 36, 0.12); border-color: rgba(251, 191, 36, 0.28); color: #FDE68A; }
 .ds-row-paused { background-color: rgba(245, 158, 11, 0.12); border-color: rgba(245, 158, 11, 0.28); color: #FCD34D; }
+.ds-row-failed { background-color: rgba(248, 113, 113, 0.14); border-color: rgba(248, 113, 113, 0.34); color: #FCA5A5; }
 .ds-row-confirm, .ds-row-stopped { background-color: rgba(248, 113, 113, 0.14); border-color: rgba(248, 113, 113, 0.30); color: #FCA5A5; }
 .ds-row-pending { background-color: transparent; color: #CBD5E1; }
 .ds-badge {
@@ -152,7 +154,7 @@ window, window.background {
 .ds-badge-planning { background-color: rgba(56, 189, 248, 0.22); color: #38BDF8; }
 .ds-badge-thinking { background-color: rgba(251, 191, 36, 0.22); color: #FBBF24; }
 .ds-badge-paused { background-color: rgba(245, 158, 11, 0.22); color: #F59E0B; }
-.ds-badge-confirm, .ds-badge-stopped { background-color: rgba(248, 113, 113, 0.24); color: #F87171; }
+.ds-badge-confirm, .ds-badge-failed, .ds-badge-stopped { background-color: rgba(248, 113, 113, 0.24); color: #F87171; }
 .ds-badge-pending { background-color: rgba(255, 255, 255, 0.08); color: #94A3B8; }
 .ds-row-text {
     font-family: "Inter", "Ubuntu", sans-serif;
@@ -168,6 +170,8 @@ window, window.background {
     border-radius: 999px;
     background-color: rgba(255, 255, 255, 0.07);
 }
+.ds-task-meta-failed { background-color: rgba(248, 113, 113, 0.20); color: #FCA5A5; }
+.ds-task-meta-retrying { background-color: rgba(245, 158, 11, 0.20); color: #FDE68A; }
 .ds-sub-box {
     margin-left: 16px;
     margin-bottom: 6px;
@@ -181,7 +185,7 @@ window, window.background {
 .ds-sub-planning { background-color: rgba(56, 189, 248, 0.09); color: #BAE6FD; }
 .ds-sub-thinking { background-color: rgba(251, 191, 36, 0.11); color: #FDE68A; }
 .ds-sub-paused { background-color: rgba(245, 158, 11, 0.11); color: #FCD34D; }
-.ds-sub-confirm, .ds-sub-stopped { background-color: rgba(248, 113, 113, 0.13); color: #FCA5A5; }
+.ds-sub-confirm, .ds-sub-failed, .ds-sub-stopped { background-color: rgba(248, 113, 113, 0.13); color: #FCA5A5; }
 .ds-sub-pending { color: #94A3B8; }
 .ds-sub-glyph {
     min-width: 14px;

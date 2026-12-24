@@ -4,8 +4,20 @@ from __future__ import annotations
 
 from typing import Any
 
-ESCALATION_STATES = ("thinking", "paused", "confirm", "stopped", "visual")
+ESCALATION_STATES = ("thinking", "paused", "confirm", "failed", "stopped", "visual")
 ACTIVE_STATES = ("active", "retrying", "planning", *ESCALATION_STATES)
+TERMINAL_STATES = ("done", "failed")
+
+
+def _new_task(title: str, state: str = "pending", attempt: int = 1) -> dict[str, Any]:
+    return {
+        "title": title,
+        "base_title": title,
+        "state": state,
+        "attempt": attempt,
+        "subtasks": [],
+        "fail_reason": "",
+    }
 
 
 class TaskTree:
@@ -25,16 +37,23 @@ class TaskTree:
         self.active_task_idx = -1
         self.flat_runs = []
 
+    def _base_key(self, task: dict[str, Any]) -> str:
+        return str(task.get("base_title") or task.get("title") or "").strip().lower()
+
     def _find_task_idx(self, title: str) -> int | None:
         needle = title.strip().lower()
         if not needle:
             return None
-        for i, t in enumerate(self.tasks):
-            if t["title"].strip().lower() == needle:
+        for i in range(len(self.tasks) - 1, -1, -1):
+            if self._base_key(self.tasks[i]) == needle:
                 return i
         if len(needle) >= 4:
-            hits = [i for i, t in enumerate(self.tasks) if needle in t["title"].strip().lower() or t["title"].strip().lower() in needle]
-            if len(hits) == 1:
+            hits = [
+                i
+                for i in range(len(self.tasks) - 1, -1, -1)
+                if needle in self._base_key(self.tasks[i]) or self._base_key(self.tasks[i]) in needle
+            ]
+            if hits and len({self._base_key(self.tasks[i]) for i in hits}) == 1:
                 return hits[0]
         return None
 
@@ -44,13 +63,14 @@ class TaskTree:
         tasks: list[str] | None = None,
         active_task: str | None = None,
         done_tasks: list[str] | None = None,
+        failed_tasks: list[str] | None = None,
     ) -> None:
         if goal and goal.strip():
             clean_goal = goal.strip()
             if (
                 self.goal
                 and clean_goal.lower() != self.goal.lower()
-                and (not self.tasks or all(t["state"] == "done" for t in self.tasks))
+                and (not self.tasks or all(t["state"] in TERMINAL_STATES for t in self.tasks))
             ):
                 self.tasks = []
                 self.active_task_idx = -1
@@ -61,7 +81,7 @@ class TaskTree:
             for raw in tasks:
                 clean = str(raw).strip()
                 if clean and self._find_task_idx(clean) is None:
-                    self.tasks.append({"title": clean, "state": "pending", "attempts": 1, "subtasks": []})
+                    self.tasks.append(_new_task(clean))
 
         if done_tasks:
             for raw in done_tasks:
@@ -69,38 +89,51 @@ class TaskTree:
                 if idx is not None:
                     self.tasks[idx]["state"] = "done"
 
+        if failed_tasks:
+            for raw in failed_tasks:
+                idx = self._find_task_idx(str(raw))
+                if idx is not None:
+                    self.tasks[idx]["state"] = "failed"
+
         if active_task and active_task.strip():
             clean_act = active_task.strip()
             idx = self._find_task_idx(clean_act)
             if idx is None:
-                self.tasks.append({"title": clean_act, "state": "pending", "attempts": 1, "subtasks": []})
-                idx = len(self.tasks) - 1
-            self._activate_task(idx)
+                self.tasks.append(_new_task(clean_act))
+                self._activate_task(len(self.tasks) - 1)
+            elif self.tasks[idx]["state"] in TERMINAL_STATES:
+                self._spawn_retry_task(idx)
+            else:
+                self._activate_task(idx)
 
         if self.tasks and not (0 <= self.active_task_idx < len(self.tasks)):
-            next_idx = next((i for i, t in enumerate(self.tasks) if t["state"] != "done"), len(self.tasks) - 1)
+            next_idx = next((i for i, t in enumerate(self.tasks) if t["state"] not in TERMINAL_STATES), len(self.tasks) - 1)
             self.active_task_idx = next_idx
 
     def _activate_task(self, idx: int) -> None:
-        if self.tasks[idx]["state"] == "done":
-            self.tasks[idx]["attempts"] = int(self.tasks[idx].get("attempts", 1)) + 1
-            self.tasks[idx]["state"] = "retrying"
-            for j in range(idx + 1, len(self.tasks)):
-                if self.tasks[j]["state"] != "pending":
-                    self.tasks[j]["state"] = "pending"
-        elif self.tasks[idx]["state"] != "retrying":
-            for i in range(idx):
-                if self.tasks[i]["state"] != "done":
-                    self.tasks[i]["state"] = "done"
+        for i in range(idx):
+            if self.tasks[i]["state"] not in TERMINAL_STATES:
+                self.tasks[i]["state"] = "done"
+        if self.tasks[idx]["state"] != "retrying":
             self.tasks[idx]["state"] = "active"
         self.active_task_idx = idx
+
+    def _spawn_retry_task(self, idx: int) -> None:
+        cur = self.active_task_idx
+        if 0 <= cur < len(self.tasks) and cur != idx and self.tasks[cur]["state"] not in (*TERMINAL_STATES, "pending"):
+            self.tasks[cur]["state"] = "failed" if idx < cur else "done"
+        insert_at = min(len(self.tasks), max(idx, cur) + 1)
+        prev = self.tasks[idx]
+        base_title = str(prev.get("base_title") or prev["title"])
+        next_attempt = int(prev.get("attempt", 1)) + 1
+        self.tasks.insert(insert_at, _new_task(base_title, state="retrying", attempt=next_attempt))
+        self.active_task_idx = insert_at
 
     def _upsert_subtasks(self, tidx: int, rid: str, rows: list[dict[str, Any]]) -> None:
         subs = self.tasks[tidx]["subtasks"]
         matches = [i for i, s in enumerate(subs) if s.get("run_id") == rid]
         if matches:
-            start, end = matches[0], matches[-1] + 1
-            subs[start:end] = rows
+            subs[matches[0]:matches[-1] + 1] = rows
         else:
             subs.extend(rows)
 
@@ -115,9 +148,16 @@ class TaskTree:
     ) -> None:
         if llm_text is not None:
             self.llm_text = str(llm_text)
-        if task and task.strip():
-            self.apply_plan(None, None, active_task=task)
         rid = (run_id or "__default__").strip() or "__default__"
+        if task and task.strip():
+            existing_idx = self._find_task_idx(task)
+            same_run = existing_idx is not None and any(
+                s.get("run_id") == rid for s in self.tasks[existing_idx]["subtasks"]
+            )
+            if same_run and existing_idx is not None:
+                self.active_task_idx = existing_idx
+            else:
+                self.apply_plan(None, None, active_task=task)
         st = str(status or "running")
         norm_rows = [
             {"run_id": rid, "label": str(s.get("label") or ""), "state": str(s.get("state") or "pending")}
@@ -127,19 +167,22 @@ class TaskTree:
             tidx = (
                 self.active_task_idx
                 if 0 <= self.active_task_idx < len(self.tasks)
-                else next((i for i, t in enumerate(self.tasks) if t["state"] != "done"), len(self.tasks) - 1)
+                else next((i for i, t in enumerate(self.tasks) if t["state"] not in TERMINAL_STATES), len(self.tasks) - 1)
             )
             self.active_task_idx = tidx
             is_new_run = not any(s.get("run_id") == rid for s in self.tasks[tidx]["subtasks"])
-            if self.tasks[tidx]["state"] == "done" and is_new_run:
-                self._activate_task(tidx)
+            if not (task and task.strip()) and self.tasks[tidx]["state"] in TERMINAL_STATES and is_new_run:
+                self._spawn_retry_task(tidx)
+                tidx = self.active_task_idx
             if norm_rows:
                 self._upsert_subtasks(tidx, rid, norm_rows)
             if st in ESCALATION_STATES:
                 self.status = st
                 self.tasks[tidx]["state"] = st
+                if st == "failed" and llm_text:
+                    self.tasks[tidx]["fail_reason"] = str(llm_text).strip()
             elif st == "done":
-                if self.tasks[tidx]["state"] not in ("done", "retrying"):
+                if self.tasks[tidx]["state"] not in (*TERMINAL_STATES, "retrying"):
                     self.tasks[tidx]["state"] = "active"
                 self.status = "thinking"
                 self.llm_text = self.llm_text.strip() or "Planning next step…"
@@ -168,13 +211,23 @@ class TaskTree:
         elif active_step and self.tasks and not self.llm_text.strip():
             self.llm_text = str(active_step)
 
-        if self.status == "done" and self.tasks:
+        if self.status == "failed" and self.tasks:
+            idx = self.active_task_idx if 0 <= self.active_task_idx < len(self.tasks) else len(self.tasks) - 1
+            self.tasks[idx]["state"] = "failed"
+            if llm_text:
+                self.tasks[idx]["fail_reason"] = str(llm_text).strip()
+        elif self.status == "done" and self.tasks:
             upto = self.active_task_idx if 0 <= self.active_task_idx < len(self.tasks) else len(self.tasks) - 1
             for i in range(upto + 1):
-                self.tasks[i]["state"] = "done"
-            next_pending = next((i for i, t in enumerate(self.tasks) if t["state"] != "done"), None)
+                if self.tasks[i]["state"] not in TERMINAL_STATES:
+                    self.tasks[i]["state"] = "done"
+            next_pending = next((i for i, t in enumerate(self.tasks) if t["state"] not in TERMINAL_STATES), None)
             if next_pending is None:
-                self.status = "done"
+                latest_by_base: dict[str, dict[str, Any]] = {}
+                for t in self.tasks:
+                    latest_by_base[self._base_key(t)] = t
+                has_unresolved_fail = any(t["state"] == "failed" for t in latest_by_base.values())
+                self.status = "failed" if has_unresolved_fail else "done"
                 self.active_task_idx = len(self.tasks) - 1
             else:
                 self.status = "thinking"
@@ -199,7 +252,7 @@ class TaskTree:
         if total == 0:
             return (0, 0)
         done_cnt = sum(1 for t in items if t["state"] == "done")
-        if self.status == "done" and done_cnt == total:
+        if self.status in TERMINAL_STATES and all(t["state"] in TERMINAL_STATES for t in items):
             return (total, total)
         if self.tasks:
             if 0 <= self.active_task_idx < total:
@@ -211,8 +264,7 @@ class TaskTree:
     def active_subtask_label(self) -> str:
         if not self.tasks or not (0 <= self.active_task_idx < len(self.tasks)):
             return ""
-        subs = self.tasks[self.active_task_idx]["subtasks"]
-        for s in subs:
+        for s in self.tasks[self.active_task_idx]["subtasks"]:
             if s.get("state") in ACTIVE_STATES:
                 return str(s.get("label") or "")
         return ""
@@ -233,8 +285,11 @@ class TaskTree:
             "tasks": [
                 {
                     "title": t["title"],
+                    "base_title": str(t.get("base_title") or t["title"]),
                     "state": t["state"],
-                    "attempts": int(t.get("attempts", 1)),
+                    "attempt": int(t.get("attempt", 1)),
+                    "attempts": int(t.get("attempt", 1)),
+                    "fail_reason": str(t.get("fail_reason") or ""),
                     "subtasks": [dict(s) for s in t["subtasks"]],
                 }
                 for t in self.display_tasks()
