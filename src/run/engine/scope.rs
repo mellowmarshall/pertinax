@@ -9,12 +9,14 @@ use crate::run::deliver::{self, Delivery};
 use crate::run::escalate::Reason;
 
 impl Engine<'_> {
-    pub(super) fn try_dismiss_extension_popup(&self) -> bool {
-        self.foreground
-            && self
-                .desktop
-                .as_ref()
-                .is_some_and(|d| d.dismiss_extension_popup(self.web_window_id))
+    pub(super) fn try_dismiss_extension_popup(&mut self) -> bool {
+        act::dismiss_extension_popup(
+            self.driver,
+            &self.tab,
+            self.desktop.as_ref(),
+            self.web_window_id,
+            self.foreground,
+        )
     }
 
     pub(super) fn deliver_with_popup_retry(&mut self, job: &Delivery<'_>, before_url: Option<&str>) -> Readback {
