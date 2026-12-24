@@ -37,6 +37,7 @@ pub struct Engine<'a> {
     pub retry_settle_ms: u64,
     pub overlay: bool,
     pub foreground: bool,
+    pub natural_input: bool,
     pub brain_summary: Option<String>,
     pub overlay_hold_ms: u64,
     pub(super) tab: String,
@@ -85,7 +86,7 @@ impl<'a> Engine<'a> {
             max_retries: 0,
             retry_settle_ms: retry::SETTLE_MS,
             overlay: false,
-            foreground: false,
+            foreground: false, natural_input: false,
             brain_summary: None,
             overlay_hold_ms: 250,
             tab: String::new(),
@@ -396,11 +397,12 @@ impl<'a> Engine<'a> {
         }
         let before_url = self.url.clone();
         if self.overlay {
+            self.glide_mouse_to_ref(resolved.ref_id.as_deref());
             self.pulse_target_spotlight(resolved.ref_id.as_deref(), step.verb);
             overlay::set_acting(self.driver, &self.tab, true);
         }
         let probe = deliver::probe_for(self.driver, &self.tab, step.verb, resolved.ref_id.as_deref(), &role);
-        let job = Delivery { verb: step.verb, ref_id: resolved.ref_id.as_deref(), value: value.as_deref(), role: &role, probe, timeout_ms: step.timeout(), expect_url: expect.url.as_deref(), natural: self.foreground };
+        let job = Delivery { verb: step.verb, ref_id: resolved.ref_id.as_deref(), value: value.as_deref(), role: &role, probe, timeout_ms: step.timeout(), expect_url: expect.url.as_deref(), natural: self.natural_input };
         let mut rb = self.deliver_with_popup_retry(&job, before_url.as_deref());
         if let Some(r) = escalate::from_readback(&rb) {
             if self.overlay {

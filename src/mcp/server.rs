@@ -210,7 +210,9 @@ impl Server {
             (false, _) => &mut null_driver,
         };
         let mut engine = Engine::new(driver, picker.as_mut(), &NoHint, Some(&mut self.ledger), policy);
-        engine.full_auto = crate::browse::overlay::prefs::load().full_auto;
+        let prefs = crate::browse::overlay::prefs::load();
+        engine.full_auto = prefs.full_auto;
+        engine.natural_input = prefs.input_mode == crate::browse::overlay::prefs::InputMode::Natural;
         engine.visual = self.visual.as_mut().map(|v| v as &mut dyn VisualTier);
         engine.desktop = self.desktop.clone().or_else(GnomeDesktop::from_env);
         engine.web_window_id = self.last_web_window_id;

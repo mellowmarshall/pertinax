@@ -47,6 +47,20 @@ pub fn pick_web_window(wins: &[DesktopWindow], web_window_id: Option<u64>) -> Op
 }
 
 impl Engine<'_> {
+    pub(super) fn glide_mouse_to_ref(&mut self, ref_id: Option<&str>) {
+        if !self.natural_input || !self.foreground || cfg!(test) || overlay::panel::is_stopped() {
+            return;
+        }
+        let (Some(r), Some(desktop)) = (ref_id, self.desktop.clone()) else { return };
+        let Some(win) = desktop.list_windows().ok().and_then(|ws| pick_web_window(&ws, self.web_window_id)) else { return };
+        let Some(pos) = activate::viewport_pos(self.driver, &self.tab, r) else { return };
+        let Some((sx, sy)) = screen_point_for(&win, pos) else { return };
+        if overlay::panel::covers_point(sx, sy) {
+            return;
+        }
+        let _ = desktop.move_cursor_smooth(sx, sy, Some((win.x, win.y, win.w, win.h)));
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn recover_no_effect(
         &mut self,

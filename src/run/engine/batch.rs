@@ -272,10 +272,12 @@ impl Engine<'_> {
             }
             if self.overlay {
                 self.paint_current_trail(Some(&item.ref_id), item.ctx.top_p);
+                self.glide_mouse_to_ref(Some(&item.ref_id));
+                self.pulse_target_spotlight(Some(&item.ref_id), step.verb);
                 overlay::set_acting(self.driver, &self.tab, true);
             }
             let probe = deliver::probe_for(self.driver, &self.tab, step.verb, Some(&item.ref_id), &item.role);
-            let job = Delivery { verb: step.verb, ref_id: Some(&item.ref_id), value: item.value.as_deref(), role: &item.role, probe, timeout_ms: step.timeout(), expect_url: None, natural: self.foreground };
+            let job = Delivery { verb: step.verb, ref_id: Some(&item.ref_id), value: item.value.as_deref(), role: &item.role, probe, timeout_ms: step.timeout(), expect_url: None, natural: self.natural_input };
             let url_now = self.url.clone();
             let mut rb = self.deliver_with_popup_retry(&job, url_now.as_deref());
             deliver::check_fill(self.driver, &self.tab, &job, &mut rb);

@@ -125,6 +125,7 @@ impl Engine<'_> {
             from_cache = false;
             if let Some(fa) = poll.full_auto { self.full_auto = fa; }
             if let Some(fg) = poll.focus_mode { self.foreground = fg; }
+            if let Some(nat) = poll.natural_input { self.natural_input = nat; }
             if poll.stopped {
                 overlay::spotlight::clear_human_pause(self.driver, &self.tab);
                 return ControlAction::Halt(Reason::UserStopped, "stopped by user".into());

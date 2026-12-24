@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from panel_chrome import (
-    apply_toggle_styles, build_collapsed_pill, build_confirm_bar,
+    apply_toggle_styles, build_brand_bar, build_collapsed_pill, build_confirm_bar,
     build_done_bar, build_header_actions, build_takeover_bar, build_toggle_bar,
 )
 from panel_ctrl import bind_instant_button
@@ -152,10 +152,13 @@ def build_panel_ui(panel: Any, gtk: Any, gdk: Any, pango: Any, glib: Any) -> Non
     panel.footer_box = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=0)
     panel.footer_box.get_style_context().add_class("ds-footer")
 
-    panel.toggles = build_toggle_bar(gtk, gdk, panel.toggle_auto, panel.toggle_focus)
+    panel.toggles = build_toggle_bar(gtk, gdk, panel.toggle_auto, panel.toggle_focus, panel.set_input_mode)
     apply_toggle_styles(
         panel.toggles["auto_btn"], panel.toggles["focus_btn"],
         panel.prefs["full_auto"], panel.prefs["focus_mode"],
+        input_mode=panel.prefs.get("input_mode", "natural"),
+        natural_btn=panel.toggles.get("natural_btn"),
+        dom_btn=panel.toggles.get("dom_btn"),
     )
     panel.footer_box.pack_start(panel.toggles["box"], False, False, 0)
 
@@ -207,4 +210,6 @@ def build_panel_ui(panel: Any, gtk: Any, gdk: Any, pango: Any, glib: Any) -> Non
     ctrls.pack_start(panel.stop_btn, True, True, 0)
     ctrls.pack_start(panel.close_footer_btn, True, True, 0)
     panel.footer_box.pack_start(ctrls, False, False, 0)
+    panel.brand_bar = build_brand_bar(gtk)
+    panel.footer_box.pack_start(panel.brand_bar, False, False, 0)
     root.pack_start(panel.footer_box, False, False, 0)

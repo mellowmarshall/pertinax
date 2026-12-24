@@ -14,11 +14,25 @@ impl Default for FocusMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InputMode {
+    Natural,
+    Dom,
+}
+
+impl Default for InputMode {
+    fn default() -> Self {
+        InputMode::Natural
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UserPrefs {
     pub full_auto: bool,
     pub focus_mode: FocusMode,
+    pub input_mode: InputMode,
     pub dock_side: String,
     pub collapsed: bool,
 }
@@ -28,6 +42,7 @@ impl Default for UserPrefs {
         UserPrefs {
             full_auto: !cfg!(test),
             focus_mode: FocusMode::Focus,
+            input_mode: InputMode::Natural,
             dock_side: "left".to_string(),
             collapsed: false,
         }
@@ -105,6 +120,7 @@ mod tests {
         let def = UserPrefs::default();
         assert!(!def.full_auto);
         assert_eq!(def.focus_mode, FocusMode::Focus);
+        assert_eq!(def.input_mode, InputMode::Natural);
         assert_eq!(def.dock_side, "left");
         assert!(!def.collapsed);
 
@@ -115,6 +131,7 @@ mod tests {
         let want = UserPrefs {
             full_auto: true,
             focus_mode: FocusMode::Background,
+            input_mode: InputMode::Dom,
             dock_side: "right".into(),
             collapsed: true,
         };

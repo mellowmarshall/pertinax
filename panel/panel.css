@@ -105,8 +105,8 @@ tooltip decoration, tooltip box {
 }
 .ds-spin {
     animation-name: ds-spin;
-    animation-duration: 1100ms;
-    animation-timing-function: linear;
+    animation-duration: 1200ms;
+    animation-timing-function: steps(8, end);
     animation-iteration-count: infinite;
 }
 .ds-pulse {
@@ -461,7 +461,67 @@ tooltip decoration, tooltip box {
 
 .ds-toggles {
     padding: 8px 16px 4px 16px;
-    min-height: 32px;
+}
+.ds-toggles-row {
+    min-height: 28px;
+}
+.ds-mode-row {
+    padding: 2px 8px 2px 8px;
+    min-height: 28px;
+}
+.ds-seg-group {
+    background-color: @ds-well;
+    border-radius: 999px;
+    padding: 2px;
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+.ds-seg-btn {
+    background-image: none;
+    background-color: transparent;
+    color: @ds-ink-3;
+    border-radius: 999px;
+    padding: 3px 11px;
+    min-height: 18px;
+    font-family: "Inter", "Ubuntu", sans-serif;
+    font-size: 12px;
+    font-weight: 600;
+    transition: background-color 120ms ease, color 120ms ease;
+}
+.ds-seg-btn:hover { color: @ds-ink-1; }
+.ds-seg-natural.ds-seg-active {
+    background-color: rgba(34, 197, 94, 0.22);
+    color: #4ADE80;
+    box-shadow: inset 0 0 0 1px rgba(34, 197, 94, 0.45);
+}
+.ds-seg-dom.ds-seg-active {
+    background-color: rgba(125, 184, 255, 0.20);
+    color: @ds-ink-1;
+    box-shadow: inset 0 0 0 1px rgba(125, 184, 255, 0.40);
+}
+.ds-brand-bar {
+    background-color: #0B0D11;
+    padding: 8px 16px;
+    border-top: 1px solid rgba(199, 64, 46, 0.34);
+    border-radius: 0px 0px 0px 14px;
+}
+.ds-dock-left .ds-brand-bar {
+    border-radius: 0px 0px 14px 0px;
+}
+.ds-dock-right .ds-brand-bar {
+    border-radius: 0px 0px 0px 14px;
+}
+.ds-brand-dot {
+    min-width: 6px;
+    min-height: 6px;
+    border-radius: 999px;
+    background-color: #c7402e;
+}
+.ds-brand-app {
+    font-family: "Inter", "Ubuntu", sans-serif;
+    font-size: 12px;
+    font-weight: 600;
+    color: @ds-ink-2;
+    letter-spacing: 0.02em;
 }
 .ds-toggle-btn {
     background-image: none;

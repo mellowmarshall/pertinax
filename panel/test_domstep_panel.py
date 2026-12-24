@@ -394,9 +394,10 @@ class TestDomstepPanel(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             p = Path(td) / "prefs.json"
             self.assertEqual(panel_prefs.load_prefs(p)["full_auto"], True)
-            saved = panel_prefs.save_prefs({"full_auto": False, "focus_mode": "background", "dock_side": "right", "collapsed": True}, p)
+            self.assertEqual(panel_prefs.load_prefs(p)["input_mode"], "natural")
+            saved = panel_prefs.save_prefs({"full_auto": False, "focus_mode": "background", "input_mode": "dom", "dock_side": "right", "collapsed": True}, p)
             self.assertEqual(panel_prefs.load_prefs(p), saved)
-            self.assertEqual(panel_prefs.normalize_prefs({"dock_side": "top", "focus_mode": "bad"}), {"full_auto": True, "focus_mode": "focus", "dock_side": "left", "collapsed": False})
+            self.assertEqual(panel_prefs.normalize_prefs({"dock_side": "top", "focus_mode": "bad", "input_mode": "bad"}), {"full_auto": True, "focus_mode": "focus", "input_mode": "natural", "dock_side": "left", "collapsed": False})
 
         self.assertEqual(panel_layout.overlay_bounds_for_window((100, 50, 1200, 800), (0, 0, 2560, 1400), width=372, side="right"), (928, 50, 372, 800))
         self.assertEqual(panel_layout.overlay_bounds_for_window((100, 50, 1200, 800), (64, 27, 2496, 1373), width=372, side="left"), (100, 50, 372, 800))
@@ -819,19 +820,47 @@ class TestDomstepPanel(unittest.TestCase):
                 self.set_label_called = True
 
         auto_btn, focus_btn = FakeToggleBtn(), FakeToggleBtn()
-        panel_chrome.apply_toggle_styles(auto_btn, focus_btn, True, "focus")
+        natural_btn, dom_btn = FakeToggleBtn(), FakeToggleBtn()
+        panel_chrome.apply_toggle_styles(auto_btn, focus_btn, True, "focus", input_mode="natural", natural_btn=natural_btn, dom_btn=dom_btn)
         self.assertIn("ds-toggle-on", auto_btn.ctx.classes)
         self.assertIn("ds-toggle-on", focus_btn.ctx.classes)
+        self.assertIn("ds-seg-active", natural_btn.ctx.classes)
+        self.assertNotIn("ds-seg-active", dom_btn.ctx.classes)
         self.assertIn("Full Auto ON", auto_btn.tooltip)
         self.assertIn("Keep Focus ON", focus_btn.tooltip)
         self.assertFalse(auto_btn.set_label_called or focus_btn.set_label_called)
 
-        panel_chrome.apply_toggle_styles(auto_btn, focus_btn, False, "background")
+        panel_chrome.apply_toggle_styles(auto_btn, focus_btn, False, "background", input_mode="dom", natural_btn=natural_btn, dom_btn=dom_btn)
         self.assertNotIn("ds-toggle-on", auto_btn.ctx.classes)
         self.assertNotIn("ds-toggle-on", focus_btn.ctx.classes)
+        self.assertNotIn("ds-seg-active", natural_btn.ctx.classes)
+        self.assertIn("ds-seg-active", dom_btn.ctx.classes)
         self.assertIn("Full Auto OFF", auto_btn.tooltip)
         self.assertIn("Keep Focus OFF", focus_btn.tooltip)
         self.assertFalse(auto_btn.set_label_called or focus_btn.set_label_called)
+
+        # Hydrated label update in a later run_id removes the earlier non-done match
+        th = TaskTree()
+        th.apply_plan("USPS", ["Select Priority Mail"])
+        th.apply_plan(None, None, active_task="Select Priority Mail")
+        th.apply_run_state("r1", [{"label": 'Click "Normal Delivery Time"', "state": "thinking"}], 0, "thinking", "tie", task="Select Priority Mail")
+        th.apply_run_state("r2", [{"label": "Click e120", "state": "active"}], 0, "running", "", task="Select Priority Mail")
+        th.apply_run_state("r2", [{"label": 'Click "Normal Delivery Time"', "state": "done"}], 0, "done", "", task="Select Priority Mail")
+        self.assertEqual(
+            [(s["label"], s["state"]) for s in th.tasks[0]["subtasks"]],
+            [('Click "Normal Delivery Time"', "done")],
+        )
+
+        # Mars Software horizontal lockup loads cleanly via GdkPixbuf
+        import gi
+        gi.require_version("GdkPixbuf", "2.0")
+        from gi.repository import GdkPixbuf
+        import panel_glyphs as pg
+        logo_path = pg.ICONS_DIR / "mars-software-horizontal-dark.png"
+        self.assertTrue(logo_path.is_file(), f"missing {logo_path}")
+        logo_pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(logo_path), -1, 20, True)
+        self.assertGreater(logo_pb.get_width(), 80)
+        self.assertEqual(logo_pb.get_height(), 20)
 
     def test_state_matrix_truth_fixes_t5_to_t16(self):
         import time

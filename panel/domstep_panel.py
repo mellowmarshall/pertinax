@@ -176,6 +176,9 @@ def run_panel(sock_path: Path) -> None:
                 self.toggles["auto_btn"], self.toggles["focus_btn"],
                 self.prefs["full_auto"], self.prefs["focus_mode"],
                 confirm_pending=self.confirm_pending,
+                input_mode=self.prefs.get("input_mode", "natural"),
+                natural_btn=self.toggles.get("natural_btn"),
+                dom_btn=self.toggles.get("dom_btn"),
             )
 
         def toggle_focus(self) -> None:
@@ -184,6 +187,21 @@ def run_panel(sock_path: Path) -> None:
                 self.toggles["auto_btn"], self.toggles["focus_btn"],
                 self.prefs["full_auto"], self.prefs["focus_mode"],
                 confirm_pending=self.confirm_pending,
+                input_mode=self.prefs.get("input_mode", "natural"),
+                natural_btn=self.toggles.get("natural_btn"),
+                dom_btn=self.toggles.get("dom_btn"),
+            )
+
+        def set_input_mode(self, mode: str) -> None:
+            norm = "dom" if mode == "dom" else "natural"
+            self.prefs = save_prefs({**self.prefs, "input_mode": norm})
+            apply_toggle_styles(
+                self.toggles["auto_btn"], self.toggles["focus_btn"],
+                self.prefs["full_auto"], self.prefs["focus_mode"],
+                confirm_pending=self.confirm_pending,
+                input_mode=self.prefs["input_mode"],
+                natural_btn=self.toggles.get("natural_btn"),
+                dom_btn=self.toggles.get("dom_btn"),
             )
 
         def apply_prefs_update(self, req: dict[str, Any]) -> None:

@@ -87,7 +87,7 @@ def finish_hover_leave(panel: Any, glib: Any) -> bool:
 
 def apply_prefs_update(panel: Any, glib: Any, req: dict[str, Any]) -> None:
     merged = dict(panel.prefs)
-    for k in ("full_auto", "focus_mode", "dock_side", "collapsed"):
+    for k in ("full_auto", "focus_mode", "input_mode", "dock_side", "collapsed"):
         if k in req:
             merged[k] = req[k]
     was_collapsed = bool(panel.prefs.get("collapsed", False))
@@ -98,6 +98,9 @@ def apply_prefs_update(panel: Any, glib: Any, req: dict[str, Any]) -> None:
         panel.toggles["auto_btn"], panel.toggles["focus_btn"],
         panel.prefs["full_auto"], panel.prefs["focus_mode"],
         confirm_pending=bool(getattr(panel, "confirm_pending", False)),
+        input_mode=panel.prefs.get("input_mode", "natural"),
+        natural_btn=panel.toggles.get("natural_btn"),
+        dom_btn=panel.toggles.get("dom_btn"),
     )
     panel.hdr_acts["collapse_btn"].set_tooltip_text(
         "Expand panel" if panel.prefs["collapsed"] else "Collapse to edge pill (expands on hover)"
