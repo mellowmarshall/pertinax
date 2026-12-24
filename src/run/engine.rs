@@ -399,10 +399,11 @@ impl<'a> Engine<'a> {
         }
         let before_held = diff::expect_holds(&expect, &before, before_url.as_deref()) == Some(true);
         let mut outcome = diff::classify_with_before(step.verb, &expect, before_held, &d, &rb, &after, after_url.as_deref());
-        if outcome == Outcome::NoEffect
-            && d.is_empty()
-            && !rb.url_changed
-        {
+        if let Err(h) = self.settle_async_effect(step, &before, scoped.as_ref(), truncated, before_url.as_deref(), before_held, &mut rb, &mut after, &mut d, &mut outcome) {
+            self.last_filled_search = false;
+            return Err(Box::new((h, Some(rb), Some(d))));
+        }
+        if outcome == Outcome::NoEffect && d.is_empty() && !rb.url_changed {
             if self.overlay {
                 overlay::set_acting(self.driver, &self.tab, true);
             }

@@ -43,14 +43,27 @@ class TestDomstepPanel(unittest.TestCase):
         self.assertFalse(pt.should_auto_quit("running", 5.0, True, False, False))
         self.assertFalse(pt.should_auto_quit("paused", 120.0, True, True, False))
 
-    def test_compute_panel_height_grows_with_tasks_and_subtasks(self):
+    def test_compute_panel_height_reserves_detail_slot_and_grows_with_subtasks(self):
         h0 = pt.compute_panel_height(0, False, False, 1392)
-        h3 = pt.compute_panel_height(3, True, False, 1392)
+        h3_with_detail = pt.compute_panel_height(3, True, False, 1392, has_detail=True)
+        h3_no_detail = pt.compute_panel_height(3, True, False, 1392, has_detail=False)
         h3_sub = pt.compute_panel_height(3, True, False, 1392, active_sub_count=4)
         h40 = pt.compute_panel_height(40, True, True, 1392, active_sub_count=10)
-        self.assertGreater(h3, h0)
-        self.assertGreater(h3_sub, h3)
+        self.assertEqual(h3_with_detail, h3_no_detail)
+        self.assertGreater(h3_with_detail, h0)
+        self.assertGreater(h3_sub, h3_with_detail)
         self.assertEqual(h40, int(1392 * 0.84))
+
+    def test_ease_out_cubic_and_revealer_accordion(self):
+        from panel_layout import ease_out_cubic
+        self.assertEqual(ease_out_cubic(200, 400, 0.0), 200)
+        self.assertEqual(ease_out_cubic(200, 400, 1.0), 400)
+        mid = ease_out_cubic(200, 400, 0.5)
+        self.assertGreater(mid, 300)
+        self.assertLess(mid, 400)
+        steps_src = (Path(__file__).resolve().parent / "panel_steps.py").read_text(encoding="utf-8")
+        self.assertIn("Gtk.Revealer" if "Gtk.Revealer" in steps_src else "gtk.Revealer", steps_src)
+        self.assertIn("RevealerTransitionType.SLIDE_DOWN", steps_src)
 
     def test_task_tree_preserves_tasks_and_keeps_top_level_counter_stable(self):
         tree = TaskTree()
@@ -104,6 +117,33 @@ class TestDomstepPanel(unittest.TestCase):
         steps = [{"label": "a", "state": "done"}, {"label": "b", "state": "active"}, {"label": "c", "state": "pending"}]
         self.assertEqual(pt.format_status_badge("thinking", steps, 2), ("thinking", "THINKING...", "2 / 3"))
         self.assertEqual(pt.format_status_badge("done", [{"label": "a", "state": "done"}, {"label": "b", "state": "done"}], 0), ("done", "DONE", "2 / 2"))
+
+    def test_task_tree_revisit_reopens_accordion_marks_retrying_and_resets_downstream(self):
+        tree = TaskTree()
+        tree.apply_plan("Shop", ["Task 1", "Task 2", "Task 3", "Task 4"])
+        tree.apply_plan(None, None, active_task="Task 2")
+        tree.apply_run_state("r1", [{"label": "Add item", "state": "done"}], 0, "done", None, "Task 2")
+        tree.apply_plan(None, None, active_task="Task 4")
+        self.assertEqual(tree.progress(), (4, 4))
+        self.assertEqual(tree.tasks[1]["state"], "done")
+
+        # Revisit Task 2: flips to retrying (attempts=2), keeps Task 1 done, resets Tasks 3 & 4 pending
+        tree.apply_plan(None, None, active_task="Task 2")
+        self.assertEqual(tree.progress(), (2, 4))
+        self.assertEqual(tree.tasks[0]["state"], "done")
+        self.assertEqual((tree.tasks[1]["state"], tree.tasks[1]["attempts"]), ("retrying", 2))
+        self.assertEqual((tree.tasks[2]["state"], tree.tasks[3]["state"]), ("pending", "pending"))
+        self.assertGreater(tree.active_subtask_count(), 0)
+
+        # Running a new run_id under Task 2 preserves retrying state and appends subtasks
+        tree.apply_run_state("r2", [{"label": "Re-add item", "state": "active"}], 0, "running", None, "Task 2")
+        self.assertEqual((tree.tasks[1]["state"], tree.tasks[1]["attempts"]), ("retrying", 2))
+        self.assertEqual(len(tree.tasks[1]["subtasks"]), 2)
+
+        # Advancing forward marks Task 2 done with attempts=2 intact
+        tree.apply_plan(None, None, active_task="Task 3")
+        self.assertEqual((tree.tasks[1]["state"], tree.tasks[1]["attempts"]), ("done", 2))
+        self.assertEqual(tree.progress(), (3, 4))
 
 
 if __name__ == "__main__":
