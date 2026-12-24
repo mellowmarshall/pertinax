@@ -107,18 +107,24 @@ pub fn clean_aria_label(raw: &str, max_chars: usize) -> String {
     scrub_text(&out, None, max_chars)
 }
 
+fn is_raw_ref(s: &str) -> bool {
+    s.len() >= 2 && s.starts_with('e') && s[1..].bytes().all(|b| b.is_ascii_digit())
+}
+
 pub fn format_step_label(step: &Step, secret: Option<&str>) -> String {
-    let raw_target = step.target.as_ref().map(|t| match t {
-        TargetSpec::Ref(r) => scrub_text(r, secret, 24),
-        TargetSpec::Query { text, .. } => clean_aria_label(&scrub_text(text, secret, 80), 40),
+    let raw_target = step.target.as_ref().and_then(|t| match t {
+        TargetSpec::Ref(r) if is_raw_ref(r) => None,
+        TargetSpec::Ref(r) => Some(scrub_text(r, secret, 24)),
+        TargetSpec::Query { text, .. } => Some(clean_aria_label(&scrub_text(text, secret, 80), 40)),
     });
-    let quoted_target = step.target.as_ref().map(|t| match t {
-        TargetSpec::Ref(r) => scrub_text(r, secret, 24),
-        TargetSpec::Query { text, .. } => format!("\"{}\"", clean_aria_label(&scrub_text(text, secret, 80), 40)),
+    let quoted_target = step.target.as_ref().and_then(|t| match t {
+        TargetSpec::Ref(r) if is_raw_ref(r) => None,
+        TargetSpec::Ref(r) => Some(scrub_text(r, secret, 24)),
+        TargetSpec::Query { text, .. } => Some(format!("\"{}\"", clean_aria_label(&scrub_text(text, secret, 80), 40))),
     });
     match (step.verb, raw_target, quoted_target) {
         (Verb::Click, _, Some(t)) => format!("Click {t}"),
-        (Verb::Click, _, None) => "Click".into(),
+        (Verb::Click, _, None) => "Click item".into(),
         (Verb::Fill, Some(t), _) => format!("Fill {t}"),
         (Verb::Fill, None, _) => "Fill field".into(),
         (Verb::Select, _, Some(t)) => format!("Select {t}"),
@@ -253,6 +259,20 @@ mod tests {
             confirmed: false,
         };
         assert_eq!(format_step_label(&click, None), "Click \"Submit\"");
+
+        let press_ref = Step {
+            verb: Verb::Press,
+            surface: crate::grammar::step::Surface::Auto,
+            app: None,
+            target: Some(TargetSpec::Ref("e330".into())),
+            value: Some(ValueSpec::Literal("Enter".into())),
+            expect: None,
+            timeout_ms: None,
+            confirmed: false,
+        };
+        assert_eq!(format_step_label(&press_ref, None), "Press Enter");
+        let click_ref = Step { verb: Verb::Click, target: Some(TargetSpec::Ref("e120".into())), value: None, ..press_ref };
+        assert_eq!(format_step_label(&click_ref, None), "Click item");
     }
 
     #[test]

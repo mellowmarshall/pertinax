@@ -22,7 +22,7 @@ pub enum ControlAction {
 
 impl Engine<'_> {
     pub(super) fn click_nav_allowed(&self, verb: Verb, before_url: Option<&str>, after_url: Option<&str>) -> bool {
-        verb == Verb::Click
+        matches!(verb, Verb::Click | Verb::Press)
             && after_url.is_some_and(|u| {
                 gate::origin_allowed(u, &self.allow_origins)
                     || before_url.is_some_and(|b| same_site(b, u))
@@ -36,24 +36,28 @@ impl Engine<'_> {
         let (trail_state, status_name) = match reason {
             Reason::ConfirmRequired => (TrailState::Confirm, "confirm"),
             Reason::UserStopped => (TrailState::Stopped, "stopped"),
-            Reason::ShadowHold => (TrailState::Thinking, "thinking"),
-            Reason::NoEffect
-            | Reason::Contradicted
-            | Reason::Timeout
-            | Reason::ToolError
-            | Reason::UnexpectedNav
-            | Reason::JsDialog
-            | Reason::Challenge => (TrailState::Failed, "failed"),
+            Reason::Challenge => (TrailState::Failed, "failed"),
             _ => (TrailState::Thinking, "thinking"),
         };
-        let step_label = self.trail.as_ref().and_then(|t| t.steps.get(step_idx)).map(|s| s.label.as_str());
-        let note = match (self.brain_summary.as_deref().map(str::trim).filter(|s| !s.is_empty()), trail_state, step_label, detail) {
-            (Some(b), _, _, Some(d)) if matches!(reason, Reason::UserSteer | Reason::UserTakeover) => format!("{b} ({d})"),
+        let clean_detail = detail
+            .map(str::trim)
+            .filter(|d| !d.is_empty() && !d.contains("browse readback:") && !d.contains("no dom, url"));
+        let human_note = match reason {
+            Reason::NoEffect => Some("No change on page — trying another way"),
+            Reason::ToolError => Some("Control didn't respond — adjusting"),
+            Reason::Timeout => Some("Page taking longer — checking state"),
+            Reason::Contradicted | Reason::UnexpectedNav => Some("Page navigated — checking new view"),
+            Reason::JsDialog => Some("Browser dialog appeared — checking"),
+            Reason::NewTab => Some("New tab opened — switching view"),
+            Reason::Challenge => Some("Site requires human verification"),
+            _ => None,
+        };
+        let note = match (self.brain_summary.as_deref().map(str::trim).filter(|s| !s.is_empty()), reason, human_note, clean_detail) {
+            (Some(b), Reason::UserSteer | Reason::UserTakeover, _, Some(d)) => format!("{b} ({d})"),
             (Some(b), _, _, _) => b.to_string(),
-            (None, TrailState::Failed, Some(lbl), Some(d)) => format!("{lbl} failed: {d}"),
-            (None, TrailState::Failed, Some(lbl), None) => format!("{lbl} failed ({})", reason.as_str()),
-            (None, _, _, Some(d)) => d.to_string(),
-            (None, _, _, None) => format!("{} — asking LLM", reason.as_str()),
+            (None, _, Some(h), _) => h.to_string(),
+            (None, _, None, Some(d)) => d.to_string(),
+            (None, _, None, None) => "Choosing next step".to_string(),
         };
         if let Some(trail) = self.trail.as_mut() {
             trail.set_active(step_idx, trail_state);

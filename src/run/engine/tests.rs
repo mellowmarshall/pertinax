@@ -1114,7 +1114,7 @@ fn settle_async_effect_aborts_when_user_stops() {
 }
 
 #[test]
-fn no_effect_paints_failed_state_while_low_score_paints_thinking() {
+fn escalation_paints_thinking_with_plain_language_while_challenge_paints_failed() {
     let mut tab = BackgroundTab::default();
     let mut pk = FakePicker;
     let mut eng = Engine::new(&mut tab, &mut pk, &NoHint, None, Policy::builtin());
@@ -1124,10 +1124,20 @@ fn no_effect_paints_failed_state_while_low_score_paints_thinking() {
     eng.trail = Some(TrailSession::init(eng.driver, &eng.tab, &p, "r-fail"));
     eng.paint_escalation(0, Reason::NoEffect, Some("no dom, url or readback change"), None, None, None);
     let t = eng.trail.as_ref().unwrap();
-    assert_eq!(t.status, "failed");
-    assert_eq!(t.steps[0].state, TrailState::Failed);
+    assert_eq!(t.status, "thinking");
+    assert_eq!(t.steps[0].state, TrailState::Thinking);
     let note = t.llm_text.as_deref().unwrap_or_default();
-    assert!(note.contains("Click \"Confirm\"") && note.contains("failed"), "{note}");
+    assert!(note.contains("No change on page") && !note.contains("no dom"), "{note}");
+
+    eng.paint_escalation(0, Reason::ToolError, Some("browse readback: tool_error"), None, None, None);
+    let te = eng.trail.as_ref().unwrap();
+    assert_eq!(te.status, "thinking");
+    assert!(!te.llm_text.as_deref().unwrap_or_default().contains("browse readback"));
+
+    eng.paint_escalation(0, Reason::Challenge, Some("captcha"), None, None, None);
+    let tc = eng.trail.as_ref().unwrap();
+    assert_eq!(tc.status, "failed");
+    assert_eq!(tc.steps[0].state, TrailState::Failed);
 
     eng.paint_escalation(0, Reason::LowScore, Some("uncertain target"), None, None, None);
     let t2 = eng.trail.as_ref().unwrap();
@@ -1153,6 +1163,7 @@ fn same_site_subdomain_click_nav_allowed_while_cross_site_blocked() {
     eng.allow_origins = vec!["https://shop.example.com".into()];
     assert!(eng.click_nav_allowed(Verb::Click, Some("https://auth.shop.example.com/login"), Some("https://shop.example.com/")));
     assert!(eng.click_nav_allowed(Verb::Click, Some("https://shop.example.com/"), Some("https://order.shop.example.com/en-us/pickup/")));
+    assert!(eng.click_nav_allowed(Verb::Press, Some("https://shop.example.com/"), Some("https://order.shop.example.com/search")));
     assert!(!eng.click_nav_allowed(Verb::Click, Some("https://shop.example.com/"), Some("https://evil.test/phish")));
     assert!(!eng.click_nav_allowed(Verb::Fill, Some("https://auth.shop.example.com/login"), Some("https://order.shop.example.com/")));
 }

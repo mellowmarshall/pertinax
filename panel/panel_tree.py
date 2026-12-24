@@ -6,50 +6,16 @@ import re
 import time
 from typing import Any
 
-ESCALATION_STATES = ("thinking", "paused", "takeover", "confirm", "failed", "stopped", "visual")
-ACTIVE_STATES = ("active", "retrying", "planning", *ESCALATION_STATES)
-TERMINAL_STATES = ("done", "failed")
-
-
-def _new_task(title: str, state: str = "pending", attempt: int = 1) -> dict[str, Any]:
-    return {
-        "title": title,
-        "base_title": title,
-        "state": state,
-        "attempt": attempt,
-        "inferred": False,
-        "subtasks": [],
-        "fail_reason": "",
-        "started_ts": time.monotonic() if state in ACTIVE_STATES else None,
-        "elapsed_s": None,
-    }
-
-
-def _work_state(task: dict[str, Any]) -> str:
-    return "retrying" if int(task.get("attempt", 1)) > 1 else "active"
-
-
-def _freeze_task(task: dict[str, Any], now: float) -> None:
-    st_ts = task.get("started_ts")
-    if st_ts is not None:
-        task["elapsed_s"] = round(max(0.0, now - float(st_ts)), 1)
-        task["started_ts"] = None
-    state = task.get("state")
-    if state in TERMINAL_STATES:
-        kept: list[dict[str, Any]] = []
-        for sub in task.get("subtasks") or []:
-            st = sub.get("state")
-            if st == "pending":
-                continue
-            if st in ACTIVE_STATES and st not in (*TERMINAL_STATES, "stopped"):
-                sub["state"] = state
-            kept.append(sub)
-        task["subtasks"] = kept
-
-
-def _ensure_task_started(task: dict[str, Any], now: float) -> None:
-    if task.get("started_ts") is None and task.get("elapsed_s") is None:
-        task["started_ts"] = now
+from panel_task_ops import (
+    ACTIVE_STATES,
+    ESCALATION_STATES,
+    TERMINAL_STATES,
+    ensure_task_started as _ensure_task_started,
+    freeze_task as _freeze_task,
+    new_task as _new_task,
+    upsert_subtasks as _upsert_subtasks,
+    work_state as _work_state,
+)
 
 
 class TaskTree:
@@ -197,6 +163,8 @@ class TaskTree:
                 if idx is not None:
                     self.tasks[idx]["state"] = "done"
                     self.tasks[idx]["inferred"] = False
+                    self.tasks[idx]["explicit_fail"] = False
+                    self.tasks[idx]["fail_reason"] = ""
                     _freeze_task(self.tasks[idx], now)
 
         act_key = active_task.strip().lower() if active_task and active_task.strip() else ""
@@ -210,6 +178,7 @@ class TaskTree:
                 if act_key and self._base_key(t) == act_key and int(t.get("attempt", 1)) > 1 and t["state"] not in TERMINAL_STATES:
                     continue
                 t["state"] = "failed"
+                t["explicit_fail"] = True
                 t["inferred"] = False
                 _freeze_task(t, now)
 
@@ -227,7 +196,7 @@ class TaskTree:
                 _ensure_task_started(self.tasks[idx], now)
                 self.active_task_idx = idx
             elif self.tasks[idx]["state"] in TERMINAL_STATES:
-                self._spawn_retry_task(idx)
+                self._reopen_task(idx)
             else:
                 self._activate_task(idx)
 
@@ -249,55 +218,31 @@ class TaskTree:
         _ensure_task_started(self.tasks[idx], now)
         self.active_task_idx = idx
 
-    def _spawn_retry_task(self, idx: int) -> None:
+    def _reopen_task(self, idx: int) -> None:
         now = time.monotonic()
         cur = self.active_task_idx
-        prev = self.tasks[idx]
-        base_title = str(prev.get("base_title") or prev["title"])
-        if 0 <= cur < len(self.tasks) and cur != idx and self.tasks[cur]["state"] not in (*TERMINAL_STATES, "pending"):
+        if 0 <= cur < len(self.tasks) and cur != idx:
             if idx < cur:
-                self.tasks[cur]["state"] = "failed"
-                self.tasks[cur]["fail_reason"] = f'Stopped early to redo “{base_title}”'
-            else:
+                for i in range(idx + 1, len(self.tasks)):
+                    if self.tasks[i]["state"] not in ("done", "pending"):
+                        self.tasks[i]["state"] = "pending"
+                        self.tasks[i]["fail_reason"] = ""
+                        self.tasks[i]["started_ts"] = None
+            elif self.tasks[cur]["state"] not in (*TERMINAL_STATES, "pending"):
                 self.tasks[cur]["state"] = "done"
-            _freeze_task(self.tasks[cur], now)
-        insert_at = min(len(self.tasks), max(idx, cur) + 1)
-        next_attempt = int(prev.get("attempt", 1)) + 1
-        self.tasks.insert(insert_at, _new_task(base_title, state="retrying", attempt=next_attempt))
-        self.active_task_idx = insert_at
+                _freeze_task(self.tasks[cur], now)
+        t = self.tasks[idx]
+        t["attempt"] = int(t.get("attempt", 1)) + 1
+        t["state"] = "retrying"
+        t["inferred"] = False
+        t["explicit_fail"] = False
+        t["fail_reason"] = ""
+        t["elapsed_s"] = None
+        t["started_ts"] = now
+        self.active_task_idx = idx
 
     def _upsert_subtasks(self, tidx: int, rid: str, rows: list[dict[str, Any]]) -> None:
-        subs = self.tasks[tidx]["subtasks"]
-        matches = [i for i, s in enumerate(subs) if s.get("run_id") == rid]
-        if matches:
-            new_l = {str(r.get("label") or "").strip().lower() for r in rows if str(r.get("label") or "").strip()}
-            subs[:] = [s for s in subs[:matches[0]] if s.get("state") == "done" or str(s.get("label") or "").strip().lower() not in new_l] + rows + subs[matches[-1] + 1:]
-        else:
-            prev_rid = subs[-1].get("run_id") if subs else None
-            prev_aborted = prev_rid is not None and any(
-                s.get("run_id") == prev_rid and s.get("state") != "done" for s in subs
-            )
-            new_labels = {
-                str(r.get("label") or "").strip().lower()
-                for r in rows
-                if str(r.get("label") or "").strip()
-            }
-            kept: list[dict[str, Any]] = []
-            for sub in subs:
-                st = sub.get("state")
-                if st == "pending":
-                    continue
-                norm = str(sub.get("label") or "").strip().lower()
-                if norm in new_labels and (
-                    st != "done"
-                    or (prev_aborted and sub.get("run_id") == prev_rid)
-                    or norm.startswith(("fill ", "select "))
-                ):
-                    continue
-                if st in ACTIVE_STATES and st not in (*TERMINAL_STATES, "stopped"):
-                    sub["state"] = "failed"
-                kept.append(sub)
-            subs[:] = kept + rows
+        _upsert_subtasks(self.tasks[tidx]["subtasks"], rid, rows)
 
     def apply_run_state(
         self,
@@ -335,7 +280,7 @@ class TaskTree:
             self.active_task_idx = tidx
             is_new_run = not any(s.get("run_id") == rid for s in self.tasks[tidx]["subtasks"])
             if not (task and task.strip()) and self.tasks[tidx]["state"] in TERMINAL_STATES and is_new_run:
-                self._spawn_retry_task(tidx)
+                self._reopen_task(tidx)
                 tidx = self.active_task_idx
             if norm_rows:
                 self._upsert_subtasks(tidx, rid, norm_rows)
@@ -395,21 +340,20 @@ class TaskTree:
             if self.tasks:
                 idx = self.active_task_idx if 0 <= self.active_task_idx < len(self.tasks) else len(self.tasks) - 1
                 self.tasks[idx]["state"] = "failed"
+                self.tasks[idx]["explicit_fail"] = True
                 _freeze_task(self.tasks[idx], now)
                 if llm_text:
                     self.tasks[idx]["fail_reason"] = str(llm_text).strip()
         elif self.status == "done" and self.tasks:
             upto = self.active_task_idx if 0 <= self.active_task_idx < len(self.tasks) else len(self.tasks) - 1
             for i in range(upto + 1):
-                if self.tasks[i]["state"] not in TERMINAL_STATES:
+                if self.tasks[i]["state"] not in TERMINAL_STATES or not self.tasks[i].get("explicit_fail"):
                     self.tasks[i]["state"] = "done"
+                    self.tasks[i]["fail_reason"] = ""
                     _freeze_task(self.tasks[i], now)
             next_pending = next((i for i, t in enumerate(self.tasks) if t["state"] not in TERMINAL_STATES), None)
             if next_pending is None:
-                latest_by_base: dict[str, dict[str, Any]] = {}
-                for t in self.tasks:
-                    latest_by_base[self._base_key(t)] = t
-                has_unresolved_fail = any(t["state"] == "failed" for t in latest_by_base.values())
+                has_unresolved_fail = any(t.get("explicit_fail") and t["state"] == "failed" for t in self.tasks)
                 self.status = "failed" if has_unresolved_fail else "done"
                 self.fail_source = "overlay" if has_unresolved_fail else ""
                 self.active_task_idx = len(self.tasks) - 1
