@@ -24,6 +24,7 @@ from panel_theme import (
     default_socket_path,
     format_status_title,
     list_windows_dbus,
+    merge_live_and_upcoming,
     overlay_bounds_for_window,
     pid_alive,
     query_workarea,
@@ -44,8 +45,9 @@ def run_panel(sock_path: Path) -> None:
             self.goal = ""
             self.llm_text = "Preparing panel…"
             self.steps: list[dict[str, Any]] = []
+            self.upcoming: list[str] = []
+            self.rendered_steps: list[dict[str, Any]] = []
             self.prior_trail: list[str] = []
-            self.roadmap_locked = False
             self.active_index = 0
             self.paused = False
             self.auto_paused = False
@@ -164,7 +166,6 @@ def run_panel(sock_path: Path) -> None:
             self.goal_lbl.get_style_context().add_class("ds-goal-text")
             self.goal_box.pack_start(gk, False, False, 0)
             self.goal_box.pack_start(self.goal_lbl, False, False, 0)
-            self.goal_box.set_no_show_all(True)
             root.pack_start(self.goal_box, False, False, 0)
 
             self.step_view = StepListView(Gtk, Pango, GLib)
@@ -195,7 +196,6 @@ def run_panel(sock_path: Path) -> None:
             erow.pack_start(send_btn, False, False, 0)
             erow.pack_start(cancel_btn, False, False, 0)
             self.drawer.pack_start(erow, False, False, 0)
-            self.drawer.set_no_show_all(True)
             root.pack_start(self.drawer, False, False, 0)
 
             ctrls = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -231,7 +231,7 @@ def run_panel(sock_path: Path) -> None:
 
         def apply_header(self) -> None:
             eff = "stopped" if self.stopped else ("paused" if self.paused else self.status)
-            st_cls, title = format_status_title(eff, self.steps, self.ell_step)
+            st_cls, title = format_status_title(eff, self.rendered_steps, self.ell_step)
             self.set_status_classes(self.dot_lbl, st_cls)
             self.set_status_classes(self.status_lbl, st_cls)
             self.status_lbl.set_text(title)
@@ -283,7 +283,8 @@ def run_panel(sock_path: Path) -> None:
             return True
 
         def render_steps(self) -> None:
-            self.step_view.render(self.steps, self.active_index)
+            self.rendered_steps = merge_live_and_upcoming(self.steps, self.upcoming)
+            self.step_view.render(self.rendered_steps, self.active_index)
 
         def toggle_steer(self) -> None:
             if self.steer_open:
@@ -353,42 +354,42 @@ def run_panel(sock_path: Path) -> None:
                 return {"ok": True}
             if cmd == "goal":
                 self.set_goal(str(req.get("goal") or ""))
+                if isinstance(req.get("upcoming"), list):
+                    self.upcoming = [str(x).strip() for x in req["upcoming"] if str(x).strip()]
+                    self.render_steps()
+                    self.apply_header()
                 return {"ok": True}
-            if cmd == "roadmap":
-                self.roadmap_locked = True
-                if "goal" in req:
-                    self.set_goal(str(req.get("goal") or ""))
-                if req.get("status"):
-                    self.status = str(req["status"])
-                if req.get("llm_text") is not None:
-                    self.llm_text = str(req["llm_text"])
-                if isinstance(req.get("steps"), list):
-                    self.steps = req["steps"]
-                if isinstance(req.get("active_index"), int):
-                    self.active_index = req["active_index"]
-                self.apply_header()
+            if cmd == "upcoming":
+                if isinstance(req.get("labels"), list):
+                    self.upcoming = [str(x).strip() for x in req["labels"] if str(x).strip()]
                 self.render_steps()
+                self.apply_header()
                 return {"ok": True}
+            if cmd == "snapshot":
+                return {
+                    "ok": True, "pid": os.getpid(), "status": self.status,
+                    "goal": self.goal, "goal_visible": bool(self.goal_box.get_visible()),
+                    "steps": list(self.rendered_steps), "active_index": self.active_index,
+                }
             if cmd in ("state", "status"):
                 st = (req.get("state") or {}) if cmd == "state" else req
                 if st.get("status"):
                     self.status = str(st["status"])
                 if st.get("llm_text") is not None:
                     self.llm_text = str(st["llm_text"])
-                if not self.roadmap_locked:
-                    if isinstance(st.get("steps"), list):
-                        self.steps = st["steps"]
-                    elif cmd == "status" and st.get("active_step"):
-                        lbl = str(st["active_step"])
-                        rst = self.status if self.status in ("planning", "thinking", "paused", "done", "confirm", "stopped") else "active"
-                        if self.steps and 0 <= self.active_index < len(self.steps):
-                            self.steps[self.active_index] = {"label": lbl, "state": rst}
-                        else:
-                            self.steps, self.active_index = [{"label": lbl, "state": rst}], 0
-                    if isinstance(st.get("active_index"), int):
-                        self.active_index = st["active_index"]
-                self.apply_header()
+                if isinstance(st.get("steps"), list):
+                    self.steps = st["steps"]
+                elif cmd == "status" and st.get("active_step"):
+                    lbl = str(st["active_step"])
+                    rst = self.status if self.status in ("planning", "thinking", "paused", "done", "confirm", "stopped") else "active"
+                    if self.steps and 0 <= self.active_index < len(self.steps):
+                        self.steps[self.active_index] = {"label": lbl, "state": rst}
+                    else:
+                        self.steps, self.active_index = [{"label": lbl, "state": rst}], 0
+                if isinstance(st.get("active_index"), int):
+                    self.active_index = st["active_index"]
                 self.render_steps()
+                self.apply_header()
                 return {"ok": True}
             if cmd == "poll":
                 steer, self.steer = self.steer, None
@@ -405,8 +406,10 @@ def run_panel(sock_path: Path) -> None:
                 self.paused = self.auto_paused = self.stopped = False
                 self.steer = None
                 if req.get("reset_trail"):
-                    self.prior_trail, self.roadmap_locked = [], False
+                    self.prior_trail, self.upcoming, self.steps, self.rendered_steps = [], [], [], []
+                    self.active_index = 0
                     self.step_view.reset_scroll_marker()
+                self.render_steps()
                 self.apply_header()
                 return {"ok": True}
             if cmd == "geometry":

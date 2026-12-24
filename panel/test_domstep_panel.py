@@ -23,8 +23,18 @@ class TestDomstepPanel(unittest.TestCase):
         self.assertEqual(wa_fb, (68, 0, 2492, 1392))
 
     def test_overlay_bounds_respects_left_dock_without_resizing_screen(self):
-        self.assertEqual(pt.overlay_bounds_for_window((0, 0, 2560, 1392), (0, 0, 2560, 1392)), (0, 0, 320, 1392))
-        self.assertEqual(pt.overlay_bounds_for_window((0, 0, 2560, 1392), (64, 27, 2496, 1365)), (64, 27, 320, 1365))
+        self.assertEqual(pt.overlay_bounds_for_window((0, 0, 2560, 1392), (0, 0, 2560, 1392)), (0, 0, 288, 1392))
+        self.assertEqual(pt.overlay_bounds_for_window((0, 0, 2560, 1392), (64, 27, 2496, 1365)), (64, 27, 288, 1365))
+
+    def test_merge_live_and_upcoming_preserves_done_and_deduplicates(self):
+        live = [{"label": "Click Docs", "state": "done"}, {"label": "Fill Search", "state": "active"}]
+        merged = pt.merge_live_and_upcoming(live, ["Fill Search", "Open result", "Check Issues"])
+        self.assertEqual(merged, [
+            {"label": "Click Docs", "state": "done"},
+            {"label": "Fill Search", "state": "active"},
+            {"label": "Open result", "state": "pending"},
+            {"label": "Check Issues", "state": "pending"},
+        ])
 
     def test_watchdog_auto_quit_rules(self):
         self.assertTrue(pt.should_auto_quit("running", 0.1, False, False, False))

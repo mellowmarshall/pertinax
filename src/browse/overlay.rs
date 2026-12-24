@@ -111,7 +111,7 @@ pub fn format_step_label(step: &Step, secret: Option<&str>) -> String {
 }
 
 pub fn fetch_rect(d: &mut dyn Driver, tab: &str, ref_id: &str) -> Option<Rect> {
-    let out = d.call("eval", json!({"tab": tab, "ref": ref_id, "expression": RECT_PROBE}), 2_000).ok()?;
+    let out = d.call("eval", json!({"tab": tab, "ref": ref_id, "expression": RECT_PROBE, "timeout": 1_000}), 2_000).ok()?;
     if out.is_error {
         return None;
     }
