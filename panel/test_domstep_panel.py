@@ -48,10 +48,10 @@ class TestDomstepPanel(unittest.TestCase):
         h2 = pt.compute_panel_height(2, True, False, 1392)
         h7 = pt.compute_panel_height(7, True, False, 1392)
         h40 = pt.compute_panel_height(40, True, True, 1392)
-        self.assertLessEqual(h0, 260)
+        self.assertLessEqual(h0, 270)
         self.assertGreater(h2, h0)
         self.assertGreater(h7, h2)
-        self.assertEqual(h40, int(1392 * 0.74))
+        self.assertEqual(h40, int(1392 * 0.78))
 
     def test_format_status_title_progress_and_ellipsis(self):
         steps = [{"label": "a", "state": "done"}, {"label": "b", "state": "active"}, {"label": "c", "state": "pending"}]

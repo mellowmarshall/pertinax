@@ -260,10 +260,10 @@ def query_workarea(geom: tuple[int, int, int, int], scale: int) -> tuple[int, in
 
 
 def compute_panel_height(step_count: int, has_goal: bool, drawer_open: bool, max_h: int) -> int:
-    base = 112 + (58 if has_goal else 0) + 52 + (88 if drawer_open else 0)
-    steps_h = max(44, max(0, step_count) * 44 + 22)
-    cap = max(260, int(max_h * 0.74))
-    return max(200, min(cap, base + steps_h))
+    base = 128 + (74 if has_goal else 0) + 56 + (88 if drawer_open else 0)
+    steps_h = max(48, max(0, step_count) * 52 + 26)
+    cap = max(260, int(max_h * 0.78))
+    return max(210, min(cap, base + steps_h))
 
 
 def format_status_title(

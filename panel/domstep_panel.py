@@ -36,14 +36,14 @@ from panel_theme import (
 def run_panel(sock_path: Path) -> None:
     import gi
 
-    try:
-        import cairo
-    except Exception:
-        cairo = None
-
     gi.require_version("Gtk", "3.0")
     gi.require_version("Gdk", "3.0")
     from gi.repository import Gdk, GLib, Gtk, Pango
+    try:
+        gi.require_foreign("cairo")
+        import cairo
+    except Exception:
+        cairo = None
 
     class DomstepPanel:
         def __init__(self) -> None:
