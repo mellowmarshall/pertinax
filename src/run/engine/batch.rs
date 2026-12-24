@@ -45,26 +45,6 @@ struct ApprovedWeb {
     rep: StepReport,
 }
 
-fn empty_web_rep(index: usize, step: &Step) -> StepReport {
-    StepReport {
-        index,
-        verb: step.verb.as_str(),
-        outcome: None,
-        accepted_ref: None,
-        picker: None,
-        top_p: None,
-        margin: None,
-        pick_timing: None,
-        readback: None,
-        diff: None,
-        escalation: None,
-        latency_ms: 0,
-        ledger_error: None,
-        visual: None,
-        attempts: None,
-    }
-}
-
 impl Engine<'_> {
     pub(super) fn run_desktop_batch_step(&mut self, index: usize, steps: &[Step]) -> Vec<StepReport> {
         let Some(desktop) = self.desktop.clone() else {
@@ -137,7 +117,7 @@ impl Engine<'_> {
             Ok(s) => s,
             Err(h) => {
                 let ctx = StepCtx { pre_url: before_url, mode: Some(mode), bundle_id: self.policy.bundle_id.clone(), surface: Some("web_dom"), ..StepCtx::default() };
-                let mut rep = empty_web_rep(start_idx, &steps[0]);
+                let mut rep = StepReport::empty(start_idx, &steps[0]);
                 rep.latency_ms = t0.elapsed().as_millis() as u64;
                 rep.escalation = Some(self.web_halt_pkt(start_idx, &steps[0], h.reason, h.detail.unwrap_or_else(|| h.reason.as_str().into()), &ctx, None));
                 return vec![self.finish_web_record(&steps[0], rep, &ctx, Some(h.reason))];
@@ -193,7 +173,7 @@ impl Engine<'_> {
                 response: Some(resp.clone()),
                 ..StepCtx::default()
             };
-            let mut rep = empty_web_rep(idx, step);
+            let mut rep = StepReport::empty(idx, step);
             rep.picker = Some(picker_name.clone());
             rep.pick_timing = ctx.timing.clone();
 

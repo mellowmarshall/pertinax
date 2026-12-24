@@ -86,7 +86,7 @@ def run_panel(sock_path: Path) -> None:
             wx, wy, _ww, wh = self.workarea
             init_h = compute_panel_height(0, False, False, wh)
             self.geom = (wx, wy, PANEL_WIDTH, init_h)
-            self.cur_w, self.cur_h, self.target_h = PANEL_WIDTH, init_h, init_h
+            self.cur_h, self.target_h = init_h, init_h
             self.anchor_xy, self.max_panel_h = (wx, wy), wh
 
             provider = Gtk.CssProvider()
@@ -140,7 +140,7 @@ def run_panel(sock_path: Path) -> None:
             if not force and want == self.geom:
                 return
             self._resize_guard_until = time.monotonic() + 0.18
-            self.geom, self.cur_w, self.cur_h, self.anchor_xy = want, w, h, (x, y)
+            self.geom, self.cur_h, self.anchor_xy = want, h, (x, y)
             g = Gdk.Geometry()
             g.min_width = g.max_width = w
             g.min_height = g.max_height = h

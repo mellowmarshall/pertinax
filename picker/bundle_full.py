@@ -9,12 +9,11 @@ import torch
 import torch.nn as nn
 from transformers import AutoModelForSequenceClassification
 
+from bundle_integrity import file_sha256, valid_bundle_id
 from lora_bundle import (
     _HEX64_RE,
-    file_sha256,
     forward_logits,
     load_and_merge_lora_bundle,
-    valid_bundle_id,
 )
 from rocm_guard import patch_modernbert_triton, preserve_rope_fp32
 

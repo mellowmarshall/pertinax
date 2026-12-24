@@ -15,7 +15,9 @@ import torch
 import torch.nn as nn
 from transformers import AutoModel, AutoTokenizer
 
-from listwise_model import SERIALIZER_VERSION, apply_global_attn_override, file_sha256, strip_specials, valid_bundle_id
+from bundle_integrity import file_sha256, valid_bundle_id
+from gpu_backend import cast_module_dtype
+from listwise_model import SERIALIZER_VERSION, apply_global_attn_override, strip_specials
 from rocm_guard import preserve_rope_fp32
 from v5_format import format_v5_row
 
@@ -65,19 +67,7 @@ class PointwiseEttinPicker(nn.Module):
 
 
 def cast_pointwise_dtype(model: PointwiseEttinPicker, dtype: torch.dtype) -> None:
-    head_ids = {id(p) for m in (model.head_norm, model.scorer) for p in m.parameters()}
-    for p in model.parameters():
-        if id(p) in head_ids:
-            if p.is_floating_point() and p.dtype != torch.float32:
-                p.data = p.data.to(torch.float32)
-        elif p.is_floating_point() and p.dtype != dtype:
-            p.data = p.data.to(dtype)
-    for name, b in model.named_buffers():
-        if name.endswith("inv_freq"):
-            if b.is_floating_point() and b.dtype != torch.float32:
-                b.data = b.data.to(torch.float32)
-        elif b.is_floating_point() and b.dtype != dtype:
-            b.data = b.data.to(dtype)
+    cast_module_dtype(model, dtype, keep_fp32_modules=(model.head_norm, model.scorer))
 
 
 def cast_pointwise_fp16(model: PointwiseEttinPicker) -> None:

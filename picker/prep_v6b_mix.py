@@ -10,7 +10,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from candidate_norm import atomic_write_jsonl, default_train_dir
-from prep_v5_mix import _sha256_file
+from bundle_integrity import file_sha256
 from prep_v6_data import (
     DEV_BUCKETS, ROW_KEYS, _read_field, load_rows, norm_name, rival_label_flag, row_cands, row_targets, sealed_web_hosts, to_schema, zero_leak_audit,
 )
@@ -156,9 +156,9 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
     manifest = {
         "version": "v6b_mix", "seed": args.seed, "row_keys": list(MIX_KEYS),
         "recipe": {"weights": WEIGHTS, "other_role_mass_v6a_atomic": OTHER_ROLE_MASS, "role_share": {f"{a}>{b}": s for (a, b), s in ROLE_SHARE.items()}},
-        "input_rows": inputs, "input_sha256": {n: _sha256_file(norm / n) for n in (*SOURCES.values(), DEV_SOURCE, FIT_SOURCE)},
+        "input_rows": inputs, "input_sha256": {n: file_sha256(norm / n) for n in (*SOURCES.values(), DEV_SOURCE, FIT_SOURCE)},
         "dropped_nameless_gold_rows": dropped, "train": describe_train(train), "dev": describe_dev(dev),
-        "audit": counts, "fit_rows_excluded_for_sealed_hosts": excluded, "old_dev_hosts_shared_with_select": shared, "sha256": {n: _sha256_file(out / n) for n in (TRAIN_OUT, DEV_OUT)},
+        "audit": counts, "fit_rows_excluded_for_sealed_hosts": excluded, "old_dev_hosts_shared_with_select": shared, "sha256": {n: file_sha256(out / n) for n in (TRAIN_OUT, DEV_OUT)},
     }
     (out / MANIFEST_OUT).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     return manifest

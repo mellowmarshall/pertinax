@@ -25,8 +25,8 @@ from qwen_list_model import (
     order_key, pack_batch, read_rows, row_query, save_qwen_list_bundle,
 )
 from qwen_list_serve import Cascade, QwenListRunner, is_qwen_list_bundle, probabilities, route, teacher_probabilities
+from bundle_integrity import file_sha256
 from train_qwen_list import epoch_batches, loss_sum, make_example, microbatches
-from v5_ckpt import file_sha256
 
 BUTTONS = [f"button | Save | form {j} | enabled |" for j in range(32)]
 GUARD = contextlib.nullcontext

@@ -33,6 +33,8 @@ def is_pointwise_bundle(bundle_dir: Path | None) -> bool:
 
 
 class PointwiseRunner:
+    use_triton: bool = False
+
     def __init__(self, bundle_dir: Path, model_root: Path, device: str, use_gpu: bool) -> None:
         self.model, self.tok, self.specials, self.bundle_id = load_pointwise_bundle(bundle_dir, model_root)
         self.device = torch.device(device)

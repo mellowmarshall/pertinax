@@ -28,6 +28,8 @@ def relative_scores(logits: list[float]) -> tuple[list[float], list[float], floa
 
 
 class SetRunner:
+    use_triton: bool = False
+
     def __init__(
         self, bundle_dir: Path, model_root: Path, device: str, use_gpu: bool, pairs_per_chunk: int = PAIRS_PER_CHUNK,
         *, tight_buckets: bool = False,

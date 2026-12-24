@@ -11,7 +11,7 @@ fn stopped_readback() -> Readback {
     Readback { ok: false, user_stopped: true, error: Some("stopped by user".into()), ..Readback::default() }
 }
 
-fn sleep_interruptible(ms: u64) -> bool {
+pub(crate) fn sleep_interruptible_ms(ms: u64) -> bool {
     if crate::browse::overlay::panel::is_stopped() {
         return true;
     }
@@ -73,7 +73,7 @@ fn natural_fill(d: &mut dyn Driver, tab: &str, job: &Delivery<'_>, before_url: O
     let (Some(r), Some(val)) = (job.ref_id, job.value) else {
         return trusted(d, tab, job, before_url);
     };
-    if sleep_interruptible(jitter_range(140, 280)) {
+    if sleep_interruptible_ms(jitter_range(140, 280)) {
         return stopped_readback();
     }
     let click_rb = act::dispatch(
@@ -85,7 +85,7 @@ fn natural_fill(d: &mut dyn Driver, tab: &str, job: &Delivery<'_>, before_url: O
     if !click_rb.ok {
         return click_rb;
     }
-    if sleep_interruptible(jitter_range(70, 130)) {
+    if sleep_interruptible_ms(jitter_range(70, 130)) {
         return stopped_readback();
     }
     let existing_nonempty = match activate::focus_and_value(d, tab, r) {
@@ -141,7 +141,7 @@ pub fn send(d: &mut dyn Driver, tab: &str, job: &Delivery<'_>, before_url: Optio
     if job.natural && job.verb == Verb::Fill && job.ref_id.is_some() && natural_fillable(job.role) {
         return natural_fill(d, tab, job, before_url);
     }
-    if job.natural && sleep_interruptible(jitter_range(140, 280)) {
+    if job.natural && sleep_interruptible_ms(jitter_range(140, 280)) {
         return stopped_readback();
     }
     if let Some((r, v)) = job.fill_direct()

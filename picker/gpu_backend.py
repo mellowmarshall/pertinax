@@ -52,12 +52,22 @@ def prepare_cuda_runtime(device: torch.device | str) -> None:
     torch.backends.cuda.enable_math_sdp(True)
 
 
-def cast_module_dtype(model: nn.Module, dtype: torch.dtype) -> None:
+def cast_module_dtype(
+    model: nn.Module,
+    dtype: torch.dtype,
+    *,
+    keep_fp32_modules: tuple[nn.Module, ...] = (),
+    keep_fp32_params: tuple[nn.Parameter, ...] = (),
+) -> None:
+    fp32_param_ids = {id(p) for m in keep_fp32_modules for p in m.parameters()}
+    fp32_param_ids.update(id(p) for p in keep_fp32_params)
+    fp32_buf_ids = {id(b) for m in keep_fp32_modules for b in m.buffers()}
     for p in model.parameters():
-        if p.is_floating_point() and p.dtype != dtype:
-            p.data = p.data.to(dtype)
+        want = torch.float32 if id(p) in fp32_param_ids else dtype
+        if p.is_floating_point() and p.dtype != want:
+            p.data = p.data.to(want)
     for name, b in model.named_buffers():
-        want = torch.float32 if name.endswith("inv_freq") else dtype
+        want = torch.float32 if (id(b) in fp32_buf_ids or name.endswith("inv_freq")) else dtype
         if b.is_floating_point() and b.dtype != want:
             b.data = b.data.to(want)
 

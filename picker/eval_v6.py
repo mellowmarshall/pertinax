@@ -27,7 +27,8 @@ from gpu_backend import is_nvidia_cuda
 from rocm_guard import rocm_preflight
 from qwen_list_model import MAX_CANDIDATES, candidates_for, is_imdb, iter_rows, read_rows, row_query
 from qwen_list_serve import Cascade, QwenListRunner, Result, teacher_probabilities
-from v5_ckpt import atomic_write_text, file_sha256
+from bundle_integrity import file_sha256
+from v5_ckpt import atomic_write_text
 from v5_format import cand_role, compute_auroc, parse_cand_fields
 
 DEV_FILES = {

@@ -11,6 +11,7 @@ import safetensors
 import torch
 from transformers import AutoModel, AutoModelForSequenceClassification, AutoTokenizer
 
+from bundle_integrity import file_sha256
 from gpu_backend import (
     cast_module_dtype,
     configure_modernbert_gpu,
@@ -23,7 +24,6 @@ from listwise_model import (
     LISTWISE_MODEL_NAME,
     apply_global_attn_override,
     cast_listwise_dtype,
-    file_sha256,
     format_query,
     load_listwise_bundle,
     pack_batch,

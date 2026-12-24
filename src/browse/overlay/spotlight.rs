@@ -1,7 +1,7 @@
 use super::super::act::Driver;
-use super::control::HumanAction;
-use super::{Rect, scrub_text};
-use serde_json::{Value, json};
+use super::control::{HumanAction, parse_human_actions};
+use super::Rect;
+use serde_json::json;
 
 pub const SPOTLIGHT_JS: &str = r#"(_el, arg)=>{
   if(!arg||!arg.rect)return false;
@@ -209,28 +209,7 @@ pub fn poll_human_input(d: &mut dyn Driver, tab: &str) -> Option<HumanPoll> {
     let v = out.structured.as_ref()?.get("value")?;
     let auto_paused = v["auto_paused"].as_bool().unwrap_or(false);
     let idle_ms = v["idle_ms"].as_u64();
-    let human_actions = v
-        .get("human_actions")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|a| {
-                    let verb = a["verb"].as_str()?.trim().to_ascii_lowercase();
-                    if verb.is_empty() {
-                        return None;
-                    }
-                    Some(HumanAction {
-                        verb,
-                        role: scrub_text(a["role"].as_str().unwrap_or_default(), None, 32),
-                        name: scrub_text(a["name"].as_str().unwrap_or_default(), None, 80),
-                        ancestor: scrub_text(a["ancestor"].as_str().unwrap_or_default(), None, 80),
-                        ts_ms: a["ts_ms"].as_u64().unwrap_or(0),
-                    })
-                })
-                .take(20)
-                .collect()
-        })
-        .unwrap_or_default();
+    let human_actions = parse_human_actions(v);
     Some(HumanPoll { auto_paused, human_actions, idle_ms })
 }
 

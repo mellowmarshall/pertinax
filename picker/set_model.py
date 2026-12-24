@@ -17,8 +17,10 @@ import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint
 from transformers import AutoConfig, AutoModel, AutoModelForSequenceClassification, AutoTokenizer, PreTrainedTokenizerFast
 
+from bundle_integrity import file_sha256, valid_bundle_id
+from gpu_backend import cast_module_dtype
 from listwise_lora import LoRALinear, _merge_linear
-from listwise_model import SERIALIZER_VERSION, file_sha256, strip_specials, valid_bundle_id
+from listwise_model import SERIALIZER_VERSION, strip_specials
 from rocm_guard import preserve_rope_fp32
 from v5_format import format_v5_row
 
@@ -286,17 +288,7 @@ def head_modules(model: SetRerankerPicker) -> tuple[nn.Module, ...]:
 
 
 def cast_set_dtype(model: SetRerankerPicker, dtype: torch.dtype) -> None:
-    for p in model.encoder.parameters():
-        if p.is_floating_point() and p.dtype != dtype:
-            p.data = p.data.to(dtype)
-    for name, b in model.encoder.named_buffers():
-        want = torch.float32 if name.endswith("inv_freq") else dtype
-        if b.is_floating_point() and b.dtype != want:
-            b.data = b.data.to(want)
-    for mod in head_modules(model):
-        mod.float()
-    model.none_vec.data = model.none_vec.data.float()
-    model.none_logit.data = model.none_logit.data.float()
+    cast_module_dtype(model, dtype, keep_fp32_modules=head_modules(model), keep_fp32_params=(model.none_vec, model.none_logit))
 
 
 def cast_set_fp16(model: SetRerankerPicker) -> None:

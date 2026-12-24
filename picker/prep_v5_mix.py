@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import random
 import sys
@@ -54,12 +53,7 @@ def _web_hosts(rows: list[dict[str, Any]]) -> set[str]:
     return out
 
 
-def _sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
+from bundle_integrity import file_sha256
 
 
 def _load(path: Path) -> list[dict[str, Any]]:
@@ -365,9 +359,9 @@ def main() -> None:
         "audit": audit,
         "certify_v2_clean": cert_stats,
         "sha256": {
-            tr_path.name: _sha256_file(tr_path),
-            dv_path.name: _sha256_file(dv_path),
-            cert_clean_path.name: _sha256_file(cert_clean_path),
+            tr_path.name: file_sha256(tr_path),
+            dv_path.name: file_sha256(dv_path),
+            cert_clean_path.name: file_sha256(cert_clean_path),
         },
     }
     man_path = norm / "v5_manifest.json"

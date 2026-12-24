@@ -17,16 +17,11 @@ import torch.nn as nn
 import torch.nn.functional as F
 from transformers import AutoModelForSequenceClassification
 
+from bundle_integrity import file_sha256, valid_bundle_id
 from rocm_guard import patch_modernbert_triton, preserve_rope_fp32
 
 SERIALIZER_VERSION = 1
-_RESERVED_IDS = {"current", "previous", "promotions_frozen"}
-_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _HEX64_RE = re.compile(r"^[0-9a-fA-F]{64}$")
-
-
-def valid_bundle_id(bundle_id: str) -> bool:
-    return bool(_ID_RE.match(bundle_id)) and bundle_id not in _RESERVED_IDS
 
 
 class LoRALinear(nn.Module):
@@ -99,14 +94,6 @@ def load_lora_state(model: nn.Module, adapter_path: Path) -> int:
             raise ValueError(f"Shape mismatch for {name}: {tuple(tensor.shape)} vs {tuple(params[name].shape)}")
         params[name].data.copy_(tensor.to(device=params[name].device, dtype=params[name].dtype))
     return len(tensors)
-
-
-def file_sha256(path: Path) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
 
 
 def write_sha256_manifest(bundle_dir: Path) -> Path:

@@ -203,7 +203,6 @@ window, window.background {
     background-color: rgba(11, 13, 18, 0.96);
     border-top: 1px solid rgba(255, 255, 255, 0.10);
 }
-.ds-drawer-title { font-size: 12.5px; font-weight: 600; color: #CBD5E1; }
 .ds-entry {
     background-color: rgba(255, 255, 255, 0.06);
     color: #F8FAFC;
@@ -466,13 +465,3 @@ def format_status_badge(
         else:
             cur = min(total, done_cnt + 1)
     return format_status_badge_from_progress(st, cur, total, dots)
-
-
-def format_status_title(
-    status: str,
-    steps: list[dict[str, Any]],
-    dots: int,
-    active_index: int | None = None,
-) -> tuple[str, str]:
-    st, pill, prog = format_status_badge(status, steps, dots, active_index)
-    return (st, f"{pill} · {prog}" if prog else pill)

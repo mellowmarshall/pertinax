@@ -30,33 +30,33 @@ class BatchPickRequest(BaseModel):
     mode: Literal["gte", "laya", "auto", "listwise"] = "auto"
 
 
-def _expand_items(req: BatchPickRequest) -> tuple[list[tuple[str, list[str], str | None]], list[dict]]:
+def _parse_requests(req: BatchPickRequest) -> tuple[list[tuple[str, list[str], str | None]], list[PickRequest]]:
     from pick_service import Candidate, PickRequest
 
     if req.items is not None:
-        parsed_reqs = [PickRequest.model_validate(item) for item in req.items]
-        tuples = [(r.query, [c.text for c in r.candidates], r.verb) for r in parsed_reqs]
-        raw_reqs = [r.model_dump() for r in parsed_reqs]
-        return tuples, raw_reqs
+        parsed = [PickRequest.model_validate(item) for item in req.items]
+        return [(r.query, [c.text for c in r.candidates], r.verb) for r in parsed], parsed
     cands = [Candidate.model_validate(c) for c in req.candidates]
     cand_texts = [c.text for c in cands]
     tuples = [(q.query, cand_texts, q.verb) for q in req.queries]
-    raw_reqs = [
-        {"query": q.query, "candidates": [c.model_dump() for c in cands], "mode": req.mode, "verb": q.verb}
-        for q in req.queries
-    ]
-    return tuples, raw_reqs
+    parsed = [PickRequest(query=q.query, candidates=cands, mode=req.mode, verb=q.verb) for q in req.queries]
+    return tuples, parsed
 
 
 def pick_batch(engine: PickerEngine, req: BatchPickRequest) -> dict:
-    from pick_service import PickRequest, PickerBusyError, PickerUnavailableError
+    from pick_service import Candidate, PickRequest, PickerBusyError, PickerUnavailableError
 
     t0 = time.perf_counter()
-    tuples, raw_reqs = _expand_items(req)
-    if not tuples:
-        return {"results": [], "model": engine.primary_name, "latency_ms": 0.0}
-
-    if engine.listwise is not None and hasattr(engine.listwise, "score_batch") and req.mode != "laya":
+    use_fast = engine.listwise is not None and hasattr(engine.listwise, "score_batch") and req.mode != "laya"
+    if use_fast:
+        if req.items is not None:
+            parsed = [PickRequest.model_validate(item) for item in req.items]
+            tuples = [(r.query, [c.text for c in r.candidates], r.verb) for r in parsed]
+        else:
+            cand_texts = [Candidate.model_validate(c).text for c in req.candidates]
+            tuples = [(q.query, cand_texts, q.verb) for q in req.queries]
+        if not tuples:
+            return {"results": [], "model": engine.primary_name, "latency_ms": 0.0}
         try:
             scored = engine.listwise.score_batch(tuples, engine._gpu_guard)
         except (PickerBusyError, PickerUnavailableError):
@@ -79,7 +79,10 @@ def pick_batch(engine: PickerEngine, req: BatchPickRequest) -> dict:
         ]
         return {"results": results, "model": engine.primary_name, "latency_ms": round(total_ms, 3)}
 
-    results = [engine.pick(PickRequest.model_validate(raw)) for raw in raw_reqs]
+    tuples, parsed_reqs = _parse_requests(req)
+    if not tuples:
+        return {"results": [], "model": engine.primary_name, "latency_ms": 0.0}
+    results = [engine.pick(r) for r in parsed_reqs]
     total_ms = (time.perf_counter() - t0) * 1000.0
     return {"results": results, "model": engine.primary_name, "latency_ms": round(total_ms, 3)}
 

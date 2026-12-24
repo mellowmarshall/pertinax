@@ -12,7 +12,8 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from candidate_norm import atomic_write_jsonl, default_train_dir
-from prep_v5_mix import _audit_leakage, _build_certify_v2_clean, _clean_row, _load, _sha256_file
+from bundle_integrity import file_sha256
+from prep_v5_mix import _audit_leakage, _build_certify_v2_clean, _clean_row, _load
 from prep_weblinx import host_keys
 from v5_format import compute_auroc, extract_verb_and_clean_query, is_absent_leak, parse_cand_fields
 
@@ -419,7 +420,7 @@ def main() -> None:
 
     v5 = json.loads((norm / "v5_manifest.json").read_text(encoding="utf-8"))
     sources = ("v5_train.jsonl", "v5_dev_val.jsonl", "mind2web_val.jsonl", *CLEAN_SPLITS)
-    source_sha = {name: _sha256_file(norm / name) for name in sources}
+    source_sha = {name: file_sha256(norm / name) for name in sources}
     for name in ("v5_train.jsonl", "v5_dev_val.jsonl"):
         if source_sha[name] != v5["sha256"][name]:
             raise RuntimeError(f"{name} does not match v5_manifest.json")
@@ -455,7 +456,7 @@ def main() -> None:
         "dev_absent_audit": absent_audit(dev),
         "clean_splits": clean,
         "audit": audit,
-        "sha256": {n: _sha256_file(out / n) for n in ("v6a_train.jsonl", "v6_dev_val.jsonl", *CLEAN_SPLITS.values())},
+        "sha256": {n: file_sha256(out / n) for n in ("v6a_train.jsonl", "v6_dev_val.jsonl", *CLEAN_SPLITS.values())},
     }
     (out / "v6a_manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(manifest, indent=2))

@@ -188,7 +188,8 @@ class TestListwise(unittest.TestCase):
         import contextlib
         import safetensors.torch as st
         from transformers import AutoModelForSequenceClassification
-        from listwise_model import HYBRID_MODEL_NAME, file_sha256
+        from bundle_integrity import file_sha256
+        from listwise_model import HYBRID_MODEL_NAME
         from listwise_serve import ListwiseRunner, is_listwise_bundle
 
         gte_base = self.model_root / "gte-reranker-modernbert-base"

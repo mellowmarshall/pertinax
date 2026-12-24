@@ -18,7 +18,7 @@ from torch import nn
 from torch.nn import functional as F
 from transformers import AutoTokenizer, Qwen3Model
 
-from v5_ckpt import file_sha256
+from bundle_integrity import file_sha256
 from v5_format import extract_verb_and_clean_query
 
 QWEN_LIST_MODEL_NAME = "qwen3-listwise-qw-v1"

@@ -1,9 +1,9 @@
 use super::gnome::{DesktopWindow, GnomeDesktop};
-use super::step::{app_url, desktop_mode};
+use super::step::{app_url, build_packet, desktop_mode};
 use crate::dom::candidates::{Candidate, picker_query};
 use crate::dom::diff::Outcome;
 use crate::grammar::step::{Step, Surface, TargetSpec, Verb};
-use crate::handoff::packet::{self, HintEncoder, Packet, PacketInput};
+use crate::handoff::packet::HintEncoder;
 use crate::ledger::writer::Ledger;
 use crate::pick::gate::{self, Mode, Verdict};
 use crate::pick::lexical;
@@ -29,60 +29,6 @@ pub fn batchable_desktop_len(steps: &[Step]) -> usize {
         }
     }
     if n >= 2 { n } else { 0 }
-}
-
-fn empty_report(index: usize, step: &Step) -> StepReport {
-    StepReport {
-        index,
-        verb: step.verb.as_str(),
-        outcome: None,
-        accepted_ref: None,
-        picker: None,
-        top_p: None,
-        margin: None,
-        pick_timing: None,
-        readback: None,
-        diff: None,
-        escalation: None,
-        latency_ms: 0,
-        ledger_error: None,
-        visual: None,
-        attempts: None,
-    }
-}
-
-fn build_pkt(
-    run_id: &str,
-    index: usize,
-    reason: Reason,
-    step: &Step,
-    detail: String,
-    origin: &str,
-    tab_label: &str,
-    ctx: &StepCtx,
-    would_pick: Option<gate::Pick>,
-    hints: &dyn HintEncoder,
-) -> Packet {
-    let target = step.target.as_ref();
-    packet::build(
-        PacketInput {
-            run_id,
-            step_index: index,
-            reason,
-            verb: step.verb.as_str(),
-            query: target.and_then(TargetSpec::query_text),
-            within: target.and_then(TargetSpec::within),
-            detail: Some(detail),
-            page_text: None,
-            url: Some(origin),
-            tab: tab_label,
-            candidates: &ctx.candidates,
-            probs: &ctx.probs,
-            would_pick,
-            opaque: &[],
-        },
-        hints,
-    )
 }
 
 fn finalize_record(
@@ -145,9 +91,9 @@ pub fn run_desktop_batch(mut exec: DesktopBatchExec<'_>, steps: &[Step]) -> Vec<
         Ok(s) => s,
         Err(e) => {
             let ctx = base_ctx();
-            let mut rep = empty_report(exec.start_idx, &steps[0]);
+            let mut rep = StepReport::empty(exec.start_idx, &steps[0]);
             rep.latency_ms = t0.elapsed().as_millis() as u64;
-            rep.escalation = Some(build_pkt(exec.run_id, exec.start_idx, Reason::ToolError, &steps[0], e, &origin, &tab_label, &ctx, None, exec.hints));
+            rep.escalation = Some(build_packet(exec.run_id, exec.start_idx, Reason::ToolError, &steps[0], e, &origin, &tab_label, &ctx, None, exec.hints));
             return vec![finalize_record(exec.run_id, &steps[0], mode, rep, &ctx, Some(Reason::ToolError), &mut exec.ledger)];
         }
     };
@@ -155,9 +101,9 @@ pub fn run_desktop_batch(mut exec: DesktopBatchExec<'_>, steps: &[Step]) -> Vec<
     let mut cands: Vec<Candidate> = snap.candidates;
     if cands.is_empty() {
         let ctx = base_ctx();
-        let mut rep = empty_report(exec.start_idx, &steps[0]);
+        let mut rep = StepReport::empty(exec.start_idx, &steps[0]);
         rep.latency_ms = t0.elapsed().as_millis() as u64;
-        rep.escalation = Some(build_pkt(exec.run_id, exec.start_idx, Reason::NoCandidate, &steps[0], "no AT-SPI candidates".into(), &origin, &tab_label, &ctx, None, exec.hints));
+        rep.escalation = Some(build_packet(exec.run_id, exec.start_idx, Reason::NoCandidate, &steps[0], "no AT-SPI candidates".into(), &origin, &tab_label, &ctx, None, exec.hints));
         return vec![finalize_record(exec.run_id, &steps[0], mode, rep, &ctx, Some(Reason::NoCandidate), &mut exec.ledger)];
     }
 
@@ -182,9 +128,9 @@ pub fn run_desktop_batch(mut exec: DesktopBatchExec<'_>, steps: &[Step]) -> Vec<
         Err(e) => {
             let mut ctx = base_ctx();
             ctx.candidates = cands;
-            let mut rep = empty_report(exec.start_idx, &steps[0]);
+            let mut rep = StepReport::empty(exec.start_idx, &steps[0]);
             rep.latency_ms = t0.elapsed().as_millis() as u64;
-            rep.escalation = Some(build_pkt(exec.run_id, exec.start_idx, Reason::ToolError, &steps[0], format!("picker batch unavailable: {e}"), &origin, &tab_label, &ctx, None, exec.hints));
+            rep.escalation = Some(build_packet(exec.run_id, exec.start_idx, Reason::ToolError, &steps[0], format!("picker batch unavailable: {e}"), &origin, &tab_label, &ctx, None, exec.hints));
             return vec![finalize_record(exec.run_id, &steps[0], mode, rep, &ctx, Some(Reason::ToolError), &mut exec.ledger)];
         }
     };
@@ -202,13 +148,13 @@ pub fn run_desktop_batch(mut exec: DesktopBatchExec<'_>, steps: &[Step]) -> Vec<
         ctx.timing = Some(PickTiming { wall_ms: batch_wall_ms / steps.len() as f64, model_ms: resp.latency_ms });
         ctx.response = Some(resp.clone());
 
-        let mut rep = empty_report(step_idx, step);
+        let mut rep = StepReport::empty(step_idx, step);
         rep.picker = Some(picker_name.clone());
         rep.pick_timing = ctx.timing.clone();
 
         let value = step.value.as_ref().and_then(|v| v.resolve());
         if step.verb.needs_value() && value.is_none() {
-            rep.escalation = Some(build_pkt(exec.run_id, step_idx, Reason::NeedsValue, step, "step has no value".into(), &origin, &tab_label, &ctx, None, exec.hints));
+            rep.escalation = Some(build_packet(exec.run_id, step_idx, Reason::NeedsValue, step, "step has no value".into(), &origin, &tab_label, &ctx, None, exec.hints));
             halted_tail = Some((rep, ctx, Reason::NeedsValue, pos));
             break;
         }
@@ -223,22 +169,22 @@ pub fn run_desktop_batch(mut exec: DesktopBatchExec<'_>, steps: &[Step]) -> Vec<
         if !v.accept {
             let r = v.reason.unwrap_or(Reason::LowScore);
             let msg = v.detail.unwrap_or_else(|| r.as_str().into());
-            rep.escalation = Some(build_pkt(exec.run_id, step_idx, r, step, msg, &origin, &tab_label, &ctx, v.would_pick, exec.hints));
+            rep.escalation = Some(build_packet(exec.run_id, step_idx, r, step, msg, &origin, &tab_label, &ctx, v.would_pick, exec.hints));
             halted_tail = Some((rep, ctx, r, pos));
             break;
         }
         if mode != Mode::AutoAccept {
-            rep.escalation = Some(build_pkt(exec.run_id, step_idx, Reason::ShadowHold, step, "shadow mode: desktop pick held".into(), &origin, &tab_label, &ctx, v.would_pick, exec.hints));
+            rep.escalation = Some(build_packet(exec.run_id, step_idx, Reason::ShadowHold, step, "shadow mode: desktop pick held".into(), &origin, &tab_label, &ctx, v.would_pick, exec.hints));
             halted_tail = Some((rep, ctx, Reason::ShadowHold, pos));
             break;
         }
         let Some(pick) = v.would_pick.as_ref() else {
-            rep.escalation = Some(build_pkt(exec.run_id, step_idx, Reason::NoCandidate, step, "desktop target not found".into(), &origin, &tab_label, &ctx, None, exec.hints));
+            rep.escalation = Some(build_packet(exec.run_id, step_idx, Reason::NoCandidate, step, "desktop target not found".into(), &origin, &tab_label, &ctx, None, exec.hints));
             halted_tail = Some((rep, ctx, Reason::NoCandidate, pos));
             break;
         };
         let Some(cand) = cands.iter().find(|c| c.id == pick.id) else {
-            rep.escalation = Some(build_pkt(exec.run_id, step_idx, Reason::NoCandidate, step, "desktop target not found".into(), &origin, &tab_label, &ctx, v.would_pick, exec.hints));
+            rep.escalation = Some(build_packet(exec.run_id, step_idx, Reason::NoCandidate, step, "desktop target not found".into(), &origin, &tab_label, &ctx, v.would_pick, exec.hints));
             halted_tail = Some((rep, ctx, Reason::NoCandidate, pos));
             break;
         };
@@ -247,7 +193,7 @@ pub fn run_desktop_batch(mut exec: DesktopBatchExec<'_>, steps: &[Step]) -> Vec<
         let ct = confirm::Target { name: &cand.name, role: &cand.role, ancestor: &cand.ancestor, state: &cand.state };
         if let Some(hit) = confirm::check(step.verb, ask, Some(ct)) {
             ctx.confirm_source = Some(hit.source);
-            rep.escalation = Some(build_pkt(exec.run_id, step_idx, Reason::ConfirmRequired, step, format!("{} matched `{}`", hit.source, hit.term), &origin, &tab_label, &ctx, v.would_pick, exec.hints));
+            rep.escalation = Some(build_packet(exec.run_id, step_idx, Reason::ConfirmRequired, step, format!("{} matched `{}`", hit.source, hit.term), &origin, &tab_label, &ctx, v.would_pick, exec.hints));
             halted_tail = Some((rep, ctx, Reason::ConfirmRequired, pos));
             break;
         }
@@ -261,7 +207,7 @@ pub fn run_desktop_batch(mut exec: DesktopBatchExec<'_>, steps: &[Step]) -> Vec<
         if crate::browse::overlay::panel::is_stopped() {
             if let Some(mut first) = approved.into_iter().next() {
                 first.rep.latency_ms = t0.elapsed().as_millis() as u64;
-                first.rep.escalation = Some(build_pkt(exec.run_id, first.idx, Reason::UserStopped, &steps[first.step_pos], "stopped by user".into(), &origin, &tab_label, &first.ctx, None, exec.hints));
+                first.rep.escalation = Some(build_packet(exec.run_id, first.idx, Reason::UserStopped, &steps[first.step_pos], "stopped by user".into(), &origin, &tab_label, &first.ctx, None, exec.hints));
                 out.push(finalize_record(exec.run_id, &steps[first.step_pos], mode, first.rep, &first.ctx, Some(Reason::UserStopped), &mut exec.ledger));
             }
             return out;
@@ -290,7 +236,7 @@ pub fn run_desktop_batch(mut exec: DesktopBatchExec<'_>, steps: &[Step]) -> Vec<
                         p.rep.outcome = Some(Outcome::Changed);
                         out.push(finalize_record(exec.run_id, &steps[p.step_pos], mode, p.rep, &p.ctx, None, &mut exec.ledger));
                     } else {
-                        p.rep.escalation = Some(build_pkt(exec.run_id, p.idx, Reason::ToolError, &steps[p.step_pos], err_msg.clone(), &origin, &tab_label, &p.ctx, None, exec.hints));
+                        p.rep.escalation = Some(build_packet(exec.run_id, p.idx, Reason::ToolError, &steps[p.step_pos], err_msg.clone(), &origin, &tab_label, &p.ctx, None, exec.hints));
                         out.push(finalize_record(exec.run_id, &steps[p.step_pos], mode, p.rep, &p.ctx, Some(Reason::ToolError), &mut exec.ledger));
                         return out;
                     }
@@ -299,7 +245,7 @@ pub fn run_desktop_batch(mut exec: DesktopBatchExec<'_>, steps: &[Step]) -> Vec<
             Err(e) => {
                 if let Some(mut first) = approved.into_iter().next() {
                     first.rep.latency_ms = total_ms;
-                    first.rep.escalation = Some(build_pkt(exec.run_id, first.idx, Reason::ToolError, &steps[first.step_pos], e, &origin, &tab_label, &first.ctx, None, exec.hints));
+                    first.rep.escalation = Some(build_packet(exec.run_id, first.idx, Reason::ToolError, &steps[first.step_pos], e, &origin, &tab_label, &first.ctx, None, exec.hints));
                     out.push(finalize_record(exec.run_id, &steps[first.step_pos], mode, first.rep, &first.ctx, Some(Reason::ToolError), &mut exec.ledger));
                     return out;
                 }

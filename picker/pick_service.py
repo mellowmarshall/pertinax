@@ -21,7 +21,9 @@ from pydantic import BaseModel, Field
 from transformers import AutoModel, AutoModelForSequenceClassification, AutoTokenizer
 
 from bundle_full import load_bundle
+from candidate_norm import default_model_dir
 from gpu_backend import cast_module_dtype, configure_modernbert_gpu, gpu_serve_dtype, prepare_cuda_runtime, serve_health_info, uses_rocm_triton
+from listwise_model import strip_specials
 from listwise_serve import ListwiseRunner, is_listwise_bundle
 from lora_bundle import resolve_bundle_dir
 from pick_batch import register_batch_route
@@ -65,21 +67,6 @@ class PickRequest(BaseModel):
     verb: str | None = Field(default=None, max_length=32)
 
 
-def _default_model_dir() -> Path:
-    env_dir = os.getenv("DOMSTEP_MODEL_DIR", "").strip()
-    if env_dir:
-        return Path(env_dir)
-    return Path(__file__).resolve().parent.parent / "models"
-
-
-def _strip_special_tokens(text: str, specials: tuple[str, ...]) -> str:
-    out = text
-    for tok in specials:
-        if tok in out:
-            out = out.replace(tok, " ")
-    return out
-
-
 class PickerEngine:
     def __init__(
         self,
@@ -101,23 +88,25 @@ class PickerEngine:
         self.max_length = max_length
         self.gte_name = "gte-reranker-modernbert-base"
         self.laya_name = "laya-browser"
-        self.default_mode = "gte"
         self.last_error: str | None = None
         self.bundle_id: str | None = None
         self.bundle_mode: str | None = None
         self.listwise: ListwiseRunner | None = None
         self.primary_name = self.gte_name
 
-        model_root = _default_model_dir()
+        model_root = default_model_dir()
         gte_path = gte_dir or Path(os.getenv("DOMSTEP_GTE_DIR") or (model_root / self.gte_name))
         laya_path = laya_dir or Path(os.getenv("DOMSTEP_LAYA_DIR") or (model_root / self.laya_name))
         active_bundle = self.bundle_dir = bundle_dir if bundle_dir is not None else resolve_bundle_dir()
 
-        if is_listwise_bundle(active_bundle) or is_pointwise_bundle(active_bundle) or is_set_bundle(active_bundle):
+        lw_bundle = is_listwise_bundle(active_bundle)
+        pw_bundle = not lw_bundle and is_pointwise_bundle(active_bundle)
+        set_bundle = not lw_bundle and not pw_bundle and is_set_bundle(active_bundle)
+        if lw_bundle or pw_bundle or set_bundle:
             assert active_bundle is not None
-            if is_listwise_bundle(active_bundle):
+            if lw_bundle:
                 self.listwise = ListwiseRunner(active_bundle, model_root, device, self.use_gpu)
-            elif is_pointwise_bundle(active_bundle):
+            elif pw_bundle:
                 self.listwise = PointwiseRunner(active_bundle, model_root, device, self.use_gpu)
             else:
                 dev = torch.device(device)
@@ -129,7 +118,6 @@ class PickerEngine:
             self.bundle_id = self.listwise.bundle_id
             self.bundle_mode = self.listwise.bundle_mode
             self.primary_name = self.listwise.model_name
-            self.default_mode = self.listwise.bundle_mode
             self.serve_dtype = getattr(self.listwise, "serve_dtype", self.serve_dtype)
             self.backend = getattr(self.listwise, "backend", self.backend)
             self.gte_tok = None
@@ -222,8 +210,8 @@ class PickerEngine:
 
     @torch.inference_mode()
     def _score_gte(self, query: str, candidates: list[Candidate]) -> tuple[list[float], list[float], float]:
-        clean_q = _strip_special_tokens(query, self._gte_specials)
-        clean_pairs = [[clean_q, _strip_special_tokens(c.text, self._gte_specials)] for c in candidates]
+        clean_q = strip_specials(query, self._gte_specials)
+        clean_pairs = [[clean_q, strip_specials(c.text, self._gte_specials)] for c in candidates]
         logit_chunks: list[torch.Tensor] = []
         for start in range(0, len(clean_pairs), GTE_BATCH_SIZE):
             batch_pairs = clean_pairs[start : start + GTE_BATCH_SIZE]
@@ -262,11 +250,11 @@ class PickerEngine:
 
     def _laya_sequence(self, query: str, candidates: list[Candidate]) -> tuple[list[int], list[int]]:
         assert self.laya_model is not None and self.laya_tok is not None
-        clean_q = _strip_special_tokens(query, self._laya_specials)
+        clean_q = strip_specials(query, self._laya_specials)
         question = {
             "type": "choice",
             "criteria": {
-                str(i + 1): _strip_special_tokens(c.text, self._laya_specials)
+                str(i + 1): strip_specials(c.text, self._laya_specials)
                 for i, c in enumerate(candidates)
             },
             "instructions": {
@@ -369,50 +357,22 @@ class PickerEngine:
 
     def pick(self, req: PickRequest) -> dict:
         t0 = time.perf_counter()
-        if self.listwise is not None:
-            if req.mode == "laya":
-                self.last_error = "laya_not_loaded"
-                raise PickerUnavailableError("laya-browser model is not loaded")
-            if not req.candidates:
-                return {
-                    "scores": [],
-                    "logits": [],
-                    "abstention": 1.0,
-                    "model": self.primary_name,
-                    "latency_ms": 0.0,
-                }
-            try:
+        if req.mode == "laya" and (self.listwise is not None or self.laya_model is None):
+            self.last_error = "laya_not_loaded"
+            raise PickerUnavailableError("laya-browser model is not loaded")
+        model_name = (
+            self.primary_name
+            if self.listwise is not None
+            else (self.laya_name if req.mode == "laya" else self.gte_name)
+        )
+        if not req.candidates:
+            return {"scores": [], "logits": [], "abstention": 1.0, "model": model_name, "latency_ms": 0.0}
+        try:
+            if self.listwise is not None:
                 scores, logits, abstention = self.listwise.score(
                     req.query, [c.text for c in req.candidates], req.verb, self._gpu_guard
                 )
-            except (PickerBusyError, PickerUnavailableError):
-                raise
-            except RuntimeError as exc:
-                self.last_error = f"{type(exc).__name__}: {exc}"
-                print(f"[picker] inference error: {self.last_error}", file=sys.stderr, flush=True)
-                raise PickerUnavailableError("inference failed") from exc
-            elapsed_ms = (time.perf_counter() - t0) * 1000.0
-            return {
-                "scores": scores,
-                "logits": logits,
-                "abstention": abstention,
-                "model": self.primary_name,
-                "latency_ms": round(elapsed_ms, 3),
-            }
-        if req.mode == "laya" and self.laya_model is None:
-            self.last_error = "laya_not_loaded"
-            raise PickerUnavailableError("laya-browser model is not loaded")
-        model_name = self.laya_name if req.mode == "laya" else self.gte_name
-        if not req.candidates:
-            return {
-                "scores": [],
-                "logits": [],
-                "abstention": 1.0,
-                "model": model_name,
-                "latency_ms": 0.0,
-            }
-        try:
-            if req.mode == "gte":
+            elif req.mode == "gte":
                 scores, logits, abstention = self._score_gte(req.query, req.candidates)
             elif req.mode == "laya":
                 scores, logits, abstention = self._score_laya(req.query, req.candidates)
@@ -424,7 +384,6 @@ class PickerEngine:
             self.last_error = f"{type(exc).__name__}: {exc}"
             print(f"[picker] inference error: {self.last_error}", file=sys.stderr, flush=True)
             raise PickerUnavailableError("inference failed") from exc
-
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         return {
             "scores": scores,

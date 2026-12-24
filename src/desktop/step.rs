@@ -58,7 +58,7 @@ fn snapshot_changed(before: &DesktopSnapshot, after: &DesktopSnapshot) -> bool {
         .any(|(b, a)| b.role != a.role || b.name != a.name || b.value != a.value || b.state != a.state)
 }
 
-fn build_packet(
+pub(super) fn build_packet(
     run_id: &str,
     index: usize,
     reason: Reason,
@@ -191,23 +191,7 @@ pub fn run_desktop_step<'v, 't>(
         surface: Some("desktop_atspi"),
         ..StepCtx::default()
     };
-    let mut rep = StepReport {
-        index: exec.index,
-        verb: step.verb.as_str(),
-        outcome: None,
-        accepted_ref: None,
-        picker: None,
-        top_p: None,
-        margin: None,
-        pick_timing: None,
-        readback: None,
-        diff: None,
-        escalation: None,
-        latency_ms: 0,
-        ledger_error: None,
-        visual: None,
-        attempts: None,
-    };
+    let mut rep = StepReport::empty(exec.index, step);
 
     if let Some(h) = pre_snapshot_confirm(step) {
         ctx.confirm_source = h.confirm_source;
