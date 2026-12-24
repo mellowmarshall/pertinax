@@ -2,16 +2,18 @@ use serde_json::{Value, json};
 
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
 
+pub const SERVER_INSTRUCTIONS: &str = "Use Pertinax (local GPU picker) in batched plans: (1) call web_overlay(state=\"planning\", goal=..., tasks=[...]) before acting; (2) batch multiple {text, role?, within?} query steps per computer_run or web_run call with task set so actions nest as subtasks (pass snapshot refs like \"e12\" only to disambiguate or recover after an escalation, not in 1-step observe-click loops); (3) call web_overlay(state=\"done\") and pass close_tab=true when finished.";
+
 fn target_schema() -> Value {
     json!({
-        "description": "A snapshot ref like \"e12\", or a query {text, role?, within?}",
+        "description": "Preferred: query object {text, role?, within?} routed through the local Pertinax GPU picker (~150-300ms). Pass a snapshot ref string like \"e12\" only to disambiguate or recover after an escalation.",
         "anyOf": [
-            {"type": "string"},
             {"type": "object", "properties": {
                 "text": {"type": "string"},
                 "role": {"type": "string"},
                 "within": {"type": "string", "description": "Heading or landmark the target sits under; required to disambiguate duplicate role+name"}
-            }, "required": ["text"]}
+            }, "required": ["text"]},
+            {"type": "string", "description": "Snapshot ref like \"e12\"; use only after an escalation"}
         ]
     })
 }
@@ -64,12 +66,12 @@ pub fn tools() -> Value {
     json!([
         {
             "name": "computer_run",
-            "description": "Unified computer-use loop routing automatically across Chrome DOM (W2_Ettin), native Linux desktop AT-SPI (GNOME/AT-SPI + W2_Ettin), and DeskDive visual fallback (Dexter + VLX) within one plan. Declare top-level tasks once via web_overlay(state=\"planning\", goal=..., tasks=[...]), pass task on each computer_run call so actions nest as subtasks under that task without changing the top-level counter, batch multiple steps per call, and call web_overlay(state=\"done\") when finished. Actions auto-wait for DOM settle; avoid fixed sleeps.",
+            "description": "Unified computer-use loop routing automatically across Chrome DOM (Pertinax GPU picker), native Linux desktop AT-SPI (GNOME/AT-SPI + Pertinax), and DeskDive visual fallback within one plan. Always declare top-level tasks first via web_overlay(state=\"planning\", goal=..., tasks=[...]), pass task on each computer_run call so actions nest as subtasks under that task without changing the top-level counter, batch multiple {text, role?, within?} query steps per call (use snapshot refs like \"e12\" only after an escalation), and call web_overlay(state=\"done\") when finished. Actions auto-wait for DOM settle; avoid fixed sleeps.",
             "inputSchema": {"type": "object", "properties": unified_props, "required": ["steps"]}
         },
         {
             "name": "computer_observe",
-            "description": "Observe either a live browser tab/URL (returns accessibility snapshot and tab id; web URLs only) or active desktop windows (and optional AT-SPI elements for `app`) via GNOME/AT-SPI.",
+            "description": "Observe either a live browser tab/URL (returns accessibility snapshot and tab id; web URLs only) or active desktop windows (and optional AT-SPI elements for `app`) via GNOME/AT-SPI. Use for initial inspection or after an escalation — do not run 1-step observe -> click ref -> observe loops.",
             "inputSchema": {"type": "object", "properties": {
                 "app": {"type": "string", "description": "Optional app name/title to snapshot AT-SPI elements for"},
                 "tab": {"type": "string", "description": "Existing browse tab id to snapshot"},
@@ -82,7 +84,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "web_run",
-            "description": "Run deterministic DOM steps in the user's browser through browse. Declare top-level tasks once via web_overlay(state=\"planning\", goal=..., tasks=[...]), pass task on each call so actions nest as subtasks, and batch multiple steps per call. Stops at the first step that needs a decision and returns a versioned handoff packet. Auto-accept only applies to origins also listed in DOMSTEP_ALLOW_ORIGINS.",
+            "description": "Run deterministic DOM steps in the user's browser through browse. Always declare top-level tasks first via web_overlay(state=\"planning\", goal=..., tasks=[...]), pass task on each call so actions nest as subtasks, and batch multiple {text, role?, within?} Pertinax query steps per call (use snapshot refs like \"e12\" only after an escalation). Stops at the first step that needs a decision and returns a versioned handoff packet. Auto-accept only applies to origins also listed in DOMSTEP_ALLOW_ORIGINS.",
             "inputSchema": {"type": "object", "properties": run_props, "required": ["steps"]}
         },
         {
@@ -151,5 +153,9 @@ mod tests {
         assert!(ov["inputSchema"].get("required").is_none());
         let cr = arr.as_array().unwrap().iter().find(|t| t["name"] == "computer_run").unwrap();
         assert!(cr["inputSchema"]["properties"]["steps"]["items"]["properties"].get("confirmed").is_some());
+        assert!(SERVER_INSTRUCTIONS.contains("web_overlay") && SERVER_INSTRUCTIONS.contains("Pertinax"));
+        let target_desc = cr["inputSchema"]["properties"]["steps"]["items"]["properties"]["target"]["description"].as_str().unwrap();
+        assert!(target_desc.starts_with("Preferred: query object"), "{target_desc}");
+        assert_eq!(cr["inputSchema"]["properties"]["steps"]["items"]["properties"]["target"]["anyOf"][0]["type"], "object");
     }
 }

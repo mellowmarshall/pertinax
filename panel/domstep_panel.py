@@ -403,6 +403,7 @@ def run_panel(sock_path: Path) -> None:
             if self.quitting:
                 return False
             self.quitting = True
+            self.step_view.cancel_scroll()
             for attr in ("resize_anim_id", "_height_idle_id", "stop_quit_id", "ell_id", "track_id", "watch_id", "_leave_timer_id", "_done_timer_id"):
                 setattr(self, attr, clear_glib_source(GLib, getattr(self, attr)))
             self.win.hide()

@@ -1,4 +1,4 @@
-use super::schema::{PROTOCOL_VERSION, tools};
+use super::schema::{PROTOCOL_VERSION, SERVER_INSTRUCTIONS, tools};
 use crate::browse::act::{self, Driver};
 use crate::browse::client::BrowseClient;
 use crate::desktop::gnome::GnomeDesktop;
@@ -106,7 +106,8 @@ impl Server {
             "initialize" => json!({
                 "protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or(PROTOCOL_VERSION),
                 "capabilities": {"tools": {"listChanged": false}},
-                "serverInfo": {"name": "domstep", "version": env!("CARGO_PKG_VERSION")}
+                "serverInfo": {"name": "domstep", "version": env!("CARGO_PKG_VERSION")},
+                "instructions": SERVER_INSTRUCTIONS
             }),
             "ping" => json!({}),
             "tools/list" => json!({"tools": tools()}),
