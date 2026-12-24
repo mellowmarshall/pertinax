@@ -159,6 +159,7 @@ pub fn set_status(
             .collect();
         let active_index = steps.len();
         let st = match status {
+            "planning" => TrailState::Pending,
             "thinking" => TrailState::Thinking,
             "paused" => TrailState::Paused,
             "done" => TrailState::Done,
@@ -172,7 +173,7 @@ pub fn set_status(
             let last = steps.len() - 1;
             steps[last].state = st;
         } else {
-            steps.push(TrailStep { label: status.to_string(), state: st });
+            steps.push(TrailStep { label: if status == "planning" { "Planning".to_string() } else { status.to_string() }, state: st });
         }
         let state = OverlayState {
             steps,

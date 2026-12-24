@@ -140,6 +140,28 @@ pub fn current_url(d: &mut dyn Driver, tab: &str) -> Option<String> {
     out.structured?.get("value")?.as_str().map(String::from)
 }
 
+pub fn field_value(d: &mut dyn Driver, tab: &str, ref_id: &str) -> Option<String> {
+    let expr = "(e)=>String((e&&(e.value!==undefined?e.value:e.textContent))||'')";
+    let out = d.call("eval", json!({"tab": tab, "ref": ref_id, "expression": expr}), 2_000).ok()?;
+    if out.is_error {
+        return None;
+    }
+    out.structured?.get("value")?.as_str().map(String::from)
+}
+
+pub fn type_text(d: &mut dyn Driver, tab: &str, text: &str, delay_ms: u64, timeout_ms: u64, before_url: Option<&str>) -> Readback {
+    let mut rb = readback(
+        d.call("type", json!({"tab": tab, "text": text, "delay": delay_ms, "timeout": timeout_ms}), timeout_ms),
+        before_url,
+    );
+    rb.filled = rb.ok;
+    rb
+}
+
+pub fn press_key(d: &mut dyn Driver, tab: &str, key: &str, timeout_ms: u64, before_url: Option<&str>) -> Readback {
+    readback(d.call("press", json!({"tab": tab, "key": key, "timeout": timeout_ms}), timeout_ms), before_url)
+}
+
 pub fn opaque_surfaces(d: &mut dyn Driver, tab: &str) -> Vec<OpaqueSurface> {
     let Ok(out) = d.call("eval", json!({"tab": tab, "expression": OPAQUE_PROBE}), 5_000) else {
         return Vec::new();

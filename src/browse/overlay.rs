@@ -214,6 +214,10 @@ mod tests {
         assert!(expr.contains("domstepBlink"));
         assert!(expr.contains("data-steer-input"));
         assert!(expr.contains("ui={hlLayer,drawer,scrim,"));
+        assert!(expr.contains("flex-direction:column"));
+        assert!(expr.contains("__domstep_scroll_v1"));
+        assert!(expr.contains("__domstep_cursor_v1"));
+        assert!(expr.contains("s==='planning'"));
         assert!(script::ACTING_JS.contains("scrim.style.pointerEvents=pe"));
         assert!(script::ACTING_JS.contains("drawer.style.pointerEvents=pe"));
     }

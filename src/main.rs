@@ -32,7 +32,8 @@ const USAGE: &str = "usage:
   domstep mcp
   domstep snapshot <url> [--query TEXT] [--verb VERB] [--within TEXT]
   domstep run <plan.toml|plan.json> [--auto-accept] [--allow ORIGIN]... [--keep-tab] [--retries N] [--overlay] [--foreground] [--brain-summary TEXT] [--overlay-hold MS]
-  domstep overlay <tab> [--state thinking|active|paused|done|confirm|stopped|clear] [--text TEXT] [--step LABEL]
+  domstep overlay <tab> [--state planning|thinking|active|paused|done|confirm|stopped|clear] [--text TEXT] [--step LABEL]
+  domstep overlay --open <url> [--foreground] [--state planning] [--text TEXT] [--step LABEL]
   domstep bench <url> [--iterations N] [--query TEXT]
   domstep bench-suite --dir DIR [--shadow] [--auto-accept] [--lexical]
   domstep visual-check
@@ -137,14 +138,38 @@ fn cmd_run(a: &Args) -> Result<ExitCode, String> {
 }
 
 fn cmd_overlay(a: &Args) -> Result<(), String> {
-    let tab = a.positional.first().ok_or(USAGE)?;
     let state = a.get("state").unwrap_or("thinking");
-    if !["thinking", "active", "paused", "done", "confirm", "stopped", "clear", "visual"].contains(&state) {
-        return Err(format!("invalid --state `{state}`; use thinking, active, paused, done, confirm, stopped, visual, or clear"));
+    if !["planning", "thinking", "active", "paused", "done", "confirm", "stopped", "clear", "visual"].contains(&state) {
+        return Err(format!("invalid --state `{state}`; use planning, thinking, active, paused, done, confirm, stopped, visual, or clear"));
     }
     let mut client = BrowseClient::spawn().map_err(|e| e.to_string())?;
-    browse::overlay::set_status(&mut client, tab, state, a.get("text"), a.get("step"))?;
-    print_json(&serde_json::json!({"ok": true, "tab": tab, "state": state}));
+    let (tab, opened_url) = if let Some(url) = a.get("open") {
+        let fg = a.has("foreground");
+        let desktop = fg.then(desktop::gnome::GnomeDesktop::from_env).flatten();
+        let before: std::collections::HashSet<u64> = desktop
+            .as_ref()
+            .and_then(|d| d.list_windows().ok())
+            .map(|ws| ws.into_iter().filter(|w| w.app_name.to_ascii_lowercase().contains("chrome") || w.wm_class.to_ascii_lowercase().contains("chrome")).map(|w| w.window_id).collect())
+            .unwrap_or_default();
+        let (t, u) = act::open_tab_opts(&mut client, url, &[], fg)?;
+        if let Some(d) = desktop {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(2_000);
+            while std::time::Instant::now() < deadline {
+                if let Ok(ws) = d.list_windows()
+                    && let Some(w) = ws.into_iter().find(|w| !before.contains(&w.window_id) && (w.app_name.to_ascii_lowercase().contains("chrome") || w.wm_class.to_ascii_lowercase().contains("chrome")))
+                {
+                    d.maximize_window(w.window_id);
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(40));
+            }
+        }
+        (t, Some(u))
+    } else {
+        (a.positional.first().ok_or(USAGE)?.to_string(), None)
+    };
+    browse::overlay::set_status(&mut client, &tab, state, a.get("text"), a.get("step"))?;
+    print_json(&serde_json::json!({"ok": true, "tab": tab, "url": opened_url, "state": state}));
     Ok(())
 }
 

@@ -291,6 +291,24 @@ impl GnomeDesktop {
         Ok(v["focused"].as_bool().unwrap_or(false))
     }
 
+    pub fn maximize_window(&self, window_id: u64) {
+        let _ = self.activate_window(window_id);
+        std::thread::sleep(Duration::from_millis(100));
+        let (sw, sh) = self
+            .call("get_screen_size", json!({}), CALL_TIMEOUT)
+            .map(|v| (v["width"].as_i64().unwrap_or(2560), v["height"].as_i64().unwrap_or(1440)))
+            .unwrap_or((2560, 1440));
+        let needs_max = self
+            .list_windows()
+            .ok()
+            .and_then(|ws| ws.into_iter().find(|w| w.window_id == window_id))
+            .is_none_or(|w| w.w < sw - 40 || w.h < sh - 120);
+        if needs_max {
+            let _ = self.call("press_key", json!({"window_id": window_id, "keys": "alt+f10"}), CALL_TIMEOUT);
+            std::thread::sleep(Duration::from_millis(180));
+        }
+    }
+
     pub fn launch_app(&self, name: &str, timeout_ms: u64) -> Result<DesktopWindow, String> {
         let before: HashSet<u64> = self.list_windows().unwrap_or_default().into_iter().map(|w| w.window_id).collect();
         let mut cmd = Command::new(name);

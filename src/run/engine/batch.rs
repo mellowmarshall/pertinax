@@ -260,7 +260,7 @@ impl Engine<'_> {
                 overlay::set_acting(self.driver, &self.tab, true);
             }
             let probe = deliver::probe_for(self.driver, &self.tab, step.verb, Some(&item.ref_id), &item.role);
-            let job = Delivery { verb: step.verb, ref_id: Some(&item.ref_id), value: item.value.as_deref(), role: &item.role, probe, timeout_ms: step.timeout(), expect_url: None };
+            let job = Delivery { verb: step.verb, ref_id: Some(&item.ref_id), value: item.value.as_deref(), role: &item.role, probe, timeout_ms: step.timeout(), expect_url: None, natural: self.foreground };
             let mut rb = deliver::send(self.driver, &self.tab, &job, self.url.as_deref());
             deliver::check_fill(self.driver, &self.tab, &job, &mut rb);
             if self.overlay {
