@@ -169,15 +169,19 @@ impl<'a> Engine<'a> {
         let t0 = Instant::now();
         let mut attempt = 0u8;
         let mut confirmed_once = false;
+        let mut confirm_declined = false;
         let (mut ctx, result) = loop {
             self.refresh_url();
             let mut ctx = StepCtx { pre_url: self.url.clone(), mode: Some(self.mode()), bundle_id: self.policy.bundle_id.clone(), surface: Some("web_dom"), ..StepCtx::default() };
             let cur_step = if confirmed_once { let mut s = step.clone(); s.confirmed = true; std::borrow::Cow::Owned(s) } else { std::borrow::Cow::Borrowed(step) };
             let result = self.execute(&cur_step, &mut ctx);
             let result = self.visual_fallback(&cur_step, result, &mut ctx);
-            if !confirmed_once && let Err(e) = &result && e.0.reason == Reason::ConfirmRequired && self.wait_inline_confirm(trail_idx, &cur_step, &e.0) {
-                confirmed_once = true;
-                continue;
+            if !confirmed_once && let Err(e) = &result && e.0.reason == Reason::ConfirmRequired {
+                match self.wait_inline_confirm(trail_idx, &cur_step, &e.0) {
+                    confirm_gate::ConfirmOutcome::Approved => { confirmed_once = true; continue; }
+                    confirm_gate::ConfirmOutcome::Declined => confirm_declined = true,
+                    confirm_gate::ConfirmOutcome::NotPrompted => {}
+                }
             }
             let retry = match &result {
                 Err(e) => retry::within_budget(t0.elapsed().as_millis() as u64, step.timeout()) && retry::should_retry(e.0.reason, &e.0, self.mode(), attempt, self.max_retries),
@@ -246,7 +250,11 @@ impl<'a> Engine<'a> {
                 ctx.top_p = h.would_pick.as_ref().map(|p| p.p);
                 ctx.margin = h.would_pick.as_ref().map(|p| p.margin);
                 ctx.would_pick = h.would_pick.as_ref().map(|p| p.id.clone());
-                self.paint_escalation(trail_idx, h.reason, h.detail.as_deref(), ctx.would_pick.as_deref(), ctx.top_p, secret.as_deref());
+                if confirm_declined && h.reason == Reason::ConfirmRequired {
+                    self.paint_escalation(trail_idx, Reason::LowScore, Some("Declined. The assistant is choosing another way."), ctx.would_pick.as_deref(), ctx.top_p, secret.as_deref());
+                } else {
+                    self.paint_escalation(trail_idx, h.reason, h.detail.as_deref(), ctx.would_pick.as_deref(), ctx.top_p, secret.as_deref());
+                }
                 rep.escalation = Some(self.packet(index, step, &h, &ctx));
                 Some(h.reason)
             }
@@ -470,11 +478,13 @@ impl<'a> Engine<'a> {
 }
 
 mod batch;
+mod confirm_gate;
 mod control;
 mod dom_fallback;
 mod recover;
 mod scope;
 pub mod surface;
+mod takeover;
 mod trail;
 mod visual_step;
 #[cfg(test)]

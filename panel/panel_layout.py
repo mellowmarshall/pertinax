@@ -1,4 +1,4 @@
-"""Dock-aware workarea math, window lookup, shadow drawing, and panel sizing helpers."""
+"""Dock-aware workarea math, window lookup, and panel sizing helpers."""
 
 from __future__ import annotations
 
@@ -13,8 +13,15 @@ PANEL_WIDTH = 372
 COLLAPSED_WIDTH = 204
 COLLAPSED_HEIGHT = 56
 DONE_HOLD_SEC = 8.0
-PANEL_INSET = (8, 8, 12, 14)  # top, left, right, bottom transparent shadow gutter
+PANEL_INSET = (0, 0, 16, 20)  # top, left, right, bottom transparent shadow gutter
 MAX_PRIOR_TRAIL = 30
+
+
+def inset_for_side(side: str) -> tuple[int, int, int, int]:
+    """Return (top, left, right, bottom) transparent gutter; 0 on docked side and top."""
+    if side == "right":
+        return (0, 16, 0, 20)
+    return (0, 0, 16, 20)
 
 
 def format_elapsed(seconds: float) -> str:
@@ -137,6 +144,7 @@ def overlay_bounds_for_window(
     workarea: tuple[int, int, int, int],
     width: int = PANEL_WIDTH,
     side: str = "left",
+    top_offset: int = 0,
 ) -> tuple[int, int, int, int]:
     x, y, w, h = win_geom
     wx, wy, ww, wh = workarea
@@ -144,8 +152,8 @@ def overlay_bounds_for_window(
         ox = max(wx, min(x + w, wx + ww) - width)
     else:
         ox = max(x, wx)
-    oy = max(y, wy)
-    oh = max(240, min(h, wy + wh - oy))
+    oy = max(y + max(0, int(top_offset)), wy)
+    oh = max(240, min(y + h, wy + wh) - oy)
     return (ox, oy, width, oh)
 
 
@@ -159,7 +167,7 @@ def should_auto_quit(
     hovering: bool = False,
     has_target_window: bool = False,
 ) -> bool:
-    if stopped and idle_sec >= 1.0:
+    if stopped and idle_sec >= 1.2:
         return True
     if has_target_window:
         return False
@@ -183,30 +191,8 @@ def detail_display_text(tree: Any) -> tuple[str, bool]:
         return (txt, False)
     tasks = tree.display_tasks()
     if 0 <= tree.active_task_idx < len(tasks):
-        return (f"Working on {tasks[tree.active_task_idx].get('title', 'task')}…", True)
-    return (("Completed" if tree.status == "done" else "Preparing…"), True)
-
-
-def draw_card_shadow(cr: Any, alloc: Any, cairo_mod: Any) -> None:
-    import math
-
-    cr.set_operator(cairo_mod.OPERATOR_SOURCE)
-    cr.set_source_rgba(0.0, 0.0, 0.0, 0.0)
-    cr.paint()
-    cr.set_operator(cairo_mod.OPERATOR_OVER)
-    if alloc.width <= 10 or alloc.height <= 10:
-        return
-    for pad, dy, alpha in ((5, 4, 0.10), (3, 2, 0.14), (1, 1, 0.18)):
-        x, y = alloc.x - pad, alloc.y - pad + dy
-        w, h, r = alloc.width + pad * 2, alloc.height + pad * 2, 14 + pad
-        cr.new_sub_path()
-        cr.arc(x + w - r, y + r, r, -math.pi / 2, 0)
-        cr.arc(x + w - r, y + h - r, r, 0, math.pi / 2)
-        cr.arc(x + r, y + h - r, r, math.pi / 2, math.pi)
-        cr.arc(x + r, y + r, r, math.pi, 3 * math.pi / 2)
-        cr.close_path()
-        cr.set_source_rgba(0.0, 0.0, 0.0, alpha)
-        cr.fill()
+        return (f"Working on {tasks[tree.active_task_idx].get('title', 'task')}", True)
+    return (("Completed" if tree.status == "done" else "Preparing"), True)
 
 
 def list_windows_dbus(proxy: Any = None) -> tuple[Any, list[dict[str, Any]] | None]:

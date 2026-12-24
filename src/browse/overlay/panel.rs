@@ -150,7 +150,11 @@ pub fn send_status_to(path: &Path, status: &str, text: Option<&str>, active_step
 
 pub fn poll_from_opts(path: &Path, peek: bool) -> Result<ControlPoll, String> {
     let r = exchange(path, &json!({"cmd": "poll", "peek": peek}))?;
-    Ok(ControlPoll {
+    Ok(parse_poll(&r))
+}
+
+fn parse_poll(r: &Value) -> ControlPoll {
+    ControlPoll {
         paused: r["paused"].as_bool().unwrap_or(false),
         auto_paused: r["auto_paused"].as_bool().unwrap_or(false),
         stopped: r["stopped"].as_bool().unwrap_or(false),
@@ -160,7 +164,37 @@ pub fn poll_from_opts(path: &Path, peek: bool) -> Result<ControlPoll, String> {
         full_auto: r.get("full_auto").and_then(Value::as_bool),
         focus_mode: r.get("focus_mode").and_then(Value::as_str).map(|s| s == "focus"),
         confirm_decision: r.get("confirm_decision").and_then(Value::as_bool),
-    })
+    }
+}
+
+pub fn peek() -> Option<ControlPoll> {
+    if is_stopped() {
+        return Some(ControlPoll { stopped: true, ..ControlPoll::default() });
+    }
+    if !enabled() {
+        return None;
+    }
+    let path = sock_path()?;
+    if path.exists() {
+        poll_from_opts(&path, true).ok().or_else(|| Some(ControlPoll::default()))
+    } else {
+        Some(ControlPoll::default())
+    }
+}
+
+pub fn poll_consume_confirm() -> Option<ControlPoll> {
+    if is_stopped() {
+        return Some(ControlPoll { stopped: true, ..ControlPoll::default() });
+    }
+    if !enabled() {
+        return None;
+    }
+    let path = sock_path()?;
+    if !path.exists() {
+        return Some(ControlPoll::default());
+    }
+    let r = exchange(&path, &json!({"cmd": "poll", "consume_confirm": true})).ok()?;
+    Some(parse_poll(&r))
 }
 
 pub fn prompt_confirm(label: &str, detail: &str) -> bool {

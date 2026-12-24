@@ -13,7 +13,7 @@ class TestDomstepPanel(unittest.TestCase):
         self.assertGreaterEqual(pt.PANEL_WIDTH, 360)
         self.assertIn(".ds-goal-text {\n    font-family: \"Inter\", \"Ubuntu\", sans-serif;\n    font-size: 20px;", css)
         self.assertIn(".ds-status {\n    font-family: \"Inter\", \"Ubuntu\", sans-serif;\n    font-size: 15px;", css)
-        self.assertIn(".ds-prog {\n    font-family: \"JetBrains Mono\", \"DejaVu Sans Mono\", monospace;\n    font-size: 14px;", css)
+        self.assertIn(".ds-prog {\n    font-family: \"Inter\", \"Ubuntu\", sans-serif;\n    font-size: 14px;", css)
         self.assertIn(".ds-row-text {\n    font-family: \"Inter\", \"Ubuntu\", sans-serif;\n    font-size: 15px;", css)
         self.assertIn(".ds-sub-box", css)
 
@@ -121,12 +121,12 @@ class TestDomstepPanel(unittest.TestCase):
         tree.apply_status("done", "All complete")
         self.assertEqual(tree.status, "done")
         self.assertEqual(tree.progress(), (4, 4))
-        self.assertEqual(pt.format_status_badge_from_progress(tree.status, *tree.progress(), 0), ("done", "DONE", "4 / 4"))
+        self.assertEqual(pt.format_status_badge_from_progress(tree.status, *tree.progress(), 0), ("done", "Done", "4 / 4"))
 
     def test_format_status_badge_compat(self):
         steps = [{"label": "a", "state": "done"}, {"label": "b", "state": "active"}, {"label": "c", "state": "pending"}]
-        self.assertEqual(pt.format_status_badge("thinking", steps, 2), ("thinking", "THINKING...", "2 / 3"))
-        self.assertEqual(pt.format_status_badge("done", [{"label": "a", "state": "done"}, {"label": "b", "state": "done"}], 0), ("done", "DONE", "2 / 2"))
+        self.assertEqual(pt.format_status_badge("thinking", steps, 2), ("thinking", "Thinking...", "2 / 3"))
+        self.assertEqual(pt.format_status_badge("done", [{"label": "a", "state": "done"}, {"label": "b", "state": "done"}], 0), ("done", "Done", "2 / 2"))
 
     def test_task_tree_keeps_failed_rows_and_spawns_chronological_retry_tasks(self):
         # Toolshop failure-and-retry storyboard
@@ -188,8 +188,10 @@ class TestDomstepPanel(unittest.TestCase):
         self.assertIn("failed", pt.STATE_META)
         for cls in (".ds-pill-failed", ".ds-row-failed", ".ds-badge-failed", ".ds-sub-failed", ".ds-task-meta-failed"):
             self.assertIn(cls, css)
+        import panel_glyphs
         steps_src = (Path(__file__).resolve().parent / "panel_steps.py").read_text(encoding="utf-8")
-        self.assertIn('"failed": "✗"', steps_src)
+        self.assertIn('"failed": "fail"', steps_src)
+        self.assertTrue(panel_glyphs.icon_path("fail").is_file())
         self.assertIn('auto_reveal = (i == active_task_idx) and st != "done"', steps_src)
         self.assertNotIn('"failed"', steps_src.split("EXPAND_STATES = (", 1)[1].split(")", 1)[0])
 
@@ -599,6 +601,172 @@ class TestDomstepPanel(unittest.TestCase):
         self.assertIn("Full Auto OFF", auto_btn.tooltip)
         self.assertIn("Keep Focus OFF", focus_btn.tooltip)
         self.assertFalse(auto_btn.set_label_called or focus_btn.set_label_called)
+
+    def test_state_matrix_truth_fixes_t5_to_t16(self):
+        import time
+        import types
+        import unittest.mock as mock
+        import panel_modes
+        import panel_state as ps
+        import panel_steps
+
+        # T5: retrying persists across thinking/pause and Attempt 2 caption stays visible
+        t5 = TaskTree()
+        t5.apply_plan("Shop", ["Pay"])
+        t5.apply_run_state("a1", [{"label": "Try", "state": "failed"}], 0, "failed", "no_effect", "Pay")
+        t5.apply_plan(None, None, active_task="Pay")
+        t5.apply_run_state("a2", [{"label": "Retry", "state": "active"}], 0, "running", None, "Pay")
+        self.assertEqual((t5.status, t5.tasks[1]["state"]), ("retrying", "retrying"))
+        t5.apply_run_state("a2", [{"label": "Retry", "state": "paused"}], 0, "paused", "wait", "Pay")
+        t5.clear_paused("go")
+        self.assertEqual((t5.status, t5.tasks[1]["state"]), ("retrying", "retrying"))
+        sv = panel_steps.StepListView.__new__(panel_steps.StepListView)
+        cap, is_err = sv._task_caption(t5.tasks[1], "done", [{"state": "done"}], 2)
+        self.assertIn("Attempt 2", cap)
+        self.assertFalse(is_err)
+
+        # T6: duplicate failed_tasks matching active retry is ignored
+        t6 = TaskTree()
+        t6.apply_plan("Shop", ["Checkout"])
+        t6.apply_run_state("r1", [{"label": "Confirm", "state": "failed"}], 0, "failed", "no_effect", "Checkout")
+        t6.apply_plan(None, None, active_task="Checkout", failed_tasks=["Checkout"])
+        self.assertEqual(len(t6.tasks), 2)
+        self.assertEqual((t6.tasks[1]["state"], t6.tasks[1]["attempt"]), ("retrying", 2))
+
+        # T7: interrupted task records reason and renders error caption
+        t7 = TaskTree()
+        t7.apply_plan("Shop", ["Sign in", "Add", "Checkout"])
+        t7.apply_plan(None, None, active_task="Add")
+        t7.apply_plan(None, None, active_task="Checkout")
+        t7.apply_plan(None, None, active_task="Add")
+        self.assertIn("Stopped early to redo", t7.tasks[2]["fail_reason"])
+        cap7, err7 = sv._task_caption(t7.tasks[2], "failed", [], 1)
+        self.assertTrue(err7)
+        self.assertIn("Stopped early to redo", cap7)
+
+        # T8: disjoint second objective resets tasks and restarts clock
+        t8 = TaskTree()
+        t8.apply_plan("First goal", ["Alpha", "Beta"])
+        t8.run_started_ts = time.monotonic() - 720.0
+        t8.apply_plan("Second goal", ["Gamma", "Delta"])
+        self.assertEqual([t["title"] for t in t8.tasks], ["Gamma", "Delta"])
+        self.assertLess(t8.elapsed_seconds(), 5.0)
+
+        # T9: run done without llm_text resets slot to Planning next step
+        t9 = TaskTree()
+        t9.apply_plan("Form", ["Fill"])
+        t9.apply_run_state("r1", [{"label": 'Click "Submit"', "state": "active"}], 0, "running", 'Click "Submit"', "Fill")
+        t9.apply_run_state("r1", [{"label": 'Click "Submit"', "state": "done"}], 0, "done", None, "Fill")
+        self.assertEqual(t9.llm_text, "Planning next step")
+
+        # T10: skipped pending task marked inferred; returning reactivates in place
+        t10 = TaskTree()
+        t10.apply_plan("Goal", ["One", "Two", "Three"])
+        t10.apply_plan(None, None, active_task="Three")
+        self.assertTrue(t10.tasks[0]["inferred"])
+        cap10, err10 = sv._task_caption(t10.tasks[0], "done", [], 1)
+        self.assertEqual((cap10, err10), ("Not run here", False))
+        t10.apply_plan(None, None, active_task="One")
+        self.assertEqual(len(t10.tasks), 3)
+        self.assertFalse(t10.tasks[0]["inferred"])
+        self.assertEqual((t10.tasks[0]["state"], t10.tasks[0]["attempt"]), ("active", 1))
+
+        # T12: visual in ROW_STATES and EXPAND_STATES
+        self.assertIn("visual", panel_steps.ROW_STATES)
+        self.assertIn("visual", panel_steps.EXPAND_STATES)
+
+        # T15: leave accepted during resize guard, while enter blocks expansion
+        fake_gdk = types.SimpleNamespace(
+            NotifyType=types.SimpleNamespace(INFERIOR=2, ANCESTOR=1),
+            CrossingMode=types.SimpleNamespace(NORMAL=0, GRAB=1),
+        )
+        scheduled = []
+        fake_glib = types.SimpleNamespace(
+            source_remove=lambda _id: None,
+            timeout_add=lambda _ms, fn: (scheduled.append(fn), len(scheduled))[1],
+        )
+        gp = types.SimpleNamespace(
+            hovering=False, hover_expanded=False, steer_open=False, confirm_pending=False,
+            prefs={"collapsed": True, "dock_side": "right", "full_auto": True, "focus_mode": "focus"},
+            _leave_timer_id=0, _resize_guard_until=time.monotonic() + 10.0,
+        )
+        with mock.patch.object(panel_modes, "sync_collapse_mode") as sm:
+            panel_modes.handle_hover_enter(gp, fake_gdk, fake_glib, types.SimpleNamespace(detail=1))
+            self.assertTrue(gp.hovering)
+            self.assertFalse(gp.hover_expanded)
+            panel_modes.handle_hover_leave(gp, fake_gdk, fake_glib, types.SimpleNamespace(detail=1, mode=0))
+            self.assertEqual(len(scheduled), 1)
+            scheduled[0]()
+            self.assertFalse(gp.hovering)
+            self.assertEqual(sm.call_count, 0)
+
+        # T16: engine failure -> step_failed, overlay failure -> failed
+        t16 = TaskTree()
+        t16.apply_plan("Goal", ["One"])
+        t16.apply_run_state("r1", [{"label": "Click", "state": "failed"}], 0, "failed", "no_effect", "One")
+        stub = types.SimpleNamespace(tree=t16, stopped=False, confirm_pending=False, owner_offline=False, paused=False, auto_paused=False, last_activity_ts=time.monotonic())
+        self.assertEqual(ps.effective_state(stub), "step_failed")
+        t16.apply_status("failed", "gave up")
+        self.assertEqual(ps.effective_state(stub), "failed")
+        stub.owner_offline = True
+        self.assertEqual(ps.effective_state(stub), "failed")  # failed beats offline
+        t16.status = "thinking"
+        self.assertEqual(ps.effective_state(stub), "offline")
+        stub.paused, stub.auto_paused = True, True
+        self.assertEqual(ps.effective_state(stub), "offline")  # offline beats takeover
+        stub.owner_offline = False
+        self.assertEqual(ps.effective_state(stub), "takeover")
+        stub.confirm_pending = True
+        self.assertEqual(ps.effective_state(stub), "approve")
+        stub.stopped = True
+        self.assertEqual(ps.effective_state(stub), "stopped")
+        stub.stopped = stub.confirm_pending = stub.paused = False
+        stub.last_activity_ts = time.monotonic() - 95.0
+        self.assertEqual(ps.effective_state(stub), "idle")
+        self.assertEqual(ps.format_confirm_reason("query matched `pay` (re-run with confirmed: true only if user authorized)"), "Flagged: contains “pay”")
+        self.assertEqual(ps.close_tooltip_for("working"), "Hide panel. Automation continues")
+        self.assertEqual(ps.close_tooltip_for("paused"), "Close and stop automation")
+
+    def test_css_parses_icons_load_and_pango_widths_fit_372px(self):
+        import gi
+        gi.require_version("Gtk", "3.0")
+        gi.require_version("GdkPixbuf", "2.0")
+        gi.require_version("Pango", "1.0")
+        gi.require_version("PangoCairo", "1.0")
+        from gi.repository import GdkPixbuf, Gtk, Pango, PangoCairo
+        import panel_glyphs as pg
+        import panel_state as ps
+
+        errors = []
+        prov = Gtk.CssProvider()
+        prov.connect("parsing-error", lambda _p, _s, err: errors.append(err.message))
+        prov.load_from_data(pt.PANEL_CSS)
+        self.assertEqual(errors, [], f"CSS parse errors: {errors}")
+
+        self.assertEqual(len(pg.ALL_GLYPHS), 17)
+        for name in pg.ALL_GLYPHS:
+            p = pg.icon_path(name)
+            self.assertTrue(p.is_file(), f"missing {p}")
+            pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(p), 18, 18, True)
+            self.assertGreater(pb.get_width(), 0)
+
+        fmap = PangoCairo.font_map_get_default()
+        ctx = fmap.create_context()
+
+        def width_of(text: str, size_pt: float, weight: Pango.Weight) -> float:
+            layout = Pango.Layout.new(ctx)
+            fd = Pango.FontDescription.from_string("Ubuntu")
+            fd.set_absolute_size(size_pt * Pango.SCALE)
+            fd.set_weight(weight)
+            layout.set_font_description(fd)
+            layout.set_text(text, -1)
+            return layout.get_pixel_size()[0]
+
+        for st, spec in ps.STATE_SPEC.items():
+            hw = width_of(spec["header"] + ("..." if spec["ell"] else ""), 15.0, Pango.Weight.SEMIBOLD)
+            self.assertLessEqual(hw, 212, f"header too wide for {st}: {spec['header']} ({hw}px)")
+            pw = width_of(spec["pill"], 14.0, Pango.Weight.SEMIBOLD)
+            self.assertLessEqual(pw + 18 + 8 + 36, 188, f"pill too wide for {st}: {spec['pill']} ({pw}px)")
 
 
 if __name__ == "__main__":
