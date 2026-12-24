@@ -545,6 +545,53 @@ class TestDomstepPanel(unittest.TestCase):
         self.assertEqual(tree.tasks[0]["subtasks"][0]["state"], "failed")
         self.assertEqual(tree.tasks[0]["subtasks"][2]["state"], "done")
 
+    def test_toggle_switches_style_and_state_classes(self):
+        import panel_chrome
+
+        css = pt.PANEL_CSS.decode("utf-8")
+        for needle in (".ds-toggle-btn", ".ds-sw-track", ".ds-sw-thumb", ".ds-toggle-on .ds-sw-thumb", "margin-left: 16px"):
+            self.assertIn(needle, css)
+
+        class FakeStyleCtx:
+            def __init__(self):
+                self.classes = set()
+
+            def add_class(self, c):
+                self.classes.add(c)
+
+            def remove_class(self, c):
+                self.classes.discard(c)
+
+        class FakeToggleBtn:
+            def __init__(self):
+                self.ctx = FakeStyleCtx()
+                self.tooltip = ""
+                self.set_label_called = False
+
+            def get_style_context(self):
+                return self.ctx
+
+            def set_tooltip_text(self, text):
+                self.tooltip = text
+
+            def set_label(self, _text):
+                self.set_label_called = True
+
+        auto_btn, focus_btn = FakeToggleBtn(), FakeToggleBtn()
+        panel_chrome.apply_toggle_styles(auto_btn, focus_btn, True, "focus")
+        self.assertIn("ds-toggle-on", auto_btn.ctx.classes)
+        self.assertIn("ds-toggle-on", focus_btn.ctx.classes)
+        self.assertIn("Full Auto ON", auto_btn.tooltip)
+        self.assertIn("Keep Focus ON", focus_btn.tooltip)
+        self.assertFalse(auto_btn.set_label_called or focus_btn.set_label_called)
+
+        panel_chrome.apply_toggle_styles(auto_btn, focus_btn, False, "background")
+        self.assertNotIn("ds-toggle-on", auto_btn.ctx.classes)
+        self.assertNotIn("ds-toggle-on", focus_btn.ctx.classes)
+        self.assertIn("Full Auto OFF", auto_btn.tooltip)
+        self.assertIn("Keep Focus OFF", focus_btn.tooltip)
+        self.assertFalse(auto_btn.set_label_called or focus_btn.set_label_called)
+
 
 if __name__ == "__main__":
     unittest.main()
