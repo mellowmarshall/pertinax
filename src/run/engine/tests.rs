@@ -895,13 +895,15 @@ fn explicit_ref_click_resolves_element_name_for_trail() {
     let mut drv = BackgroundTab::default();
     let mut pk = FakePicker;
     let mut eng = Engine::new(&mut drv, &mut pk, &NoHint, None, Policy::builtin());
-    eng.trail = Some(control::TrailSession {
+    eng.trail = Some(TrailSession {
         steps: vec![overlay::TrailStep { label: "Click e5".into(), state: TrailState::Active }],
         prior_count: 0,
         active_index: 0,
         status: "running".into(),
         llm_text: None,
         steer_error: None,
+        run_id: None,
+        task: None,
     });
     eng.rename_active_trail("Card", Verb::Click);
     assert_eq!(eng.trail.as_ref().unwrap().steps[0].label, "Click \"Card\"");

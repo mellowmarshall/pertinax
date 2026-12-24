@@ -4,9 +4,19 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import panel_theme as pt
+from panel_tree import TaskTree
 
 
 class TestDomstepPanel(unittest.TestCase):
+    def test_typography_and_width_restored_for_readability(self):
+        css = pt.PANEL_CSS.decode("utf-8")
+        self.assertGreaterEqual(pt.PANEL_WIDTH, 360)
+        self.assertIn(".ds-goal-text {\n    font-family: \"Inter\", \"Ubuntu\", sans-serif;\n    font-size: 20px;", css)
+        self.assertIn(".ds-status {\n    font-family: \"Inter\", \"Ubuntu\", sans-serif;\n    font-size: 15px;", css)
+        self.assertIn(".ds-prog {\n    font-family: \"JetBrains Mono\", \"DejaVu Sans Mono\", monospace;\n    font-size: 15px;", css)
+        self.assertIn(".ds-row-text {\n    font-family: \"Inter\", \"Ubuntu\", sans-serif;\n    font-size: 15px;", css)
+        self.assertIn(".ds-sub-box", css)
+
     def test_parse_net_workarea_handles_xprop_output(self):
         raw = "_NET_WORKAREA(CARDINAL) = 0, 0, 5120, 2784, 0, 0, 5120, 2784\n"
         self.assertEqual(pt.parse_net_workarea(raw), (0, 0, 5120, 2784))
@@ -23,18 +33,8 @@ class TestDomstepPanel(unittest.TestCase):
         self.assertEqual(wa_fb, (68, 0, 2492, 1392))
 
     def test_overlay_bounds_respects_left_dock_without_resizing_screen(self):
-        self.assertEqual(pt.overlay_bounds_for_window((0, 0, 2560, 1392), (0, 0, 2560, 1392)), (0, 0, 304, 1392))
-        self.assertEqual(pt.overlay_bounds_for_window((0, 0, 2560, 1392), (64, 27, 2496, 1365)), (64, 27, 304, 1365))
-
-    def test_merge_live_and_upcoming_preserves_done_and_deduplicates(self):
-        live = [{"label": "Click Docs", "state": "done"}, {"label": "Fill Search", "state": "active"}]
-        merged = pt.merge_live_and_upcoming(live, ["Fill Search", "Open result", "Check Issues"])
-        self.assertEqual(merged, [
-            {"label": "Click Docs", "state": "done"},
-            {"label": "Fill Search", "state": "active"},
-            {"label": "Open result", "state": "pending"},
-            {"label": "Check Issues", "state": "pending"},
-        ])
+        self.assertEqual(pt.overlay_bounds_for_window((0, 0, 2560, 1392), (0, 0, 2560, 1392)), (0, 0, pt.PANEL_WIDTH, 1392))
+        self.assertEqual(pt.overlay_bounds_for_window((0, 0, 2560, 1392), (64, 27, 2496, 1365)), (64, 27, pt.PANEL_WIDTH, 1365))
 
     def test_watchdog_auto_quit_rules(self):
         self.assertTrue(pt.should_auto_quit("running", 0.1, False, False, False))
@@ -43,90 +43,67 @@ class TestDomstepPanel(unittest.TestCase):
         self.assertFalse(pt.should_auto_quit("running", 5.0, True, False, False))
         self.assertFalse(pt.should_auto_quit("paused", 120.0, True, True, False))
 
-    def test_compute_panel_height_grows_with_steps_and_caps(self):
+    def test_compute_panel_height_grows_with_tasks_and_subtasks(self):
         h0 = pt.compute_panel_height(0, False, False, 1392)
-        h2 = pt.compute_panel_height(2, True, False, 1392)
-        h7 = pt.compute_panel_height(7, True, False, 1392)
-        h40 = pt.compute_panel_height(40, True, True, 1392)
-        self.assertLessEqual(h0, 270)
-        self.assertGreater(h2, h0)
-        self.assertGreater(h7, h2)
-        self.assertEqual(h40, int(1392 * 0.78))
+        h3 = pt.compute_panel_height(3, True, False, 1392)
+        h3_sub = pt.compute_panel_height(3, True, False, 1392, active_sub_count=4)
+        h40 = pt.compute_panel_height(40, True, True, 1392, active_sub_count=10)
+        self.assertGreater(h3, h0)
+        self.assertGreater(h3_sub, h3)
+        self.assertEqual(h40, int(1392 * 0.84))
 
-    def test_format_status_title_progress_and_ellipsis(self):
+    def test_task_tree_preserves_tasks_and_keeps_top_level_counter_stable(self):
+        tree = TaskTree()
+        tree.apply_plan(
+            "Research Python tools",
+            ["Task 1: PyPI & GitHub", "Task 2: Wikipedia", "Task 3: Python docs", "Task 4: Report findings"],
+        )
+        self.assertEqual(tree.progress(), (1, 4))
+
+        # Task 1 runs 3 computer_run calls (1 + 1 + 7 = 9 subtasks)
+        tree.apply_run_state("r1", [{"label": "Open PyPI", "state": "done"}], 0, "done", None, "Task 1: PyPI & GitHub")
+        self.assertEqual(tree.progress(), (1, 4))
+        self.assertEqual(tree.status, "thinking")
+        self.assertFalse(pt.should_auto_quit(tree.status, 11.0, True, False, False))
+
+        tree.apply_run_state("r2", [{"label": "Open httpx", "state": "done"}], 0, "done", None, "Task 1: PyPI & GitHub")
+        self.assertEqual(tree.progress(), (1, 4))
+        self.assertEqual(len(tree.tasks[0]["subtasks"]), 2)
+
+        batch = [{"label": f"Step {i}", "state": "pending"} for i in range(7)]
+        for i in range(7):
+            batch[i]["state"] = "active"
+            tree.apply_run_state("r3", [dict(s) for s in batch], i, "running", None, "Task 1: PyPI & GitHub")
+            self.assertEqual(tree.progress(), (1, 4))
+            self.assertEqual(len(tree.tasks[0]["subtasks"]), 9)
+            batch[i]["state"] = "done"
+
+        # Escalation inside subtask reflects on parent task without shifting progress
+        batch[6]["state"] = "confirm"
+        tree.apply_run_state("r3", [dict(s) for s in batch], 6, "confirm", "Need confirmation", "Task 1: PyPI & GitHub")
+        self.assertEqual(tree.tasks[0]["state"], "confirm")
+        self.assertEqual(tree.progress(), (1, 4))
+
+        # Moving to Task 2 marks Task 1 done, preserves all 9 subtasks, advances progress to 2 / 4
+        tree.apply_plan(None, ["Task 2: Wikipedia", "Task 3: Python docs"], active_task="Task 2: Wikipedia")
+        self.assertEqual(len(tree.tasks), 4)
+        self.assertEqual(tree.tasks[0]["state"], "done")
+        self.assertEqual(len(tree.tasks[0]["subtasks"]), 9)
+        self.assertEqual(tree.tasks[1]["state"], "active")
+        self.assertEqual(tree.progress(), (2, 4))
+
+        # Finish remaining tasks cleanly
+        tree.apply_plan(None, None, active_task="Task 4: Report findings")
+        self.assertEqual(tree.progress(), (4, 4))
+        tree.apply_status("done", "All complete")
+        self.assertEqual(tree.status, "done")
+        self.assertEqual(tree.progress(), (4, 4))
+        self.assertEqual(pt.format_status_badge_from_progress(tree.status, *tree.progress(), 0), ("done", "DONE", "4 / 4"))
+
+    def test_format_status_badge_compat(self):
         steps = [{"label": "a", "state": "done"}, {"label": "b", "state": "active"}, {"label": "c", "state": "pending"}]
-        self.assertEqual(pt.format_status_title("planning", steps, 0), ("planning", "PLANNING. · 2 / 3"))
-        self.assertEqual(pt.format_status_title("planning", [], 0), ("planning", "PLANNING."))
-        self.assertEqual(pt.format_status_title("thinking", steps, 2), ("thinking", "THINKING... · 2 / 3"))
-        self.assertEqual(pt.format_status_title("running", steps, 1), ("running", "RUNNING · 2 / 3"))
-        self.assertEqual(pt.format_status_title("running", [{"label": "a", "state": "active"}, {"label": "b", "state": "pending"}], 0), ("running", "RUNNING · 1 / 2"))
-        self.assertEqual(pt.format_status_title("running", [{"label": "a", "state": "done"}, {"label": "b", "state": "done"}, {"label": "c", "state": "active"}], 0), ("running", "RUNNING · 3 / 3"))
-        self.assertEqual(pt.format_status_title("done", [{"label": "a", "state": "done"}, {"label": "b", "state": "done"}], 0), ("done", "DONE · 2 / 2"))
-        self.assertEqual(pt.format_status_badge("running", steps, 0), ("running", "RUNNING", "2 / 3"))
-
-    def test_multiturn_purposebot_sequence_counter_and_done_reconcile(self):
-        upcoming = [
-            "Add Stripe test card",
-            "Connect Test buyer & seller",
-            "Set Test buyer limits",
-            "Connect Test seller payout bank",
-            "Pay $5.00 via pay.py",
-            "Verify payment & close",
-        ]
-        # Turn 1: 1 live step + 6 upcoming = 7 rendered
-        live1 = [{"label": 'Click "Add a card"', "state": "active"}]
-        m1 = pt.merge_live_and_upcoming(live1, upcoming)
-        self.assertEqual(len(m1), 7)
-        self.assertEqual(pt.format_status_badge("running", m1, 0, 0), ("running", "RUNNING", "1 / 7"))
-        live1[0]["state"] = "done"
-        m1_done = pt.merge_live_and_upcoming(live1, upcoming)
-        st, txt, idx = pt.reconcile_panel_state("done", "", m1_done, 0)
-        self.assertEqual((st, idx), ("thinking", 1))
-        self.assertEqual(txt, "Planning next step…")
-        self.assertEqual(pt.format_status_badge(st, m1_done, 0, idx), ("thinking", "THINKING.", "2 / 7"))
-        self.assertFalse(pt.should_auto_quit(st, 11.0, True, False, False))
-
-        # Turn 2: 2 live + 6 upcoming = 8 rendered
-        live2 = [
-            {"label": 'Click "Add a card"', "state": "done"},
-            {"label": 'Click "Card"', "state": "active"},
-        ]
-        m2 = pt.merge_live_and_upcoming(live2, upcoming)
-        self.assertEqual(len(m2), 8)
-        self.assertEqual(pt.format_status_badge("running", m2, 0, 1), ("running", "RUNNING", "2 / 8"))
-        live2[1]["state"] = "done"
-        m2_done = pt.merge_live_and_upcoming(live2, upcoming)
-        st2, _txt2, idx2 = pt.reconcile_panel_state("done", "Checking form", m2_done, 1)
-        self.assertEqual((st2, idx2), ("thinking", 2))
-        self.assertEqual(pt.format_status_badge(st2, m2_done, 0, idx2), ("thinking", "THINKING.", "3 / 8"))
-
-        # Turn 3: 2 prior + 7 new steps + 6 upcoming = 15 rendered
-        live3 = [
-            {"label": 'Click "Add a card"', "state": "done"},
-            {"label": 'Click "Card"', "state": "done"},
-            {"label": "Fill Card number", "state": "pending"},
-            {"label": "Fill Expiration", "state": "pending"},
-            {"label": "Fill Security code", "state": "pending"},
-            {"label": "Fill Name on card", "state": "pending"},
-            {"label": "Fill ZIP code", "state": "pending"},
-            {"label": 'Click "Save my info"', "state": "pending"},
-            {"label": 'Click "Save"', "state": "pending"},
-        ]
-        for active_i in range(2, 9):
-            live3[active_i]["state"] = "active"
-            m3 = pt.merge_live_and_upcoming(live3, upcoming)
-            self.assertEqual(len(m3), 15)
-            self.assertEqual(pt.format_status_badge("running", m3, 0, active_i), ("running", "RUNNING", f"{active_i + 1} / 15"))
-            live3[active_i]["state"] = "done"
-        live3[8]["state"] = "thinking"
-        m3_halt = pt.merge_live_and_upcoming(live3, upcoming)
-        self.assertEqual(pt.format_status_badge("thinking", m3_halt, 1, 8), ("thinking", "THINKING..", "9 / 15"))
-
-        # Final turn: no upcoming left, all done
-        all_done = [{"label": f"Step {i}", "state": "done"} for i in range(4)]
-        stf, _txtf, idxf = pt.reconcile_panel_state("done", "Finished", all_done, 3)
-        self.assertEqual((stf, idxf), ("done", 3))
-        self.assertEqual(pt.format_status_badge(stf, all_done, 0, idxf), ("done", "DONE", "4 / 4"))
+        self.assertEqual(pt.format_status_badge("thinking", steps, 2), ("thinking", "THINKING...", "2 / 3"))
+        self.assertEqual(pt.format_status_badge("done", [{"label": "a", "state": "done"}, {"label": "b", "state": "done"}], 0), ("done", "DONE", "2 / 2"))
 
 
 if __name__ == "__main__":

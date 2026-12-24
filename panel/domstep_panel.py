@@ -18,10 +18,11 @@ from panel_ipc import PanelServer
 from panel_steps import StepListView
 from panel_theme import (
     MAX_PRIOR_TRAIL, PANEL_CSS, PANEL_INSET, PANEL_WIDTH, STATE_META,
-    compute_panel_height, default_socket_path, draw_card_shadow, format_status_badge,
-    list_windows_dbus, merge_live_and_upcoming, overlay_bounds_for_window,
-    pid_alive, query_workarea, reconcile_panel_state, should_auto_quit,
+    compute_panel_height, default_socket_path, draw_card_shadow,
+    format_status_badge_from_progress, list_windows_dbus,
+    overlay_bounds_for_window, pid_alive, query_workarea, should_auto_quit,
 )
+from panel_tree import TaskTree
 
 
 def run_panel(sock_path: Path) -> None:
@@ -38,14 +39,8 @@ def run_panel(sock_path: Path) -> None:
 
     class DomstepPanel:
         def __init__(self) -> None:
-            self.status = "planning"
-            self.goal = ""
-            self.llm_text = "Preparing panel…"
-            self.steps: list[dict[str, Any]] = []
-            self.upcoming: list[str] = []
-            self.rendered_steps: list[dict[str, Any]] = []
+            self.tree = TaskTree()
             self.prior_trail: list[str] = []
-            self.active_index = 0
             self.paused = False
             self.auto_paused = False
             self.prev_paused = False
@@ -157,8 +152,8 @@ def run_panel(sock_path: Path) -> None:
             self.goal_lbl.set_xalign(0.0)
             self.goal_lbl.set_line_wrap(True)
             self.goal_lbl.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
-            self.goal_lbl.set_width_chars(20)
-            self.goal_lbl.set_max_width_chars(28)
+            self.goal_lbl.set_width_chars(18)
+            self.goal_lbl.set_max_width_chars(24)
             self.goal_lbl.get_style_context().add_class("ds-goal-text")
             self.goal_box.pack_start(gk, False, False, 0)
             self.goal_box.pack_start(self.goal_lbl, False, False, 0)
@@ -168,16 +163,16 @@ def run_panel(sock_path: Path) -> None:
             self.detail_wrap.get_style_context().add_class("ds-detail-wrap")
             detail_scroll = Gtk.ScrolledWindow()
             detail_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-            detail_scroll.set_max_content_height(78)
+            detail_scroll.set_max_content_height(92)
             detail_scroll.set_propagate_natural_height(True)
             detail_scroll.get_style_context().add_class("ds-detail-scroll")
-            self.detail_lbl = Gtk.Label(label=self.llm_text)
+            self.detail_lbl = Gtk.Label(label=self.tree.llm_text)
             self.detail_lbl.set_xalign(0.0)
             self.detail_lbl.set_yalign(0.0)
             self.detail_lbl.set_line_wrap(True)
             self.detail_lbl.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
-            self.detail_lbl.set_width_chars(20)
-            self.detail_lbl.set_max_width_chars(28)
+            self.detail_lbl.set_width_chars(24)
+            self.detail_lbl.set_max_width_chars(34)
             self.detail_lbl.get_style_context().add_class("ds-detail")
             detail_scroll.add(self.detail_lbl)
             self.detail_wrap.pack_start(detail_scroll, False, False, 0)
@@ -250,28 +245,35 @@ def run_panel(sock_path: Path) -> None:
             self.win.resize(PANEL_WIDTH, h)
 
         def has_visible_detail(self) -> bool:
-            txt = (self.llm_text or "").strip()
+            txt = (self.tree.llm_text or "").strip()
             if not txt:
                 return False
-            active = self.rendered_steps[self.active_index].get("label", "") if 0 <= self.active_index < len(self.rendered_steps) else ""
-            return txt.lower() != str(active).strip().lower()
+            active_sub = self.tree.active_subtask_label().strip()
+            return not active_sub or txt.lower() != active_sub.lower()
 
         def refresh_height(self) -> None:
-            h = compute_panel_height(len(self.rendered_steps), bool(self.goal), self.steer_open, self.max_panel_h, self.has_visible_detail())
+            tasks = self.tree.display_tasks()
+            h = compute_panel_height(
+                len(tasks),
+                bool(self.tree.goal),
+                self.steer_open,
+                self.max_panel_h,
+                self.has_visible_detail(),
+                self.tree.active_subtask_count(),
+            )
             self.apply_fixed_size(self.anchor_xy[0], self.anchor_xy[1], h)
 
-        def set_goal(self, goal: str) -> None:
-            self.goal = goal.strip()
-            if self.goal:
-                self.goal_lbl.set_text(self.goal)
+        def sync_goal_ui(self) -> None:
+            if self.tree.goal:
+                self.goal_lbl.set_text(self.tree.goal)
                 self.goal_box.show_all()
             else:
                 self.goal_box.hide()
-            self.refresh_height()
 
         def apply_header(self) -> None:
-            eff = "stopped" if self.stopped else ("paused" if self.paused else self.status)
-            st_cls, pill, prog = format_status_badge(eff, self.rendered_steps, self.ell_step, self.active_index)
+            eff = "stopped" if self.stopped else ("paused" if self.paused else self.tree.status)
+            cur, total = self.tree.progress()
+            st_cls, pill, prog = format_status_badge_from_progress(eff, cur, total, self.ell_step)
             psc = self.pill_box.get_style_context()
             dsc = self.detail_lbl.get_style_context()
             for name in STATE_META:
@@ -283,17 +285,18 @@ def run_panel(sock_path: Path) -> None:
             self.prog_lbl.set_text(prog)
             show_detail = self.has_visible_detail()
             if show_detail:
-                self.detail_lbl.set_text(self.llm_text.strip())
+                self.detail_lbl.set_text(self.tree.llm_text.strip())
                 self.detail_wrap.show_all()
             else:
                 self.detail_wrap.hide()
             self.pause_btn.set_label("Resume" if self.paused else "Pause")
             bsc = self.pause_btn.get_style_context()
             bsc.add_class("ds-btn-paused") if self.paused else bsc.remove_class("ds-btn-paused")
+            self.sync_goal_ui()
             self.refresh_height()
 
         def tick_ellipsis(self) -> bool:
-            if not self.stopped and not self.paused and self.status in ("planning", "thinking", "visual"):
+            if not self.stopped and not self.paused and self.tree.status in ("planning", "thinking", "visual"):
                 self.ell_step = (self.ell_step + 1) % 3
                 self.apply_header()
             return not self.quitting
@@ -310,7 +313,12 @@ def run_panel(sock_path: Path) -> None:
             if match is None:
                 self.quit()
                 return False
-            if match.get("focused") or self.steer_open:
+            target_pid = match.get("pid")
+            same_app_focused = bool(
+                match.get("focused")
+                or (target_pid and any(w.get("pid") == target_pid and w.get("focused") for w in wins))
+            )
+            if same_app_focused or self.steer_open:
                 nx, ny, _nw, max_h = overlay_bounds_for_window(
                     (int(match.get("x", 0)), int(match.get("y", 0)), int(match.get("w", 2560)), int(match.get("h", 1392))),
                     self.workarea,
@@ -327,17 +335,14 @@ def run_panel(sock_path: Path) -> None:
         def check_watchdog(self) -> bool:
             if self.quitting:
                 return False
-            if should_auto_quit(self.status, time.monotonic() - self.last_activity_ts, pid_alive(self.owner_pid), self.paused, self.stopped):
+            if should_auto_quit(self.tree.status, time.monotonic() - self.last_activity_ts, pid_alive(self.owner_pid), self.paused, self.stopped):
                 self.quit()
                 return False
             return True
 
         def render_steps(self) -> None:
-            self.rendered_steps = merge_live_and_upcoming(self.steps, self.upcoming)
-            self.status, self.llm_text, self.active_index = reconcile_panel_state(
-                self.status, self.llm_text, self.rendered_steps, self.active_index
-            )
-            self.step_view.render(self.rendered_steps, self.active_index)
+            self.step_view.render(self.tree.display_tasks(), self.tree.active_task_idx)
+            self.sync_goal_ui()
             self.refresh_height()
 
         def toggle_steer(self) -> None:
@@ -375,7 +380,7 @@ def run_panel(sock_path: Path) -> None:
             if not self.paused and self.steer_open:
                 self.close_drawer(False)
             if self.paused:
-                self.llm_text = "Paused — act on the page, steer, or click Resume"
+                self.tree.llm_text = "Paused — act on the page, steer, or click Resume"
             self.apply_header()
 
         def schedule_quit(self, delay_ms: int) -> None:
@@ -387,7 +392,7 @@ def run_panel(sock_path: Path) -> None:
             self.stopped, self.paused, self.last_activity_ts = True, False, time.monotonic()
             if self.steer_open:
                 self.close_drawer(False)
-            self.llm_text = "Stopping…"
+            self.tree.llm_text = "Stopping…"
             self.apply_header()
             self.schedule_quit(1000)
 
@@ -408,45 +413,13 @@ def run_panel(sock_path: Path) -> None:
                 self.target_window_id = int(wid) if isinstance(wid, int) else None
                 GLib.idle_add(self.track_target_window)
                 return {"ok": True}
-            if cmd == "goal":
-                self.set_goal(str(req.get("goal") or ""))
-                if isinstance(req.get("upcoming"), list):
-                    self.upcoming = [str(x).strip() for x in req["upcoming"] if str(x).strip()]
-                    self.render_steps()
-                    self.apply_header()
-                return {"ok": True}
-            if cmd == "upcoming":
-                if isinstance(req.get("labels"), list):
-                    self.upcoming = [str(x).strip() for x in req["labels"] if str(x).strip()]
-                self.render_steps()
-                self.apply_header()
-                return {"ok": True}
             if cmd == "snapshot":
                 return {
-                    "ok": True, "pid": os.getpid(), "status": self.status,
-                    "goal": self.goal, "goal_visible": bool(self.goal_box.get_visible()),
-                    "steps": list(self.rendered_steps), "active_index": self.active_index,
+                    "ok": True,
+                    "pid": os.getpid(),
+                    "goal_visible": bool(self.goal_box.get_visible()),
+                    **self.tree.snapshot(),
                 }
-            if cmd in ("state", "status"):
-                st = (req.get("state") or {}) if cmd == "state" else req
-                if st.get("status"):
-                    self.status = str(st["status"])
-                if st.get("llm_text") is not None:
-                    self.llm_text = str(st["llm_text"])
-                if isinstance(st.get("steps"), list):
-                    self.steps = st["steps"]
-                elif cmd == "status" and st.get("active_step"):
-                    lbl = str(st["active_step"])
-                    rst = self.status if self.status in ("planning", "thinking", "paused", "done", "confirm", "stopped") else "active"
-                    if self.steps and 0 <= self.active_index < len(self.steps):
-                        self.steps[self.active_index] = {"label": lbl, "state": rst}
-                    elif not self.upcoming:
-                        self.steps, self.active_index = [{"label": lbl, "state": rst}], 0
-                if isinstance(st.get("active_index"), int):
-                    self.active_index = st["active_index"]
-                self.render_steps()
-                self.apply_header()
-                return {"ok": True}
             if cmd == "poll":
                 steer, self.steer = self.steer, None
                 if self.stopped:
@@ -458,16 +431,6 @@ def run_panel(sock_path: Path) -> None:
                 if isinstance(req.get("labels"), list):
                     self.prior_trail = [str(x) for x in req["labels"] if str(x).strip()][-MAX_PRIOR_TRAIL:]
                 return {"ok": True}
-            if cmd == "clear_ctrl":
-                self.paused = self.auto_paused = self.stopped = False
-                self.steer = None
-                if req.get("reset_trail"):
-                    self.prior_trail, self.upcoming, self.steps, self.rendered_steps = [], [], [], []
-                    self.active_index = 0
-                    self.step_view.reset_scroll_marker()
-                self.render_steps()
-                self.apply_header()
-                return {"ok": True}
             if cmd == "geometry":
                 wx, wy = self.anchor_xy
                 live_w, live_h = self.win.get_size()
@@ -475,7 +438,45 @@ def run_panel(sock_path: Path) -> None:
             if cmd == "close":
                 GLib.idle_add(self.quit)
                 return {"ok": True}
-            return {"ok": False, "error": f"unknown cmd: {cmd}"}
+            if cmd in ("plan", "goal"):
+                raw_tasks = req.get("tasks") if isinstance(req.get("tasks"), list) else req.get("upcoming")
+                raw_done = req.get("done_tasks") if isinstance(req.get("done_tasks"), list) else None
+                self.tree.apply_plan(
+                    req.get("goal"),
+                    [str(x) for x in raw_tasks] if isinstance(raw_tasks, list) else None,
+                    str(req["active_task"]) if req.get("active_task") else None,
+                    [str(x) for x in raw_done] if raw_done is not None else None,
+                )
+            elif cmd == "upcoming" and isinstance(req.get("labels"), list):
+                self.tree.apply_plan(None, [str(x) for x in req["labels"]])
+            elif cmd == "state":
+                st = req.get("state") or {}
+                self.tree.apply_run_state(
+                    st.get("run_id"),
+                    st.get("steps") if isinstance(st.get("steps"), list) else [],
+                    int(st.get("active_index") or 0),
+                    str(st.get("status") or "running"),
+                    st.get("llm_text"),
+                    st.get("task"),
+                )
+            elif cmd == "status":
+                self.tree.apply_status(
+                    str(req.get("status") or "thinking"),
+                    req.get("llm_text"),
+                    req.get("active_step"),
+                )
+            elif cmd == "clear_ctrl":
+                self.paused = self.auto_paused = self.stopped = False
+                self.steer = None
+                if req.get("reset_trail"):
+                    self.prior_trail = []
+                    self.tree.reset()
+                    self.step_view.reset_scroll_marker()
+            else:
+                return {"ok": False, "error": f"unknown cmd: {cmd}"}
+            self.render_steps()
+            self.apply_header()
+            return {"ok": True}
 
         def quit(self) -> bool:
             if self.quitting:

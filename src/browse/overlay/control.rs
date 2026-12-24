@@ -95,8 +95,8 @@ pub fn poll_control(d: &mut dyn Driver, tab: &str) -> Result<ControlPoll, String
 }
 
 pub fn read_prior_trail(d: &mut dyn Driver, tab: &str) -> Vec<String> {
-    if let Some(labels) = super::panel::read_prior_trail() {
-        return labels;
+    if super::panel::enabled() {
+        return super::panel::read_prior_trail().unwrap_or_default();
     }
     let Ok(out) = d.call("eval", json!({"tab": tab, "expression": TRAIL_READ_JS}), 2_000) else {
         return Vec::new();
@@ -120,14 +120,16 @@ pub fn read_prior_trail(d: &mut dyn Driver, tab: &str) -> Vec<String> {
 
 pub fn write_prior_trail(d: &mut dyn Driver, tab: &str, labels: &[String]) {
     let capped: Vec<String> = labels.iter().rev().take(30).collect::<Vec<_>>().into_iter().rev().cloned().collect();
-    if super::panel::write_prior_trail(&capped) {
+    if super::panel::enabled() {
+        let _ = super::panel::write_prior_trail(&capped);
         return;
     }
     let _ = d.call("eval", json!({"tab": tab, "arg": capped, "expression": TRAIL_WRITE_JS}), 2_000);
 }
 
 pub fn clear_prior_trail(d: &mut dyn Driver, tab: &str) {
-    if super::panel::clear_ctrl(true) {
+    if super::panel::enabled() {
+        let _ = super::panel::clear_ctrl(true);
         return;
     }
     let _ = d.call("eval", json!({"tab": tab, "expression": TRAIL_CLEAR_JS}), 2_000);
@@ -143,9 +145,11 @@ pub fn set_status(
     if super::panel::enabled() {
         let clean_text = text.map(|t| scrub_text(t, None, 280));
         let clean_step = active_step.map(|s| scrub_text(s, None, 64));
-        if super::panel::send_status(status, clean_text.as_deref(), clean_step.as_deref()) {
-            return Ok(());
-        }
+        return if super::panel::send_status(status, clean_text.as_deref(), clean_step.as_deref()) {
+            Ok(())
+        } else {
+            Err("panel unavailable".into())
+        };
     }
     if status == "clear" {
         let out = d.call("eval", json!({"tab": tab, "expression": CLEAR_JS}), 2_000).map_err(|e| e.to_string())?;
@@ -206,6 +210,8 @@ pub fn set_status(
             target_rect: None,
             target_ref: None,
             target_prob: None,
+            run_id: None,
+            task: None,
         };
         let payload = serde_json::to_value(&state).unwrap_or(Value::Null);
         let r = d

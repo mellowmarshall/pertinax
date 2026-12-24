@@ -1,0 +1,226 @@
+"""Pure two-level Task -> Subtask hierarchy state machine for domstep-panel."""
+
+from __future__ import annotations
+
+from typing import Any
+
+ESCALATION_STATES = ("thinking", "paused", "confirm", "stopped", "visual")
+ACTIVE_STATES = ("active", "planning", *ESCALATION_STATES)
+
+
+class TaskTree:
+    def __init__(self) -> None:
+        self.goal = ""
+        self.status = "planning"
+        self.llm_text = "Preparing panel…"
+        self.tasks: list[dict[str, Any]] = []
+        self.active_task_idx = -1
+        self.flat_runs: list[tuple[str, list[dict[str, Any]]]] = []
+
+    def reset(self) -> None:
+        self.goal = ""
+        self.status = "planning"
+        self.llm_text = "Preparing panel…"
+        self.tasks = []
+        self.active_task_idx = -1
+        self.flat_runs = []
+
+    def _find_task_idx(self, title: str) -> int | None:
+        needle = title.strip().lower()
+        if not needle:
+            return None
+        for i, t in enumerate(self.tasks):
+            if t["title"].strip().lower() == needle:
+                return i
+        if len(needle) >= 4:
+            hits = [i for i, t in enumerate(self.tasks) if needle in t["title"].strip().lower() or t["title"].strip().lower() in needle]
+            if len(hits) == 1:
+                return hits[0]
+        return None
+
+    def apply_plan(
+        self,
+        goal: str | None,
+        tasks: list[str] | None = None,
+        active_task: str | None = None,
+        done_tasks: list[str] | None = None,
+    ) -> None:
+        if goal and goal.strip():
+            clean_goal = goal.strip()
+            if (
+                self.goal
+                and clean_goal.lower() != self.goal.lower()
+                and (not self.tasks or all(t["state"] == "done" for t in self.tasks))
+            ):
+                self.tasks = []
+                self.active_task_idx = -1
+                self.flat_runs = []
+            self.goal = clean_goal
+
+        if tasks:
+            for raw in tasks:
+                clean = str(raw).strip()
+                if clean and self._find_task_idx(clean) is None:
+                    self.tasks.append({"title": clean, "state": "pending", "subtasks": []})
+
+        if done_tasks:
+            for raw in done_tasks:
+                idx = self._find_task_idx(str(raw))
+                if idx is not None:
+                    self.tasks[idx]["state"] = "done"
+
+        if active_task and active_task.strip():
+            clean_act = active_task.strip()
+            idx = self._find_task_idx(clean_act)
+            if idx is None:
+                self.tasks.append({"title": clean_act, "state": "active", "subtasks": []})
+                idx = len(self.tasks) - 1
+            for i in range(idx):
+                if self.tasks[i]["state"] != "done":
+                    self.tasks[i]["state"] = "done"
+            self.active_task_idx = idx
+            if self.tasks[idx]["state"] != "done":
+                self.tasks[idx]["state"] = "active"
+
+        if self.tasks and not (0 <= self.active_task_idx < len(self.tasks)):
+            next_idx = next((i for i, t in enumerate(self.tasks) if t["state"] != "done"), len(self.tasks) - 1)
+            self.active_task_idx = next_idx
+
+    def _upsert_subtasks(self, tidx: int, rid: str, rows: list[dict[str, Any]]) -> None:
+        subs = self.tasks[tidx]["subtasks"]
+        matches = [i for i, s in enumerate(subs) if s.get("run_id") == rid]
+        if matches:
+            start, end = matches[0], matches[-1] + 1
+            subs[start:end] = rows
+        else:
+            subs.extend(rows)
+
+    def apply_run_state(
+        self,
+        run_id: str | None,
+        steps: list[dict[str, Any]],
+        active_index: int,
+        status: str,
+        llm_text: str | None,
+        task: str | None = None,
+    ) -> None:
+        if llm_text is not None:
+            self.llm_text = str(llm_text)
+        if task and task.strip():
+            self.apply_plan(None, None, active_task=task)
+        rid = (run_id or "__default__").strip() or "__default__"
+        st = str(status or "running")
+        norm_rows = [
+            {"run_id": rid, "label": str(s.get("label") or ""), "state": str(s.get("state") or "pending")}
+            for s in steps
+        ]
+        if self.tasks:
+            tidx = (
+                self.active_task_idx
+                if 0 <= self.active_task_idx < len(self.tasks)
+                else next((i for i, t in enumerate(self.tasks) if t["state"] != "done"), len(self.tasks) - 1)
+            )
+            self.active_task_idx = tidx
+            if norm_rows:
+                self._upsert_subtasks(tidx, rid, norm_rows)
+            if st in ESCALATION_STATES:
+                self.status = st
+                self.tasks[tidx]["state"] = st
+            elif st == "done":
+                if self.tasks[tidx]["state"] != "done":
+                    self.tasks[tidx]["state"] = "active"
+                self.status = "thinking"
+                self.llm_text = self.llm_text.strip() or "Planning next step…"
+            else:
+                self.status = st
+                self.tasks[tidx]["state"] = "planning" if st == "planning" else "active"
+        else:
+            replaced = False
+            for i, (existing_id, _) in enumerate(self.flat_runs):
+                if existing_id == rid:
+                    self.flat_runs[i] = (rid, norm_rows)
+                    replaced = True
+                    break
+            if not replaced:
+                self.flat_runs.append((rid, norm_rows))
+            self.status = st
+
+    def apply_status(self, status: str, llm_text: str | None = None, active_step: str | None = None) -> None:
+        if status:
+            self.status = str(status)
+        if llm_text is not None:
+            self.llm_text = str(llm_text)
+        elif active_step and self.tasks and not self.llm_text.strip():
+            self.llm_text = str(active_step)
+
+        if self.status == "done" and self.tasks:
+            upto = self.active_task_idx if 0 <= self.active_task_idx < len(self.tasks) else len(self.tasks) - 1
+            for i in range(upto + 1):
+                self.tasks[i]["state"] = "done"
+            next_pending = next((i for i, t in enumerate(self.tasks) if t["state"] != "done"), None)
+            if next_pending is None:
+                self.status = "done"
+                self.active_task_idx = len(self.tasks) - 1
+            else:
+                self.status = "thinking"
+                self.active_task_idx = next_pending
+                self.llm_text = self.llm_text.strip() or "Planning next step…"
+        elif active_step and not self.tasks and not self.flat_runs:
+            rst = self.status if self.status in ("planning", "done", *ESCALATION_STATES) else "active"
+            self.flat_runs.append(("__status__", [{"run_id": "__status__", "label": str(active_step), "state": rst}]))
+
+    def display_tasks(self) -> list[dict[str, Any]]:
+        if self.tasks:
+            return self.tasks
+        out: list[dict[str, Any]] = []
+        for _, rows in self.flat_runs:
+            for r in rows:
+                out.append({"title": r.get("label", ""), "state": r.get("state", "pending"), "subtasks": []})
+        return out
+
+    def progress(self) -> tuple[int, int]:
+        items = self.display_tasks()
+        total = len(items)
+        if total == 0:
+            return (0, 0)
+        done_cnt = sum(1 for t in items if t["state"] == "done")
+        if self.status == "done" and done_cnt == total:
+            return (total, total)
+        if self.tasks:
+            if 0 <= self.active_task_idx < total:
+                return (self.active_task_idx + 1, total)
+            return (min(total, done_cnt + 1), total)
+        idx = next((i for i, t in enumerate(items) if t["state"] in ACTIVE_STATES), None)
+        return (idx + 1 if idx is not None else min(total, done_cnt + 1), total)
+
+    def active_subtask_label(self) -> str:
+        if not self.tasks or not (0 <= self.active_task_idx < len(self.tasks)):
+            return ""
+        subs = self.tasks[self.active_task_idx]["subtasks"]
+        for s in subs:
+            if s.get("state") in ACTIVE_STATES:
+                return str(s.get("label") or "")
+        return ""
+
+    def active_subtask_count(self) -> int:
+        if not self.tasks or not (0 <= self.active_task_idx < len(self.tasks)):
+            return 0
+        t = self.tasks[self.active_task_idx]
+        return len(t["subtasks"]) if t["state"] != "done" else 0
+
+    def snapshot(self) -> dict[str, Any]:
+        cur, total = self.progress()
+        return {
+            "goal": self.goal,
+            "status": self.status,
+            "progress": [cur, total],
+            "active_task_idx": self.active_task_idx,
+            "tasks": [
+                {
+                    "title": t["title"],
+                    "state": t["state"],
+                    "subtasks": [dict(s) for s in t["subtasks"]],
+                }
+                for t in self.display_tasks()
+            ],
+        }
