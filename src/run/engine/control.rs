@@ -1,15 +1,15 @@
 pub use super::trail::TrailSession;
+use super::trail::{format_takeover_detail, merge_polls, safe_text, verb_from_str};
 use super::{Engine, Halt};
 use crate::browse::act;
 use crate::browse::overlay::{self, ControlPoll, HumanAction, TrailState};
 use crate::dom::candidates;
 use crate::grammar::step::{Plan, Step, TargetSpec, Verb};
 use crate::ledger::record::{self, HumanTakeoverRecord};
-use crate::ledger::redact::{looks_secret, strip_url};
+use crate::ledger::redact::same_site;
 use crate::pick::gate;
 use crate::run::escalate::Reason;
 use crate::run::report::{self, StepCtx, StepReport};
-use crate::safety::confirm;
 use std::time::{Duration, Instant};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(150);
@@ -22,49 +22,13 @@ pub enum ControlAction {
     Halt(Reason, String),
 }
 
-fn safe_text(s: Option<&str>, text_ok: bool) -> Option<String> {
-    s.filter(|t| text_ok && !t.trim().is_empty() && !looks_secret(t) && confirm::detect_sensitive(t).is_none())
-        .map(|t| overlay::scrub_text(t, None, 160))
-}
-
-fn verb_from_str(s: &str) -> Verb {
-    match s {
-        "fill" => Verb::Fill,
-        "select" => Verb::Select,
-        "press" => Verb::Press,
-        "scroll" => Verb::Scroll,
-        _ => Verb::Click,
-    }
-}
-
-fn format_takeover_detail(actions: &[HumanAction], after_url: Option<&str>) -> String {
-    let mut parts: Vec<String> = actions
-        .iter()
-        .map(|a| {
-            let safe_name = (!a.name.is_empty() && !looks_secret(&a.name) && confirm::detect_sensitive(&a.name).is_none())
-                .then_some(a.name.as_str());
-            match safe_name {
-                Some(n) if a.verb == "click" => format!("clicked \"{n}\""),
-                Some(n) if a.verb == "fill" => format!("filled {n}"),
-                Some(n) if a.verb == "select" => format!("selected \"{n}\""),
-                Some(n) => format!("{} {n}", a.verb),
-                None => format!("{} {}", a.verb, a.role),
-            }
-        })
-        .collect();
-    if let Some(u) = after_url {
-        parts.push(format!("navigated to {}", strip_url(u)));
-    }
-    if parts.is_empty() {
-        "user acted on page — handing back to LLM".into()
-    } else {
-        format!("User {} — handing back to LLM", parts.join(", "))
-    }
-}
-
 impl Engine<'_> {
-    pub(super) fn click_nav_allowed(&self, verb: Verb, url: Option<&str>) -> bool {
-        verb == Verb::Click && url.is_some_and(|u| gate::origin_allowed(u, &self.allow_origins))
+    pub(super) fn click_nav_allowed(&self, verb: Verb, before_url: Option<&str>, after_url: Option<&str>) -> bool {
+        verb == Verb::Click
+            && after_url.is_some_and(|u| {
+                gate::origin_allowed(u, &self.allow_origins)
+                    || before_url.is_some_and(|b| same_site(b, u))
+            })
     }
 
     pub(super) fn rename_active_trail(&mut self, name: &str, verb: Verb) {
@@ -165,14 +129,26 @@ impl Engine<'_> {
         let mut painted_paused = false;
         let mut collected: Vec<HumanAction> = Vec::new();
         let mut pending_poll = initial;
+        let mut from_cache = pending_poll.is_some();
         loop {
-            let poll = match pending_poll.take() {
+            let mut poll = match pending_poll.take() {
                 Some(p) => p,
                 None => match overlay::poll_control(self.driver, &self.tab) {
                     Ok(p) => p,
                     Err(_) => return ControlAction::Continue,
                 },
             };
+            if from_cache
+                && poll.paused
+                && !poll.stopped
+                && poll.steer.is_none()
+                && poll.human_actions.is_empty()
+                && overlay::panel::enabled()
+                && let Some(live) = overlay::panel::poll()
+            {
+                poll = live;
+            }
+            from_cache = false;
             if poll.stopped {
                 return ControlAction::Halt(Reason::UserStopped, "stopped by user".into());
             }
@@ -234,7 +210,7 @@ impl Engine<'_> {
         }
     }
 
-    fn record_takeover(&mut self, step_idx: usize, step: &Step, actions: &[HumanAction], after_url: Option<&str>) {
+    pub(super) fn record_takeover(&mut self, step_idx: usize, step: &Step, actions: &[HumanAction], after_url: Option<&str>) {
         let Some(first) = actions.first() else { return };
         let pre_url = self.url.clone();
         let text_ok = pre_url.as_deref().is_some_and(|u| gate::origin_allowed(u, &self.allow_origins));
@@ -350,7 +326,7 @@ impl Engine<'_> {
         while i < plan.steps.len() {
             let step = &plan.steps[i];
             if self.overlay && !self.tab.is_empty() {
-                let init_poll = carried_poll.take().or_else(|| self.pending_poll.take());
+                let init_poll = merge_polls(carried_poll.take(), self.pending_poll.take());
                 match self.check_controls(&mut trail_idx, init_poll) {
                     ControlAction::Continue => {}
                     ControlAction::Halt(r, detail) => {
@@ -463,6 +439,46 @@ impl Engine<'_> {
             i += 1;
         }
         if report.halted_at.is_none() && self.overlay && !self.tab.is_empty() && !overlay::panel::is_stopped() {
+            if let Some(poll) = carried_poll.take().or_else(|| overlay::poll_control(self.driver, &self.tab).ok()) {
+                if poll.stopped {
+                    return;
+                }
+                if let Some(text) = poll.steer {
+                    report.user_steer = Some(text.clone());
+                    if let Some(t) = self.trail.as_mut() {
+                        t.status = "thinking".into();
+                        t.llm_text = Some(overlay::scrub_text(&format!("Steering: {text}"), None, 280));
+                    }
+                    self.paint_current_trail(None, None);
+                    return;
+                }
+                if poll.paused {
+                    match self.check_controls(&mut trail_idx, Some(poll)) {
+                        ControlAction::Halt(Reason::UserSteer, text) => {
+                            report.user_steer = Some(text.clone());
+                            if let Some(t) = self.trail.as_mut() {
+                                t.status = "thinking".into();
+                                t.llm_text = Some(overlay::scrub_text(&format!("Steering: {text}"), None, 280));
+                            }
+                            self.paint_current_trail(None, None);
+                            return;
+                        }
+                        ControlAction::Halt(Reason::UserStopped, _) => return,
+                        ControlAction::Takeover(_, after_url) => {
+                            if let Some(u) = after_url {
+                                self.url = Some(u);
+                            }
+                            if let Some(t) = self.trail.as_mut() {
+                                t.status = "thinking".into();
+                                t.llm_text = Some("Resumed after user action".into());
+                            }
+                            self.paint_current_trail(None, None);
+                            return;
+                        }
+                        ControlAction::Halt(_, _) | ControlAction::Continue => {}
+                    }
+                }
+            }
             if let Some(t) = self.trail.as_mut() {
                 t.status = "done".into();
                 t.llm_text = self.brain_summary.as_deref().map(|b| overlay::scrub_text(b, None, 280));

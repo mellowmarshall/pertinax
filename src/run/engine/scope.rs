@@ -43,7 +43,7 @@ impl Engine<'_> {
             }
             if let Some(now) = act::current_url(self.driver, &self.tab) {
                 let url_changed = before_url.is_some_and(|b| b != now.as_str());
-                if url_changed && expect.url.is_none() && before_url.and_then(origin) != origin(&now) && !self.click_nav_allowed(step.verb, Some(&now)) {
+                if url_changed && expect.url.is_none() && before_url.and_then(origin) != origin(&now) && !self.click_nav_allowed(step.verb, before_url, Some(&now)) {
                     return Err(halt(Reason::UnexpectedNav, &format!("navigated to {}", strip_url(&now))));
                 }
                 self.url = Some(now.clone());

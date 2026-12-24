@@ -149,7 +149,7 @@ impl<'a> Engine<'a> {
     }
 
     pub fn run(&mut self, plan: &Plan) -> RunReport {
-        let mut report = RunReport { run_id: self.run_id.clone(), tab: None, mode: Mode::Shadow, completed: 0, halted_at: None, steps: Vec::new(), ledger: None, error: None };
+        let mut report = RunReport { run_id: self.run_id.clone(), tab: None, mode: Mode::Shadow, completed: 0, halted_at: None, steps: Vec::new(), ledger: None, error: None, user_steer: None };
         if let Err(e) = self.attach(plan) {
             report.error = Some(crate::ledger::redact::scrub_urls(&e));
             return report;
@@ -372,7 +372,7 @@ impl<'a> Engine<'a> {
         }
         let mut after_url = self.url.clone();
         let cross_origin = before_url.as_deref().and_then(origin) != after_url.as_deref().and_then(origin);
-        if rb.url_changed && expect.url.is_none() && (!(step.verb == Verb::Click || (step.verb == Verb::Press && self.last_filled_search)) || (cross_origin && !self.click_nav_allowed(step.verb, after_url.as_deref()))) {
+        if rb.url_changed && expect.url.is_none() && (!(step.verb == Verb::Click || (step.verb == Verb::Press && self.last_filled_search)) || (cross_origin && !self.click_nav_allowed(step.verb, before_url.as_deref(), after_url.as_deref()))) {
             self.last_filled_search = false;
             let to = after_url.as_deref().map(strip_url).unwrap_or_default();
             return Err(Box::new((Box::new(Halt::new(Reason::UnexpectedNav, format!("navigated to {to}"))), Some(rb), None)));
@@ -390,7 +390,7 @@ impl<'a> Engine<'a> {
             rb.url_changed |= d.url_changed;
             rb.url = Some(now.clone());
             self.url = Some(now.clone());
-            if expect.url.is_none() && before_url.as_deref().and_then(origin) != origin(&now) && !self.click_nav_allowed(step.verb, Some(&now)) {
+            if expect.url.is_none() && before_url.as_deref().and_then(origin) != origin(&now) && !self.click_nav_allowed(step.verb, before_url.as_deref(), Some(&now)) {
                 self.last_filled_search = false;
                 return Err(Box::new((halt(Reason::UnexpectedNav, &format!("navigated to {}", strip_url(&now))), Some(rb), Some(d))));
             }

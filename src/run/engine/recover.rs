@@ -116,7 +116,7 @@ impl Engine<'_> {
                     let now = self.url.clone();
                     if expect.url.is_none()
                         && before_url.and_then(origin) != now.as_deref().and_then(origin)
-                        && !self.click_nav_allowed(step.verb, now.as_deref())
+                        && !self.click_nav_allowed(step.verb, before_url, now.as_deref())
                     {
                         let to = now.as_deref().map(strip_url).unwrap_or_default();
                         return Err(halt(Reason::UnexpectedNav, &format!("navigated to {to}")));
@@ -219,7 +219,7 @@ impl Engine<'_> {
         let now = self.url.clone();
         if expect.url.is_none()
             && before_url.and_then(origin) != now.as_deref().and_then(origin)
-            && !self.click_nav_allowed(step.verb, now.as_deref())
+            && !self.click_nav_allowed(step.verb, before_url, now.as_deref())
         {
             let to = now.as_deref().map(strip_url).unwrap_or_default();
             return Err(halt(Reason::UnexpectedNav, &format!("navigated to {to}")));

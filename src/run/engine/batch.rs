@@ -1,3 +1,5 @@
+use super::control::ControlAction;
+use super::trail::format_takeover_detail;
 use super::{Engine, deliver::{self, Delivery}, escalate, report::{self, StepCtx, StepReport}};
 use crate::browse::act;
 use crate::browse::overlay::{self, TrailState};
@@ -250,11 +252,31 @@ impl Engine<'_> {
         let mut out = Vec::new();
         for mut item in approved {
             let step = &steps[item.pos];
-            let stopped_now = overlay::panel::is_stopped()
-                || (self.overlay && !self.tab.is_empty() && overlay::poll_control(self.driver, &self.tab).is_ok_and(|p| p.stopped));
-            if stopped_now {
-                let secret = report::sensitive_value(step);
-                self.paint_escalation(trail_start + item.pos, Reason::UserStopped, Some("stopped by user"), Some(&item.ref_id), item.ctx.top_p, secret.as_deref());
+            if self.overlay && !self.tab.is_empty() {
+                let mut batch_trail = trail_start + item.pos;
+                match self.check_controls(&mut batch_trail, None) {
+                    ControlAction::Continue => {}
+                    ControlAction::Halt(r, detail) => {
+                        let secret = report::sensitive_value(step);
+                        self.paint_escalation(batch_trail, r, Some(&detail), Some(&item.ref_id), item.ctx.top_p, secret.as_deref());
+                        item.rep.escalation = Some(self.web_halt_pkt(item.idx, step, r, detail, &item.ctx, None));
+                        out.push(self.finish_web_record(step, item.rep, &item.ctx, Some(r)));
+                        return out;
+                    }
+                    ControlAction::Takeover(actions, after_url) => {
+                        self.record_takeover(item.idx, step, &actions, after_url.as_deref());
+                        if let Some(u) = &after_url {
+                            self.url = Some(u.clone());
+                        }
+                        let detail = format_takeover_detail(&actions, after_url.as_deref());
+                        let secret = report::sensitive_value(step);
+                        self.paint_escalation(batch_trail, Reason::UserTakeover, Some(&detail), Some(&item.ref_id), item.ctx.top_p, secret.as_deref());
+                        item.rep.escalation = Some(self.web_halt_pkt(item.idx, step, Reason::UserTakeover, detail, &item.ctx, None));
+                        out.push(self.finish_web_record(step, item.rep, &item.ctx, Some(Reason::UserTakeover)));
+                        return out;
+                    }
+                }
+            } else if overlay::panel::is_stopped() {
                 item.rep.escalation = Some(self.web_halt_pkt(item.idx, step, Reason::UserStopped, "stopped by user".into(), &item.ctx, None));
                 out.push(self.finish_web_record(step, item.rep, &item.ctx, Some(Reason::UserStopped)));
                 return out;
@@ -446,5 +468,56 @@ mod tests {
         assert_eq!(drv.fills, 1);
         assert_eq!(reps.len(), 2);
         assert_eq!(reps[1].escalation.as_ref().unwrap().reason, Reason::UserStopped);
+    }
+
+    #[test]
+    fn web_batch_halts_with_user_steer_instead_of_dropping_it() {
+        struct SteerOnFillDriver {
+            fills: usize,
+            steered: bool,
+        }
+        impl act::Driver for SteerOnFillDriver {
+            fn call(&mut self, tool: &str, args: Value, _: u64) -> Result<ToolOutput, ClientError> {
+                match tool {
+                    "snapshot" => Ok(ToolOutput { text: "- textbox \"Name\" [ref=e1]\n- textbox \"Email\" [ref=e2]\n".into(), structured: None, is_error: false }),
+                    "fill" => {
+                        self.fills += 1;
+                        self.steered = true;
+                        Ok(ToolOutput { text: String::new(), structured: Some(json!({"filled": [{"target": "x"}], "url": "https://form.test/"})), is_error: false })
+                    }
+                    "eval" => {
+                        let expr = args["expression"].as_str().unwrap_or_default();
+                        let val = if expr.contains("window.__domstepCtrl") {
+                            let s = if self.steered { json!("pick west coast store") } else { json!(null) };
+                            self.steered = false;
+                            json!({"paused": false, "auto_paused": false, "stopped": false, "steer": s, "human_actions": []})
+                        } else if expr.contains("location.href") { json!("https://form.test/") }
+                        else if expr.contains("requestAnimationFrame") || expr.contains("frames") { json!({"visible": true, "frames": true, "disabled": false, "inert": false}) }
+                        else if expr.contains("autocomplete") { json!({"type": "text", "autocomplete": "", "name": "f", "id": "", "label": "", "role": "textbox", "form_method": "", "form_action": ""}) }
+                        else { json!(null) };
+                        Ok(ToolOutput { text: String::new(), structured: Some(json!({"value": val})), is_error: false })
+                    }
+                    _ => Ok(ToolOutput { text: String::new(), structured: Some(json!({})), is_error: false }),
+                }
+            }
+        }
+        let mut drv = SteerOnFillDriver { fills: 0, steered: false };
+        let mut pk = BatchMockPicker(0);
+        let mut eng = Engine::new(&mut drv, &mut pk, &NoHint, None, Policy::builtin());
+        eng.tab = "1".into();
+        eng.url = Some("https://form.test/".into());
+        eng.auto_accept = true;
+        eng.overlay = true;
+        eng.allow_origins = vec!["https://form.test".into()];
+        let steps: Vec<Step> = serde_json::from_value(json!([
+            {"verb": "fill", "target": {"text": "Name"}, "value": "Ada"},
+            {"verb": "fill", "target": {"text": "Email"}, "value": "ada@example.org"}
+        ])).unwrap();
+        let reps = eng.run_web_batch(0, 0, &steps);
+        assert_eq!(drv.fills, 1);
+        assert_eq!(reps.len(), 2);
+        let esc = reps[1].escalation.as_ref().unwrap();
+        assert_eq!(esc.reason, Reason::UserSteer);
+        assert_eq!(esc.detail.as_deref(), Some("pick west coast store"));
     }
 }

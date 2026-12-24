@@ -1130,3 +1130,15 @@ fn no_effect_paints_failed_state_while_low_score_paints_thinking() {
     assert_eq!(t2.status, "thinking");
     assert_eq!(t2.steps[0].state, TrailState::Thinking);
 }
+
+#[test]
+fn same_site_subdomain_click_nav_allowed_while_cross_site_blocked() {
+    let mut tab = BackgroundTab::default();
+    let mut pk = FakePicker;
+    let mut eng = Engine::new(&mut tab, &mut pk, &NoHint, None, Policy::builtin());
+    eng.allow_origins = vec!["https://littlecaesars.com".into()];
+    assert!(eng.click_nav_allowed(Verb::Click, Some("https://auth.littlecaesars.com/login"), Some("https://littlecaesars.com/")));
+    assert!(eng.click_nav_allowed(Verb::Click, Some("https://littlecaesars.com/"), Some("https://order.littlecaesars.com/en-us/order/pickup/")));
+    assert!(!eng.click_nav_allowed(Verb::Click, Some("https://littlecaesars.com/"), Some("https://evil.test/phish")));
+    assert!(!eng.click_nav_allowed(Verb::Fill, Some("https://auth.littlecaesars.com/login"), Some("https://order.littlecaesars.com/")));
+}
