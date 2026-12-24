@@ -132,6 +132,33 @@ impl Engine<'_> {
                 }
             }
         }
+        if *outcome == Outcome::NoEffect
+            && step.verb == Verb::Click
+            && activate::is_label_choice_role(job.role)
+            && rb.activation != Some("label_dom")
+            && let Some(r) = job.ref_id
+            && !overlay::panel::is_stopped()
+            && matches!(activate::dom_click_label(self.driver, &self.tab, r), Activation::Done)
+        {
+            rb.activation = Some("label_dom");
+            self.refresh_url();
+            let now = self.url.clone();
+            if expect.url.is_none()
+                && before_url.and_then(origin) != now.as_deref().and_then(origin)
+                && !self.click_nav_allowed(step.verb, before_url, now.as_deref())
+            {
+                let to = now.as_deref().map(strip_url).unwrap_or_default();
+                return Err(halt(Reason::UnexpectedNav, &format!("navigated to {to}")));
+            }
+            let (next_after, next_d) = self.observe(before, scoped, truncated, (before_url, now.as_deref()))?;
+            rb.url_changed = next_d.url_changed;
+            *outcome = diff::classify_with_before(step.verb, &expect, before_held, &next_d, rb, &next_after, now.as_deref());
+            *after = next_after;
+            *d = next_d;
+            if *outcome == Outcome::NoEffect {
+                self.settle_async_effect(step, before, scoped, truncated, before_url, before_held, rb, after, d, outcome)?;
+            }
+        }
         if *outcome != Outcome::NoEffect {
             return Ok(());
         }

@@ -111,3 +111,26 @@ fn probes_sample_frames_and_fill_js_rechecks_actionability_and_text_types() {
     assert!(d.calls[1..].iter().all(|c| c["arg"] == "pw\"1" && !c["expression"].as_str().unwrap().contains("pw\"1")));
     assert!(fillable("spinbutton") && !fillable("combobox"));
 }
+
+#[test]
+fn label_choice_js_checks_guards_and_activation() {
+    assert!(is_label_choice_role("radio") && is_label_choice_role("checkbox") && is_label_choice_role("switch"));
+    assert!(!is_label_choice_role("button") && !is_label_choice_role("link") && !is_label_choice_role("textbox"));
+    for js in [LABEL_VIEWPORT_POS, ACTIVATE_LABEL] {
+        for needle in ["e.labels", "label[for=\"", "e.closest('label')", "lbl===e", "behavior:'instant'", "D.elementFromPoint", ":disabled", "[inert]", "aria-disabled"] {
+            assert!(js.contains(needle), "{needle} missing");
+        }
+    }
+    assert!(LABEL_VIEWPORT_POS.contains("W0!==W0.top"));
+    assert!(ACTIVATE_LABEL.contains("lbl.click()"));
+    let mut d = fake(vec![
+        json!({"vx": 120.0, "vy": 240.0, "vw": 1280.0, "vh": 800.0, "w": 240.0, "h": 28.0, "outer_w": 1280.0}),
+        json!(null),
+        json!("done"),
+        json!("not_actionable"),
+    ]);
+    assert_eq!(label_viewport_pos(&mut d, "1", "e4").unwrap().vx, 120.0);
+    assert!(label_viewport_pos(&mut d, "1", "e4").is_none());
+    assert_eq!(dom_click_label(&mut d, "1", "e4"), Activation::Done);
+    assert_eq!(dom_click_label(&mut d, "1", "e4"), Activation::NotActionable);
+}

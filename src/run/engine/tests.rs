@@ -1142,3 +1142,61 @@ fn same_site_subdomain_click_nav_allowed_while_cross_site_blocked() {
     assert!(!eng.click_nav_allowed(Verb::Click, Some("https://littlecaesars.com/"), Some("https://evil.test/phish")));
     assert!(!eng.click_nav_allowed(Verb::Fill, Some("https://auth.littlecaesars.com/login"), Some("https://order.littlecaesars.com/")));
 }
+
+#[test]
+fn hidden_radio_clicks_label_without_browse_click_and_skips_disabled() {
+    struct HiddenRadioTab {
+        enabled: bool,
+        clicked_label: bool,
+        browse_clicks: usize,
+        label_evals: usize,
+    }
+    impl Driver for HiddenRadioTab {
+        fn call(&mut self, tool: &str, args: Value, _timeout_ms: u64) -> Result<ToolOutput, ClientError> {
+            let expr = args["expression"].as_str().unwrap_or_default();
+            match tool {
+                "snapshot" => Ok(ToolOutput {
+                    text: if self.clicked_label {
+                        "- radio \"Single\" [checked] [ref=e5]\n".into()
+                    } else {
+                        "- radio \"Single\" [ref=e5]\n".into()
+                    },
+                    structured: None,
+                    is_error: false,
+                }),
+                "eval" if expr.contains("requestAnimationFrame") => Ok(ToolOutput {
+                    text: String::new(),
+                    structured: Some(json!({"value": {
+                        "connected": true, "visible": true, "enabled": self.enabled, "uncovered": false, "stable": true, "frames": true
+                    }})),
+                    is_error: false,
+                }),
+                "eval" if expr.contains("lbl.click()") => {
+                    self.label_evals += 1;
+                    self.clicked_label = true;
+                    Ok(ToolOutput { text: String::new(), structured: Some(json!({"value": "done"})), is_error: false })
+                }
+                "eval" if expr.contains("location.href") => Ok(ToolOutput { text: String::new(), structured: Some(json!({"value": URL})), is_error: false }),
+                "click" => {
+                    self.browse_clicks += 1;
+                    Ok(ToolOutput { text: "element not visible".into(), structured: None, is_error: true })
+                }
+                _ => Ok(ToolOutput { text: String::new(), structured: Some(json!({"value": 0})), is_error: false }),
+            }
+        }
+    }
+
+    let plan: Plan = serde_json::from_value(json!({"tab": "1", "auto_accept": true, "allow_origins": [URL], "steps": [{"verb": "click", "target": "e5"}]})).unwrap();
+    let mut tab = HiddenRadioTab { enabled: true, clicked_label: false, browse_clicks: 0, label_evals: 0 };
+    let mut pk = FakePicker;
+    let r = Engine::new(&mut tab, &mut pk, &NoHint, None, Policy::builtin()).run(&plan);
+    assert_eq!((r.completed, r.halted_at), (1, None), "{r:?}");
+    assert_eq!(r.steps[0].readback.as_ref().and_then(|rb| rb.activation), Some("label_dom"));
+    assert_eq!((tab.browse_clicks, tab.label_evals), (0, 1));
+
+    let mut disabled = HiddenRadioTab { enabled: false, clicked_label: false, browse_clicks: 0, label_evals: 0 };
+    let mut pk2 = FakePicker;
+    let r2 = Engine::new(&mut disabled, &mut pk2, &NoHint, None, Policy::builtin()).run(&plan);
+    assert_eq!(r2.halted_at, Some(0));
+    assert_eq!(disabled.label_evals, 0);
+}

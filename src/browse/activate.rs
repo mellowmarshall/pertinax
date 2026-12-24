@@ -49,6 +49,28 @@ const FILLABLE: &[&str] = &["textbox", "searchbox", "spinbutton"];
 
 const ACTIVATABLE: &[&str] = &["button", "link", "checkbox", "radio", "switch", "tab", "menuitem", "menuitemcheckbox", "menuitemradio", "option", "treeitem"];
 
+pub fn is_label_choice_role(role: &str) -> bool {
+    matches!(role, "radio" | "checkbox" | "switch")
+}
+
+macro_rules! label_resolve_js {
+    () => {
+        "const D=e.ownerDocument,W=D.defaultView||window;if(!e.isConnected||e.matches(':disabled')||e.getAttribute('aria-disabled')==='true'||e.closest('[inert],[aria-hidden=\"true\"]'))return null;let lbl=(e.labels&&e.labels.length?e.labels[0]:null);if(!lbl&&e.id){const esc=W.CSS&&W.CSS.escape?W.CSS.escape(e.id):String(e.id).replace(/([\"\\\\])/g,'\\\\$1');lbl=D.querySelector('label[for=\"'+esc+'\"]');}if(!lbl)lbl=e.closest('label');if(!lbl||lbl===e||!lbl.isConnected)return null;lbl.scrollIntoView({block:'center',inline:'center',behavior:'instant'});const cs=W.getComputedStyle(lbl),r=lbl.getBoundingClientRect();if(!r||r.width<=1||r.height<=1||cs.display==='none'||cs.visibility==='hidden'||cs.visibility==='collapse'||!(parseFloat(cs.opacity)>0))return null;const vw=W.innerWidth||0,vh=W.innerHeight||0,cy=r.top+r.height/2;let pt=null;for(const cx of [r.left+Math.min(24,r.width/2),r.left+r.width/2]){if(cx<0||cy<0||cx>=vw||cy>=vh)continue;const top=D.elementFromPoint(cx,cy);if(top&&(top===lbl||lbl.contains(top)||top===e)){pt={vx:cx,vy:cy,vw,vh,w:r.width,h:r.height,outer_w:W.outerWidth||0};break;}}"
+    };
+}
+
+const LABEL_VIEWPORT_POS: &str = concat!(
+    "(e)=>{const W0=e.ownerDocument&&e.ownerDocument.defaultView||window;if(W0!==W0.top)return null;",
+    label_resolve_js!(),
+    "return pt;}"
+);
+
+const ACTIVATE_LABEL: &str = concat!(
+    "(e)=>{const fn=()=>{",
+    label_resolve_js!(),
+    "if(!pt)return null;lbl.click();return 'done';};return fn()||'not_actionable';}"
+);
+
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq)]
 pub struct ClickProbe {
     pub connected: bool,
@@ -75,6 +97,10 @@ const VIEWPORT_POS: &str = "(e)=>{if(!e||!e.isConnected)return null;e.scrollInto
 
 pub fn viewport_pos(d: &mut dyn Driver, tab: &str, ref_id: &str) -> Option<ElementViewportPos> {
     serde_json::from_value(eval(d, tab, Some(ref_id), VIEWPORT_POS, None)?).ok()
+}
+
+pub fn label_viewport_pos(d: &mut dyn Driver, tab: &str, ref_id: &str) -> Option<ElementViewportPos> {
+    serde_json::from_value(eval(d, tab, Some(ref_id), LABEL_VIEWPORT_POS, None)?).ok()
 }
 
 impl ClickProbe {
@@ -134,8 +160,8 @@ pub enum Activation {
     Error(String),
 }
 
-pub fn dom_activate(d: &mut dyn Driver, tab: &str, ref_id: &str) -> Activation {
-    let out = match d.call("eval", json!({"tab": tab, "ref": ref_id, "expression": ACTIVATE}), 3_000) {
+fn eval_activate(d: &mut dyn Driver, tab: &str, ref_id: &str, expr: &str) -> Activation {
+    let out = match d.call("eval", json!({"tab": tab, "ref": ref_id, "expression": expr}), 3_000) {
         Ok(o) => o,
         Err(e) => return Activation::Error(e.to_string()),
     };
@@ -148,6 +174,14 @@ pub fn dom_activate(d: &mut dyn Driver, tab: &str, ref_id: &str) -> Activation {
         Some("not_actionable") => Activation::NotActionable,
         _ => Activation::Error("unexpected activation result".into()),
     }
+}
+
+pub fn dom_activate(d: &mut dyn Driver, tab: &str, ref_id: &str) -> Activation {
+    eval_activate(d, tab, ref_id, ACTIVATE)
+}
+
+pub fn dom_click_label(d: &mut dyn Driver, tab: &str, ref_id: &str) -> Activation {
+    eval_activate(d, tab, ref_id, ACTIVATE_LABEL)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
