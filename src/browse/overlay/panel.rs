@@ -127,6 +127,9 @@ fn spawn_panel(path: &Path) -> Option<()> {
         if UnixStream::connect(path).is_ok() {
             *owner_cache().lock().unwrap_or_else(|e| e.into_inner()) =
                 Some((path.to_path_buf(), ctx.owner_pid, ctx.session_id));
+            if let Some(wid) = ctx.window_id {
+                let _ = exchange(path, &json!({"cmd": "target_window", "window_id": wid}));
+            }
             return Some(());
         }
         std::thread::sleep(Duration::from_millis(30));
@@ -379,7 +382,7 @@ pub fn send_plan(
     send_ensured(&body).is_ok_and(|r| r["ok"].as_bool() == Some(true))
 }
 
-pub fn set_target_window(window_id: u64) -> bool {
+pub fn set_target_window(window_id: u64, geom: Option<[i64; 4]>) -> bool {
     super::latch::set_window_id(Some(window_id));
     if !enabled() || is_stopped() || is_dismissed() {
         return false;
@@ -390,7 +393,11 @@ pub fn set_target_window(window_id: u64) -> bool {
     }
     let ctx = super::latch::current_session();
     let _ = exchange(&path, &json!({"cmd": "owner", "pid": ctx.owner_pid, "session_id": ctx.session_id}));
-    exchange(&path, &json!({"cmd": "target_window", "window_id": window_id})).is_ok()
+    let mut req = json!({"cmd": "target_window", "window_id": window_id});
+    if let Some(g) = geom {
+        req["geom"] = json!(g);
+    }
+    exchange(&path, &req).is_ok()
 }
 
 pub fn covers_point(x: i64, y: i64) -> bool {

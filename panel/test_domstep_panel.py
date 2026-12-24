@@ -525,35 +525,233 @@ class TestDomstepPanel(unittest.TestCase):
     def test_stale_active_subtasks_settle_on_retry_and_completion(self):
         from panel_tree import ACTIVE_STATES, TERMINAL_STATES
 
-        tree = TaskTree()
-        tree.apply_plan("USPS quote", ["Select service", "Verify"])
-        tree.apply_plan(None, None, active_task="Select service")
-        tree.apply_run_state(
+        # 1. Exact USPS scenario: r1 escalates on step 0 leaving 2 pending, r2 reruns all 3
+        t1 = TaskTree()
+        t1.apply_plan("USPS quote", ["Enter ZIPs", "Verify"])
+        t1.apply_plan(None, None, active_task="Enter ZIPs")
+        t1.apply_run_state(
             "r1",
-            [{"label": 'Click "Normal Delivery Time"', "state": "thinking"}],
+            [
+                {"label": "Fill From ZIP", "state": "thinking"},
+                {"label": "Fill To ZIP", "state": "pending"},
+                {"label": 'Click "Calculate"', "state": "pending"},
+            ],
             0,
             "thinking",
             "low score",
-            task="Select service",
+            task="Enter ZIPs",
         )
-        tree.apply_run_state(
+        t1.apply_run_state(
             "r2",
-            [{"label": 'Click "Normal Delivery Time"', "state": "done"}],
-            0,
+            [
+                {"label": "Fill From ZIP", "state": "done"},
+                {"label": "Fill To ZIP", "state": "done"},
+                {"label": 'Click "Calculate"', "state": "done"},
+            ],
+            2,
             "done",
             "",
-            task="Select service",
+            task="Enter ZIPs",
         )
-        self.assertEqual(tree.tasks[0]["subtasks"][0]["state"], "failed")
-        self.assertEqual(tree.tasks[0]["subtasks"][1]["state"], "done")
+        self.assertEqual(
+            [(s["label"], s["state"]) for s in t1.tasks[0]["subtasks"]],
+            [("Fill From ZIP", "done"), ("Fill To ZIP", "done"), ('Click "Calculate"', "done")],
+        )
 
-        # Directly verify _freeze_task settles lingering active subtask on completion
-        tree.tasks[0]["subtasks"].append({"run_id": "r3", "label": "Confirm option", "state": "thinking"})
-        tree.apply_status("done", "")
+        # 2. Partial abort + full retry on same non-terminal task (r1 step 0 done, step 1 failed, step 2 pending -> r2 full 3 steps)
+        t2 = TaskTree()
+        t2.apply_plan("USPS quote", ["Enter ZIPs"])
+        t2.apply_plan(None, None, active_task="Enter ZIPs")
+        t2.apply_run_state(
+            "r1",
+            [
+                {"label": "Fill From ZIP", "state": "done"},
+                {"label": "Fill To ZIP", "state": "failed"},
+                {"label": 'Click "Calculate"', "state": "pending"},
+            ],
+            1,
+            "thinking",
+            "no effect",
+            task="Enter ZIPs",
+        )
+        t2.apply_run_state(
+            "r2",
+            [
+                {"label": "Fill From ZIP", "state": "done"},
+                {"label": "Fill To ZIP", "state": "done"},
+                {"label": 'Click "Calculate"', "state": "done"},
+            ],
+            2,
+            "done",
+            "",
+            task="Enter ZIPs",
+        )
+        self.assertEqual(
+            [(s["label"], s["state"]) for s in t2.tasks[0]["subtasks"]],
+            [("Fill From ZIP", "done"), ("Fill To ZIP", "done"), ('Click "Calculate"', "done")],
+        )
+
+        # 3. Partial abort + tail retry on same task (keeps r1's done step 0, replaces failed/pending tail)
+        t3 = TaskTree()
+        t3.apply_plan("USPS quote", ["Enter ZIPs"])
+        t3.apply_plan(None, None, active_task="Enter ZIPs")
+        t3.apply_run_state(
+            "r1",
+            [
+                {"label": "Fill From ZIP", "state": "done"},
+                {"label": "Fill To ZIP", "state": "failed"},
+                {"label": 'Click "Calculate"', "state": "pending"},
+            ],
+            1,
+            "thinking",
+            "no effect",
+            task="Enter ZIPs",
+        )
+        t3.apply_run_state(
+            "r2",
+            [
+                {"label": "Fill To ZIP", "state": "done"},
+                {"label": 'Click "Calculate"', "state": "done"},
+            ],
+            1,
+            "done",
+            "",
+            task="Enter ZIPs",
+        )
+        self.assertEqual(
+            [(s["label"], s["state"]) for s in t3.tasks[0]["subtasks"]],
+            [("Fill From ZIP", "done"), ("Fill To ZIP", "done"), ('Click "Calculate"', "done")],
+        )
+
+        # 3b. Terminal failed run prunes unexecuted pending row and spawns attempt 2
+        t3f = TaskTree()
+        t3f.apply_plan("USPS quote", ["Enter ZIPs"])
+        t3f.apply_plan(None, None, active_task="Enter ZIPs")
+        t3f.apply_run_state(
+            "r1",
+            [
+                {"label": "Fill From ZIP", "state": "done"},
+                {"label": "Fill To ZIP", "state": "failed"},
+                {"label": 'Click "Calculate"', "state": "pending"},
+            ],
+            1,
+            "failed",
+            "no effect",
+            task="Enter ZIPs",
+        )
+        t3f.apply_run_state(
+            "r2",
+            [
+                {"label": "Fill From ZIP", "state": "done"},
+                {"label": "Fill To ZIP", "state": "done"},
+                {"label": 'Click "Calculate"', "state": "done"},
+            ],
+            2,
+            "done",
+            "",
+            task="Enter ZIPs",
+        )
+        self.assertEqual(len(t3f.tasks), 2)
+        self.assertEqual(
+            [(s["label"], s["state"]) for s in t3f.tasks[0]["subtasks"]],
+            [("Fill From ZIP", "done"), ("Fill To ZIP", "failed")],
+        )
+        self.assertEqual(
+            [(s["label"], s["state"]) for s in t3f.tasks[1]["subtasks"]],
+            [("Fill From ZIP", "done"), ("Fill To ZIP", "done"), ('Click "Calculate"', "done")],
+        )
+
+        # 4. Clean repeated click keeps both rows
+        t4 = TaskTree()
+        t4.apply_plan("Wizard", ["Advance"])
+        t4.apply_plan(None, None, active_task="Advance")
+        t4.apply_run_state("r1", [{"label": 'Click "Next"', "state": "done"}], 0, "done", "", task="Advance")
+        t4.apply_run_state("r2", [{"label": 'Click "Next"', "state": "done"}], 0, "done", "", task="Advance")
+        self.assertEqual(
+            [(s["label"], s["state"]) for s in t4.tasks[0]["subtasks"]],
+            [('Click "Next"', "done"), ('Click "Next"', "done")],
+        )
+
+        # 5. Different-label pivot settles prior thinking step to failed and appends new step
+        t5 = TaskTree()
+        t5.apply_plan("USPS quote", ["Select service", "Verify"])
+        t5.apply_plan(None, None, active_task="Select service")
+        t5.apply_run_state("r1", [{"label": 'Click "Normal Delivery Time"', "state": "thinking"}], 0, "thinking", "low score", task="Select service")
+        t5.apply_run_state("r2", [{"label": 'Click "Priority Mail"', "state": "done"}], 0, "done", "", task="Select service")
+        self.assertEqual(
+            [(s["label"], s["state"]) for s in t5.tasks[0]["subtasks"]],
+            [('Click "Normal Delivery Time"', "failed"), ('Click "Priority Mail"', "done")],
+        )
+
+        # 6. _freeze_task prunes pending rows and settles lingering thinking rows on done/failed
+        t5.tasks[0]["subtasks"].append({"run_id": "r3", "label": "Confirm option", "state": "thinking"})
+        t5.tasks[0]["subtasks"].append({"run_id": "r3", "label": "Never ran", "state": "pending"})
+        t5.apply_status("done", "")
         in_flight = tuple(st for st in ACTIVE_STATES if st not in (*TERMINAL_STATES, "stopped"))
-        self.assertFalse(any(s["state"] in in_flight for s in tree.tasks[0]["subtasks"]))
-        self.assertEqual(tree.tasks[0]["subtasks"][0]["state"], "failed")
-        self.assertEqual(tree.tasks[0]["subtasks"][2]["state"], "done")
+        self.assertFalse(any(s["state"] in (*in_flight, "pending") for s in t5.tasks[0]["subtasks"]))
+        self.assertEqual(
+            [(s["label"], s["state"]) for s in t5.tasks[0]["subtasks"]],
+            [('Click "Normal Delivery Time"', "failed"), ('Click "Priority Mail"', "done"), ("Confirm option", "done")],
+        )
+
+    def test_top_offset_target_window_geom_and_dbus_endpoints(self):
+        import types
+        import unittest.mock as mock
+        import panel_ctrl
+        import panel_layout
+        import panel_window
+
+        # top_offset_for_panel clears tall bookmarks + infobar chrome up to 200px
+        p = types.SimpleNamespace(last_win_geom=(0, 0, 2560, 1392), viewport_h=1244)
+        self.assertEqual(panel_window.top_offset_for_panel(p), 148)
+        p.viewport_h = 1100
+        self.assertEqual(panel_window.top_offset_for_panel(p), 200)
+        p.viewport_h = None
+        self.assertEqual(panel_window.top_offset_for_panel(p), 112)
+        p.last_win_geom = None
+        self.assertEqual(panel_window.top_offset_for_panel(p), 0)
+
+        # target_window IPC applies valid geom immediately and schedules refresh
+        refreshed = []
+        idled = []
+        wp = types.SimpleNamespace(
+            target_window_id=None,
+            last_win_geom=None,
+            schedule_height_refresh=lambda: refreshed.append(True),
+            track_target_window=lambda: False,
+        )
+        fake_glib = types.SimpleNamespace(idle_add=lambda fn: idled.append(fn))
+        res = panel_ctrl.handle_query_cmd(wp, "target_window", {"window_id": 42, "geom": [0, 0, 2560, 1392]}, fake_glib, 30)
+        self.assertEqual(res, {"ok": True})
+        self.assertEqual((wp.target_window_id, wp.last_win_geom, len(refreshed), len(idled)), (42, (0, 0, 2560, 1392), 1, 1))
+
+        # DBUS_WINDOW_ENDPOINTS tries Greenshot before DesktopBridge
+        self.assertEqual(panel_layout.DBUS_WINDOW_ENDPOINTS[0], ("/org/devtools/Greenshot", "org.devtools.Greenshot"))
+        self.assertEqual(panel_layout.DBUS_WINDOW_ENDPOINTS[1], ("/org/devtools/DesktopBridge", "org.devtools.DesktopBridge"))
+        seen_paths = []
+
+        class FakeRes:
+            def unpack(self):
+                return ('[{"id": 9, "title": "Agent Chrome"}]',)
+
+        class FakeProxy:
+            def call_sync(self, *_args):
+                return FakeRes()
+
+        def fake_new_proxy(_bus, _flags, _info, _dest, obj_path, _iface, _cancellable):
+            seen_paths.append(obj_path)
+            return FakeProxy()
+
+        fake_gio = types.SimpleNamespace(
+            BusType=types.SimpleNamespace(SESSION=1),
+            DBusProxyFlags=types.SimpleNamespace(NONE=0),
+            DBusProxy=types.SimpleNamespace(new_for_bus_sync=fake_new_proxy),
+        )
+        fake_repo = types.SimpleNamespace(Gio=fake_gio)
+        with mock.patch.dict(sys.modules, {"gi": types.SimpleNamespace(repository=fake_repo), "gi.repository": fake_repo}):
+            _proxy, wins = panel_layout.list_windows_dbus(None)
+        self.assertEqual(seen_paths, ["/org/devtools/Greenshot"])
+        self.assertEqual(wins, [{"id": 9, "title": "Agent Chrome"}])
 
     def test_toggle_switches_style_and_state_classes(self):
         import panel_chrome

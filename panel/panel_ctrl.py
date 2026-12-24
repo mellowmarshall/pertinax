@@ -198,6 +198,16 @@ def handle_query_cmd(
     if cmd == "target_window":
         wid = req.get("window_id")
         panel.target_window_id = int(wid) if isinstance(wid, int) else None
+        geom = req.get("geom")
+        if (
+            isinstance(geom, (list, tuple))
+            and len(geom) == 4
+            and all(isinstance(v, (int, float)) for v in geom)
+            and geom[2] > 100
+            and geom[3] > 100
+        ):
+            panel.last_win_geom = (int(geom[0]), int(geom[1]), int(geom[2]), int(geom[3]))
+            panel.schedule_height_refresh()
         glib.idle_add(panel.track_target_window)
         return {"ok": True}
     if cmd == "snapshot":
