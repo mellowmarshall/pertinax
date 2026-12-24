@@ -177,6 +177,7 @@ mod tests {
             value: Some(ValueSpec::Literal("secret@example.com".into())),
             expect: None,
             timeout_ms: None,
+            confirmed: false,
         };
         let label = format_step_label(&fill, Some("secret@example.com"));
         assert_eq!(label, "Fill Email");
@@ -190,6 +191,7 @@ mod tests {
             value: None,
             expect: None,
             timeout_ms: None,
+            confirmed: false,
         };
         assert_eq!(format_step_label(&click, None), "Click \"Submit\"");
     }

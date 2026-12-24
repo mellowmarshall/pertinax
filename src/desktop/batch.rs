@@ -11,7 +11,7 @@ use crate::pick::policy::Policy;
 use crate::pick::wire::{BatchQuery, Picker};
 use crate::run::escalate::Reason;
 use crate::run::report::{self, StepCtx, StepReport};
-use crate::run::resolve::{PickTiming, pre_snapshot_confirm};
+use crate::run::resolve::{PickTiming, query_confirm_hit};
 use crate::safety::confirm;
 use std::time::Instant;
 
@@ -22,7 +22,7 @@ pub fn batchable_desktop_len(steps: &[Step]) -> usize {
         let ok_verb = matches!(s.verb, Verb::Click | Verb::Fill | Verb::Select);
         let ok_target = matches!(s.target, Some(TargetSpec::Query { within: None, .. }));
         let ok_expect = s.expect.as_ref().is_none_or(|e| e.is_empty());
-        if ok_surface && !s.verb.is_surface_switch() && s.app.is_none() && ok_verb && ok_target && ok_expect && pre_snapshot_confirm(s).is_none() {
+        if ok_surface && !s.verb.is_surface_switch() && s.app.is_none() && ok_verb && ok_target && ok_expect && !s.confirmed && query_confirm_hit(s).is_none() {
             n += 1;
         } else {
             break;

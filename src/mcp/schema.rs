@@ -26,7 +26,8 @@ fn step_schema() -> Value {
             "target": target_schema(),
             "value": {"description": "Literal string, or {\"secret\": NAME} read from DOMSTEP_SECRET_<NAME>; never logged", "anyOf": [{"type": "string"}, {"type": "object", "properties": {"secret": {"type": "string"}}, "required": ["secret"]}]},
             "expect": {"type": "object", "properties": {"url": {"type": "string"}, "text": {"type": "string"}, "gone": {"type": "string"}}},
-            "timeout_ms": {"type": "integer", "minimum": 100, "maximum": 120000}
+            "timeout_ms": {"type": "integer", "minimum": 100, "maximum": 120000},
+            "confirmed": {"type": "boolean", "description": "Set true only when the user has explicitly authorized this confirm-gated action (e.g., Login, Add to Order, Checkout). Never bypasses low-confidence gates or sensitive plaintext Fill checks."}
         },
         "required": ["verb"]
     })
@@ -57,19 +58,24 @@ pub fn tools() -> Value {
     json!([
         {
             "name": "computer_run",
-            "description": "Unified computer-use loop routing automatically across Chrome DOM (W2_Ettin), native Linux desktop AT-SPI (cua-driver + W2_Ettin), and DeskDive visual fallback (Dexter + VLX) within one plan. Supports mixed web and desktop steps via open_url, launch_app, focus_app, or per-step surface/app.",
+            "description": "Unified computer-use loop routing automatically across Chrome DOM (W2_Ettin), native Linux desktop AT-SPI (GNOME/AT-SPI + W2_Ettin), and DeskDive visual fallback (Dexter + VLX) within one plan. Supports mixed web and desktop steps via open_url, launch_app, focus_app, or per-step surface/app. Actions auto-wait for DOM settle; avoid fixed sleeps and prefer reactive expect or omitting wait.",
             "inputSchema": {"type": "object", "properties": unified_props, "required": ["steps"]}
         },
         {
             "name": "computer_observe",
-            "description": "List active desktop windows (and optional AT-SPI elements for `app`) via cua-driver.",
+            "description": "Observe either a live browser tab/URL (returns accessibility snapshot and tab id; web URLs only) or active desktop windows (and optional AT-SPI elements for `app`) via GNOME/AT-SPI.",
             "inputSchema": {"type": "object", "properties": {
-                "app": {"type": "string", "description": "Optional app name/title to snapshot AT-SPI elements for"}
+                "app": {"type": "string", "description": "Optional app name/title to snapshot AT-SPI elements for"},
+                "tab": {"type": "string", "description": "Existing browse tab id to snapshot"},
+                "url": {"type": "string", "description": "Web URL to open and snapshot"},
+                "foreground": {"type": "boolean", "description": "Open new URL tab visibly maximized and track overlay panel"},
+                "compact": {"type": "boolean", "default": true, "description": "Set false to expand collapsed snapshot regions"},
+                "within": {"type": "string", "description": "Optional selector/ref scope for web snapshots (default body)"}
             }}
         },
         {
             "name": "web_run",
-            "description": "Run deterministic DOM steps in the user's browser through browse. Stops at the first step that needs a decision and returns a versioned handoff packet (reason, route, candidates marked untrusted). Auto-accept only applies to origins also listed in the server's DOMSTEP_ALLOW_ORIGINS.",
+            "description": "Run deterministic DOM steps in the user's browser through browse. Stops at the first step that needs a decision and returns a versioned handoff packet (reason, route, candidates marked untrusted). Auto-accept only applies to origins also listed in the server's DOMSTEP_ALLOW_ORIGINS. Actions auto-wait for DOM settle; avoid fixed sleeps and prefer reactive expect or omitting wait.",
             "inputSchema": {"type": "object", "properties": run_props, "required": ["steps"]}
         },
         {
@@ -89,13 +95,15 @@ pub fn tools() -> Value {
         },
         {
             "name": "web_overlay",
-            "description": "Update the bottom subtitle scrim status and live thinking text on a browse tab.",
+            "description": "Update the left-docked overlay panel (or tab fallback) status, objective, upcoming steps, and live thinking text.",
             "inputSchema": {"type": "object", "properties": {
-                "tab": {"type": "string"},
-                "state": {"type": "string", "enum": ["thinking", "active", "paused", "done", "confirm", "stopped", "visual", "clear"], "default": "thinking"},
-                "text": {"type": "string", "description": "Live LLM thinking/output text shown in the scrim"},
-                "step": {"type": "string", "description": "Optional active step label"}
-            }, "required": ["tab"]}
+                "tab": {"type": "string", "description": "Optional browse tab id (not required when native panel is active)"},
+                "state": {"type": "string", "enum": ["planning", "thinking", "active", "paused", "done", "confirm", "stopped", "visual", "clear"], "default": "thinking"},
+                "text": {"type": "string", "description": "Live LLM thinking/output text shown in the panel"},
+                "step": {"type": "string", "description": "Optional active step label"},
+                "goal": {"type": "string", "description": "Optional objective text shown at the top of the panel"},
+                "upcoming": {"type": "array", "items": {"type": "string"}, "description": "Optional upcoming milestone labels"}
+            }}
         }
     ])
 }
@@ -115,8 +123,20 @@ mod tests {
     #[test]
     fn exposes_six_tools_with_schemas() {
         assert_eq!(tool_names(), vec!["computer_run", "computer_observe", "web_run", "web_resolve", "web_feedback", "web_overlay"]);
-        for t in tools().as_array().unwrap() {
+        let arr = tools();
+        for t in arr.as_array().unwrap() {
             assert_eq!(t["inputSchema"]["type"], "object");
         }
+        let obs = arr.as_array().unwrap().iter().find(|t| t["name"] == "computer_observe").unwrap();
+        for k in ["app", "tab", "url", "foreground", "compact", "within"] {
+            assert!(obs["inputSchema"]["properties"].get(k).is_some(), "missing {k}");
+        }
+        let ov = arr.as_array().unwrap().iter().find(|t| t["name"] == "web_overlay").unwrap();
+        assert!(ov["inputSchema"]["properties"]["state"]["enum"].as_array().unwrap().iter().any(|v| v == "planning"));
+        assert!(ov["inputSchema"]["properties"].get("goal").is_some());
+        assert!(ov["inputSchema"]["properties"].get("upcoming").is_some());
+        assert!(ov["inputSchema"].get("required").is_none());
+        let cr = arr.as_array().unwrap().iter().find(|t| t["name"] == "computer_run").unwrap();
+        assert!(cr["inputSchema"]["properties"]["steps"]["items"]["properties"].get("confirmed").is_some());
     }
 }

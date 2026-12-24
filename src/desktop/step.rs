@@ -11,7 +11,7 @@ use crate::pick::policy::Policy;
 use crate::pick::wire::Picker;
 use crate::run::escalate::Reason;
 use crate::run::report::{self, StepCtx, StepReport};
-use crate::run::resolve::{PickTiming, pre_snapshot_confirm};
+use crate::run::resolve::{PickTiming, pre_snapshot_confirm, query_confirm_hit};
 use crate::safety::confirm;
 use crate::visual::{self, VisualRequest, VisualStatus, VisualTier};
 use std::time::Instant;
@@ -255,6 +255,10 @@ pub fn run_desktop_step<'v, 't>(
             cands.sort_by(|a, b| b.lexical.total_cmp(&a.lexical).then(a.order.cmp(&b.order)));
             ctx.candidates = cands.clone();
             if cands.is_empty() {
+                if !step.confirmed && let Some(h) = query_confirm_hit(step) {
+                    ctx.confirm_source = h.confirm_source;
+                    return finish_step(exec, step, t0, &origin, &tab_label, mode, rep, ctx, Some(h.reason), h.detail, None);
+                }
                 if try_visual_fallback(visual, step, Reason::NoCandidate, &mut ctx).is_ok() {
                     rep.outcome = Some(Outcome::Changed);
                     return finish_step(exec, step, t0, &origin, &tab_label, mode, rep, ctx, None, None, None);
@@ -282,6 +286,21 @@ pub fn run_desktop_step<'v, 't>(
             ctx.margin = v.would_pick.as_ref().map(|p| p.margin);
             ctx.would_pick = v.would_pick.as_ref().map(|p| p.id.clone());
             if !v.accept {
+                if !step.confirmed {
+                    if let Some(ref pick) = v.would_pick
+                        && let Some(c) = cands.iter().find(|c| c.id == pick.id)
+                    {
+                        let ask = confirm::Ask { query: target.query_text(), within: target.within(), key: None, explicit_ref: false, secret: false };
+                        let ct = confirm::Target { name: &c.name, role: &c.role, ancestor: &c.ancestor, state: &c.state };
+                        if let Some(hit) = confirm::check(step.verb, ask, Some(ct)) {
+                            ctx.confirm_source = Some(hit.source);
+                            return finish_step(exec, step, t0, &origin, &tab_label, mode, rep, ctx, Some(Reason::ConfirmRequired), Some(format!("{} matched `{}`", hit.source, hit.term)), v.would_pick);
+                        }
+                    } else if let Some(h) = query_confirm_hit(step) {
+                        ctx.confirm_source = h.confirm_source;
+                        return finish_step(exec, step, t0, &origin, &tab_label, mode, rep, ctx, Some(h.reason), h.detail, v.would_pick);
+                    }
+                }
                 let r = v.reason.unwrap_or(Reason::LowScore);
                 if matches!(r, Reason::NoCandidate | Reason::LowScore) && mode == Mode::AutoAccept
                     && try_visual_fallback(visual, step, r, &mut ctx).is_ok()
@@ -303,17 +322,19 @@ pub fn run_desktop_step<'v, 't>(
     let Some(cand) = chosen else {
         return finish_step(exec, step, t0, &origin, &tab_label, mode, rep, ctx, Some(Reason::NoCandidate), Some("desktop target not found".into()), would_pick);
     };
-    let ask = confirm::Ask {
-        query: target.query_text(),
-        within: target.within(),
-        key: None,
-        explicit_ref: matches!(target, TargetSpec::Ref(_)),
-        secret: false,
-    };
-    let ct = confirm::Target { name: &cand.name, role: &cand.role, ancestor: &cand.ancestor, state: &cand.state };
-    if let Some(hit) = confirm::check(step.verb, ask, Some(ct)) {
-        ctx.confirm_source = Some(hit.source);
-        return finish_step(exec, step, t0, &origin, &tab_label, mode, rep, ctx, Some(Reason::ConfirmRequired), Some(format!("{} matched `{}`", hit.source, hit.term)), would_pick);
+    if !step.confirmed {
+        let ask = confirm::Ask {
+            query: target.query_text(),
+            within: target.within(),
+            key: None,
+            explicit_ref: matches!(target, TargetSpec::Ref(_)),
+            secret: false,
+        };
+        let ct = confirm::Target { name: &cand.name, role: &cand.role, ancestor: &cand.ancestor, state: &cand.state };
+        if let Some(hit) = confirm::check(step.verb, ask, Some(ct)) {
+            ctx.confirm_source = Some(hit.source);
+            return finish_step(exec, step, t0, &origin, &tab_label, mode, rep, ctx, Some(Reason::ConfirmRequired), Some(format!("{} matched `{}`", hit.source, hit.term)), would_pick);
+        }
     }
 
     if let Err(e) = exec.desktop.act(step.verb, exec.win, Some(&cand.id), value.as_deref()) {

@@ -70,6 +70,15 @@ impl Engine<'_> {
         let expect = step.expect();
         match step.verb {
             Verb::Wait => {
+                if expect.is_empty()
+                    && let Some(raw) = value.map(str::trim)
+                    && !raw.is_empty()
+                    && raw.bytes().all(|b| b.is_ascii_digit())
+                    && let Ok(ms) = raw.parse::<u64>()
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(ms.min(5_000)));
+                    return Ok(Outcome::Confirmed);
+                }
                 let text = expect.text.as_deref().or(value);
                 let rb = act::wait_for(self.driver, &self.tab, text, expect.url.as_deref(), step.timeout());
                 if rb.timed_out || !rb.ok {

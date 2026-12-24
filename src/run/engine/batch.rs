@@ -9,7 +9,7 @@ use crate::ledger::redact::{origin, strip_url};
 use crate::pick::gate::{self, Mode, Verdict};
 use crate::pick::wire::BatchQuery;
 use crate::run::escalate::Reason;
-use crate::run::resolve::{PickTiming, pre_snapshot_confirm};
+use crate::run::resolve::{PickTiming, query_confirm_hit};
 use crate::safety::confirm;
 use std::collections::HashSet;
 use std::time::Instant;
@@ -24,7 +24,7 @@ pub fn batchable_web_len(steps: &[Step], mode: Mode) -> usize {
         let ok_verb = matches!(s.verb, Verb::Fill | Verb::Select);
         let ok_target = matches!(s.target, Some(TargetSpec::Query { within: None, .. }));
         let ok_expect = s.expect.as_ref().is_none_or(|e| e.is_empty());
-        if ok_surface && !s.verb.is_surface_switch() && s.app.is_none() && ok_verb && ok_target && ok_expect && pre_snapshot_confirm(s).is_none() {
+        if ok_surface && !s.verb.is_surface_switch() && s.app.is_none() && ok_verb && ok_target && ok_expect && !s.confirmed && query_confirm_hit(s).is_none() {
             n += 1;
         } else {
             break;

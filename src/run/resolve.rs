@@ -69,11 +69,18 @@ fn as_target(c: &Candidate) -> Target<'_> {
     Target { name: &c.name, role: &c.role, ancestor: &c.ancestor, state: &c.state }
 }
 
-pub fn pre_snapshot_confirm(step: &Step) -> Option<Box<Halt>> {
+pub fn query_confirm_hit(step: &Step) -> Option<Box<Halt>> {
     let targetless = step.target.is_none();
     let a = ask(step, targetless);
     let a = if targetless || step.verb != Verb::Press { a } else { Ask { key: None, ..a } };
     confirm::check(step.verb, a, None).map(|h| Halt::confirm(h, &[]))
+}
+
+pub fn pre_snapshot_confirm(step: &Step) -> Option<Box<Halt>> {
+    if step.confirmed || step.target.is_some() {
+        return None;
+    }
+    query_confirm_hit(step)
 }
 
 pub fn resolve_targetless_search_enter(d: &mut dyn Driver, tab: &str, step: &Step, last_filled_search: bool) -> bool {
@@ -117,6 +124,15 @@ pub fn is_search_fill(d: &mut dyn Driver, tab: &str, step: &Step, ref_id: Option
 
 fn post_pick_confirm(d: &mut dyn Driver, tab: &str, step: &Step, c: &Candidate, cands: &[Candidate]) -> Option<Box<Halt>> {
     let a = ask(step, true);
+    if step.confirmed {
+        if step.verb != Verb::Fill || a.secret {
+            return None;
+        }
+        return match act::field_meta(d, tab, &c.id) {
+            Some(meta) => confirm::check_field(a, &meta).map(|h| Halt::confirm(h, cands)),
+            None => Some(Box::new(Halt { candidates: cands.to_vec(), confirm_source: Some("field_unavailable"), ..Halt::new(Reason::ConfirmRequired, "field metadata unavailable; fail closed".to_string()) })),
+        };
+    }
     let hit = confirm::check(step.verb, a, Some(as_target(c)));
     if step.verb == Verb::Press && a.key.is_some_and(confirm::is_activation_key) && confirm::is_input_role(&c.role) {
         let meta = act::field_meta(d, tab, &c.id);
@@ -173,6 +189,9 @@ pub fn resolve(d: &mut dyn Driver, tab: &str, snap: &Snapshot, step: &Step, pick
         return Ok(Resolved { ref_id: Some(r.clone()), candidates: cands, verdict: None, picker: "explicit-ref".into(), timing: None, response: None });
     }
     let query = target.query_text().unwrap_or_default();
+    if cands.is_empty() && !step.confirmed && let Some(h) = query_confirm_hit(step) {
+        return Err(h);
+    }
     if cands.is_empty() || cands.iter().all(|c| c.lexical == 0.0) {
         let h = opaque_or_none(d, tab, snap, step, query);
         if cands.is_empty() || h.reason != Reason::NoCandidate {
@@ -213,6 +232,15 @@ pub fn resolve(d: &mut dyn Driver, tab: &str, snap: &Snapshot, step: &Step, pick
             && let Some(c) = cands.iter().find(|c| c.id == pick.id)
             && let Some(mut h) = post_pick_confirm(d, tab, step, c, &cands)
         {
+            h.probs = verdict.probs.clone();
+            h.would_pick = verdict.would_pick.clone();
+            h.picker = picker_name.clone();
+            h.timing = timing.clone();
+            h.response = Some(resp.clone());
+            return Err(h);
+        }
+        if !step.confirmed && let Some(mut h) = query_confirm_hit(step) {
+            h.candidates = cands.clone();
             h.probs = verdict.probs.clone();
             h.would_pick = verdict.would_pick.clone();
             h.picker = picker_name.clone();
