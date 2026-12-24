@@ -22,11 +22,11 @@ STATE_GLYPHS = {
     "done": "done",
     "failed": "fail",
     "retrying": "retry",
-    "planning": "work",
-    "working": "work",
-    "active": "work",
+    "planning": "active",
+    "working": "active",
+    "active": "active",
     "visual": "look",
-    "thinking": "work",
+    "thinking": "active",
     "paused": "pause",
     "takeover": "you",
     "confirm": "ask",
@@ -34,16 +34,6 @@ STATE_GLYPHS = {
     "needs_input": "ask",
     "stopped": "stop",
     "pending": "pending",
-}
-
-MOTION_BY_STATE = {
-    "active": "ds-spin",
-    "working": "ds-spin",
-    "planning": "ds-spin",
-    "thinking": "ds-spin",
-    "retrying": "ds-spin",
-    "visual": "ds-pulse",
-    "takeover": "ds-pulse",
 }
 
 
@@ -287,13 +277,12 @@ class StepListView:
                 ssc.remove_class("ds-sub-you")
                 gsc.remove_class("ds-sub-glyph-you")
                 self._set_state_classes(glyph, "ds-sub-glyph-", sst)
-                motion = MOTION_BY_STATE.get(sst, "") if allow_motion else ""
-                set_glyph(glyph, STATE_GLYPHS.get(sst, "pending"), 14, motion)
+                set_glyph(glyph, STATE_GLYPHS.get(sst, "pending"), 14, "")
             if slbl.get_text() != disp_label:
                 slbl.set_text(disp_label)
 
     def render(self, tasks: list[dict[str, Any]], active_task_idx: int, ui_state: str = "working") -> None:
-        allow_motion = ui_state not in STILL_UI_STATES
+        allow_motion = False
         if len(tasks) < len(self.task_blocks):
             for child in self.box.get_children():
                 self.box.remove(child)
@@ -315,8 +304,7 @@ class StepListView:
             self._set_state_classes(blk["ic"], "ds-badge-", st)
             isc = blk["ic"].get_style_context()
             isc.add_class("ds-badge-inferred") if inferred else isc.remove_class("ds-badge-inferred")
-            motion = MOTION_BY_STATE.get(st, "") if allow_motion else ""
-            set_glyph(blk["ic"], STATE_GLYPHS.get(st, "pending"), 18, motion)
+            set_glyph(blk["ic"], STATE_GLYPHS.get(st, "pending"), 18, "")
             if prev_st and prev_st != "done" and st == "done" and not inferred:
                 rsc = blk["row"].get_style_context()
                 rsc.add_class("ds-row-just-done")

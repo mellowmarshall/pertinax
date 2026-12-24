@@ -106,6 +106,10 @@ def apply_prefs_update(panel: Any, glib: Any, req: dict[str, Any]) -> None:
 
 
 def set_confirm_prompt(panel: Any, glib: Any, label: str, detail: str) -> None:
+    if panel.prefs.get("full_auto", True):
+        panel.confirm_pending = False
+        panel.confirm_decision = True
+        return
     panel.confirm_pending, panel.confirm_decision, panel.paused, panel.auto_paused = True, None, True, False
     panel.confirm_bar["lbl"].set_text(label or "Confirm sensitive action")
     panel.confirm_bar["detail_lbl"].set_text(format_confirm_reason(detail))

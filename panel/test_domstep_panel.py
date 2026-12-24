@@ -733,6 +733,25 @@ class TestDomstepPanel(unittest.TestCase):
         self.assertEqual(ps.close_tooltip_for("working"), "Hide panel. Automation continues")
         self.assertEqual(ps.close_tooltip_for("paused"), "Close and stop automation")
 
+        # Full Auto never shows approval prompt; turning it off allows prompt
+        class FakeLbl:
+            def __init__(self): self.txt = ""
+            def set_text(self, t): self.txt = t
+        auto_p = types.SimpleNamespace(
+            prefs={"full_auto": True, "collapsed": False}, confirm_pending=False, confirm_decision=None,
+            paused=False, auto_paused=False, hover_expanded=False,
+            confirm_bar={"lbl": FakeLbl(), "detail_lbl": FakeLbl()},
+            apply_header=lambda: None,
+        )
+        panel_modes.set_confirm_prompt(auto_p, fake_glib, 'Click "Order"', "query matched `order`")
+        self.assertFalse(auto_p.confirm_pending)
+        self.assertTrue(auto_p.confirm_decision)
+        auto_p.prefs["full_auto"] = False
+        panel_modes.set_confirm_prompt(auto_p, fake_glib, 'Click "Order"', "query matched `order`")
+        self.assertTrue(auto_p.confirm_pending)
+        self.assertIsNone(auto_p.confirm_decision)
+        self.assertEqual(auto_p.confirm_bar["detail_lbl"].txt, "Flagged: contains “order”")
+
     def test_css_parses_icons_load_and_pango_widths_fit_372px(self):
         import gi
         gi.require_version("Gtk", "3.0")
@@ -749,7 +768,10 @@ class TestDomstepPanel(unittest.TestCase):
         prov.load_from_data(pt.PANEL_CSS)
         self.assertEqual(errors, [], f"CSS parse errors: {errors}")
 
-        self.assertEqual(len(pg.ALL_GLYPHS), 17)
+        self.assertEqual(len(pg.ALL_GLYPHS), 18)
+        steps_src = (Path(__file__).resolve().parent / "panel_steps.py").read_text(encoding="utf-8")
+        self.assertNotIn("ds-spin", steps_src)
+        self.assertNotIn("MOTION_BY_STATE", steps_src)
         for name in pg.ALL_GLYPHS:
             p = pg.icon_path(name)
             self.assertTrue(p.is_file(), f"missing {p}")
