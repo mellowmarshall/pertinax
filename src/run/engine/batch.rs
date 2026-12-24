@@ -261,15 +261,19 @@ impl Engine<'_> {
             }
             let probe = deliver::probe_for(self.driver, &self.tab, step.verb, Some(&item.ref_id), &item.role);
             let job = Delivery { verb: step.verb, ref_id: Some(&item.ref_id), value: item.value.as_deref(), role: &item.role, probe, timeout_ms: step.timeout(), expect_url: None, natural: self.foreground };
-            let mut rb = deliver::send(self.driver, &self.tab, &job, self.url.as_deref());
+            let url_now = self.url.clone();
+            let mut rb = self.deliver_with_popup_retry(&job, url_now.as_deref());
             deliver::check_fill(self.driver, &self.tab, &job, &mut rb);
             if self.overlay {
                 overlay::set_acting(self.driver, &self.tab, false);
             }
             if let Some(r) = escalate::from_readback(&rb) {
+                let detail = format!("browse readback: {}", r.as_str());
+                let secret = report::sensitive_value(step);
+                self.paint_escalation(trail_start + item.pos, r, Some(&detail), Some(&item.ref_id), item.ctx.top_p, secret.as_deref());
                 item.rep.readback = Some(rb.clone());
                 item.rep.latency_ms = step_t0.elapsed().as_millis() as u64;
-                item.rep.escalation = Some(self.web_halt_pkt(item.idx, step, r, format!("browse readback: {}", r.as_str()), &item.ctx, None));
+                item.rep.escalation = Some(self.web_halt_pkt(item.idx, step, r, detail, &item.ctx, None));
                 out.push(self.finish_web_record(step, item.rep, &item.ctx, Some(r)));
                 return out;
             }
@@ -278,9 +282,12 @@ impl Engine<'_> {
             }
             if rb.url_changed && before_url.as_deref().and_then(origin) != self.url.as_deref().and_then(origin) {
                 let to = self.url.as_deref().map(strip_url).unwrap_or_default();
+                let detail = format!("navigated to {to}");
+                let secret = report::sensitive_value(step);
+                self.paint_escalation(trail_start + item.pos, Reason::UnexpectedNav, Some(&detail), Some(&item.ref_id), item.ctx.top_p, secret.as_deref());
                 item.rep.readback = Some(rb);
                 item.rep.latency_ms = step_t0.elapsed().as_millis() as u64;
-                item.rep.escalation = Some(self.web_halt_pkt(item.idx, step, Reason::UnexpectedNav, format!("navigated to {to}"), &item.ctx, None));
+                item.rep.escalation = Some(self.web_halt_pkt(item.idx, step, Reason::UnexpectedNav, detail, &item.ctx, None));
                 out.push(self.finish_web_record(step, item.rep, &item.ctx, Some(Reason::UnexpectedNav)));
                 return out;
             }
@@ -301,6 +308,10 @@ impl Engine<'_> {
             }
         }
         if let Some((mut rep, ctx, reason, pos)) = halted_tail {
+            let detail = rep.escalation.as_ref().and_then(|e| e.detail.clone());
+            let wp = rep.escalation.as_ref().and_then(|e| e.would_pick.as_ref().map(|p| p.id.clone()));
+            let secret = report::sensitive_value(&steps[pos]);
+            self.paint_escalation(trail_start + pos, reason, detail.as_deref(), wp.as_deref(), ctx.top_p, secret.as_deref());
             rep.latency_ms = t0.elapsed().as_millis() as u64;
             out.push(self.finish_web_record(&steps[pos], rep, &ctx, Some(reason)));
         }

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-const CONNECT_WAIT_MS: u64 = 1_500;
+const CONNECT_WAIT_MS: u64 = 2_500;
 const IO_TIMEOUT: Duration = Duration::from_millis(800);
 
 pub fn sock_path() -> Option<PathBuf> {
@@ -16,10 +16,10 @@ pub fn sock_path() -> Option<PathBuf> {
             return Some(PathBuf::from(trimmed));
         }
     }
-    let dir = std::env::var("XDG_RUNTIME_DIR").ok()?;
-    if dir.trim().is_empty() {
-        return None;
-    }
+    let dir = std::env::var("XDG_RUNTIME_DIR")
+        .ok()
+        .filter(|d| !d.trim().is_empty())
+        .or_else(|| crate::desktop::session_env::discover().xdg_runtime_dir)?;
     Some(PathBuf::from(dir).join("domstep").join("panel.sock"))
 }
 
@@ -30,9 +30,7 @@ pub fn enabled() -> bool {
     if std::env::var("DOMSTEP_PANEL").ok().as_deref() == Some("0") {
         return false;
     }
-    let has_display = std::env::var("DISPLAY").is_ok_and(|v| !v.is_empty())
-        || std::env::var("WAYLAND_DISPLAY").is_ok_and(|v| !v.is_empty());
-    has_display && sock_path().is_some()
+    crate::desktop::session_env::discover().has_display() && sock_path().is_some()
 }
 
 fn find_panel_bin() -> Option<PathBuf> {
@@ -92,6 +90,7 @@ pub fn ensure_running() -> Option<PathBuf> {
     } else {
         Command::new(&bin)
     };
+    crate::desktop::session_env::discover().apply_to(&mut cmd);
     cmd.env("GDK_BACKEND", "x11")
         .env("DOMSTEP_PANEL_SOCK", &path)
         .stdin(Stdio::null())

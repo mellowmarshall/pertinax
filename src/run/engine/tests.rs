@@ -938,3 +938,31 @@ fn numeric_wait_sleeps_ms_and_text_wait_still_calls_wait_for() {
     let r_txt = Engine::new(&mut tab, &mut pk, &NoHint, None, Policy::builtin()).run(&p_txt);
     assert_eq!((r_txt.completed, tab.wait_for_calls, tab.last_text.as_deref()), (1, 1, Some("Loaded")));
 }
+
+#[test]
+fn popup_error_without_desktop_does_not_loop_and_transient_retry_still_runs() {
+    struct PopupTab {
+        snaps: usize,
+        err: &'static str,
+    }
+    impl Driver for PopupTab {
+        fn call(&mut self, tool: &str, _args: Value, _timeout_ms: u64) -> Result<ToolOutput, ClientError> {
+            match tool {
+                "snapshot" => {
+                    self.snaps += 1;
+                    Ok(ToolOutput { text: self.err.into(), structured: None, is_error: true })
+                }
+                "eval" => Ok(ToolOutput { text: String::new(), structured: Some(json!({"value": URL})), is_error: false }),
+                other => Err(ClientError::Protocol(format!("unexpected tool {other}"))),
+            }
+        }
+    }
+    let p: Plan = serde_json::from_value(json!({"tab": "1", "foreground": true, "steps": [{"verb": "click", "target": "e1"}]})).unwrap();
+    let mut tab = PopupTab { snaps: 0, err: "Another extension's popup (a password manager) is covering the page" };
+    let mut pk = FakePicker;
+    let mut eng = Engine::new(&mut tab, &mut pk, &NoHint, None, Policy::builtin());
+    eng.retry_settle_ms = 0;
+    let r = eng.run(&p);
+    assert_eq!((reason(&r), tab.snaps), (Some(Reason::ToolError), 2), "{r:?}");
+    assert!(!crate::desktop::session_env::is_extension_popup_err("Execution context was destroyed"));
+}

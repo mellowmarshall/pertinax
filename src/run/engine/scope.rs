@@ -1,15 +1,39 @@
 use super::{Engine, Halt, halt};
-use crate::browse::act::{self, Scope};
+use crate::browse::act::{self, Readback, Scope};
 use crate::browse::snapshot::Snapshot;
+use crate::desktop::session_env;
 use crate::dom::diff::{self, Outcome, SnapshotDiff};
 use crate::grammar::step::{Step, TargetSpec, Verb};
 use crate::ledger::redact::strip_url;
+use crate::run::deliver::{self, Delivery};
 use crate::run::escalate::Reason;
 
 impl Engine<'_> {
+    pub(super) fn try_dismiss_extension_popup(&self) -> bool {
+        self.foreground
+            && self
+                .desktop
+                .as_ref()
+                .is_some_and(|d| d.dismiss_extension_popup(self.web_window_id))
+    }
+
+    pub(super) fn deliver_with_popup_retry(&mut self, job: &Delivery<'_>, before_url: Option<&str>) -> Readback {
+        let rb = deliver::send(self.driver, &self.tab, job, before_url);
+        if !rb.ok
+            && rb.error.as_deref().is_some_and(session_env::is_extension_popup_err)
+            && self.try_dismiss_extension_popup()
+        {
+            return deliver::send(self.driver, &self.tab, job, before_url);
+        }
+        rb
+    }
+
     pub(super) fn snapshot(&mut self) -> Result<Snapshot, Box<Halt>> {
         let res = match act::snapshot(self.driver, &self.tab) {
             Ok(ok) => Ok(ok),
+            Err(e) if session_env::is_extension_popup_err(&e) && self.try_dismiss_extension_popup() => {
+                act::snapshot(self.driver, &self.tab)
+            }
             Err(e) if super::is_transient_snapshot_err(&e) => {
                 if self.retry_settle_ms > 0 {
                     std::thread::sleep(std::time::Duration::from_millis(self.retry_settle_ms));

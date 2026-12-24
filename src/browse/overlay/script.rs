@@ -175,9 +175,12 @@ pub const RENDER_JS: &str = r#"(_el, arg)=>{
       else if(s==='visual'){fg='#C4B5FD';label='Visual';pulse=true;}
       else if(s==='done'){fg='#6EE7B7';label='Done';pulse=false;}
       const argNow=host.__domstepLastArg||{};
-      const total=Array.isArray(argNow.steps)?argNow.steps.length:0;
-      const doneCnt=Array.isArray(argNow.steps)?argNow.steps.filter(x=>x&&x.state==='done').length:0;
-      const prog=total>0&&s!=='planning'?` · ${doneCnt}/${total}`:'';
+      const arr=Array.isArray(argNow.steps)?argNow.steps:[];
+      const total=arr.length;
+      const doneCnt=arr.filter(x=>x&&x.state==='done').length;
+      const activeIdx=arr.findIndex(x=>x&&['active','thinking','paused','confirm','stopped'].includes(x.state));
+      const cur=activeIdx>=0?activeIdx+1:Math.min(total,doneCnt+1);
+      const prog=total>0?((s==='done'&&doneCnt===total)?` · ${total}/${total}`:` · ${cur}/${total}`):'';
       ui.badge.style.color=fg;
       const dot=mk('span',`width:6px;height:6px;border-radius:999px;background:${fg};flex-shrink:0;`);
       if(pulse)dot.className='ds-pulse';

@@ -20,7 +20,7 @@ from panel_theme import (
     MAX_PRIOR_TRAIL, PANEL_CSS, PANEL_INSET, PANEL_WIDTH, STATE_META,
     compute_panel_height, default_socket_path, draw_card_shadow, format_status_badge,
     list_windows_dbus, merge_live_and_upcoming, overlay_bounds_for_window,
-    pid_alive, query_workarea, should_auto_quit,
+    pid_alive, query_workarea, reconcile_panel_state, should_auto_quit,
 )
 
 
@@ -334,6 +334,9 @@ def run_panel(sock_path: Path) -> None:
 
         def render_steps(self) -> None:
             self.rendered_steps = merge_live_and_upcoming(self.steps, self.upcoming)
+            self.status, self.llm_text, self.active_index = reconcile_panel_state(
+                self.status, self.llm_text, self.rendered_steps, self.active_index
+            )
             self.step_view.render(self.rendered_steps, self.active_index)
             self.refresh_height()
 
@@ -437,7 +440,7 @@ def run_panel(sock_path: Path) -> None:
                     rst = self.status if self.status in ("planning", "thinking", "paused", "done", "confirm", "stopped") else "active"
                     if self.steps and 0 <= self.active_index < len(self.steps):
                         self.steps[self.active_index] = {"label": lbl, "state": rst}
-                    else:
+                    elif not self.upcoming:
                         self.steps, self.active_index = [{"label": lbl, "state": rst}], 0
                 if isinstance(st.get("active_index"), int):
                     self.active_index = st["active_index"]

@@ -1,6 +1,7 @@
+pub use super::trail::TrailSession;
 use super::{Engine, Halt};
 use crate::browse::act;
-use crate::browse::overlay::{self, ControlPoll, HumanAction, OverlayState, TrailState, TrailStep};
+use crate::browse::overlay::{self, ControlPoll, HumanAction, TrailState};
 use crate::dom::candidates;
 use crate::grammar::step::{Plan, Step, TargetSpec, Verb};
 use crate::ledger::record::{self, HumanTakeoverRecord};
@@ -14,70 +15,6 @@ use std::time::{Duration, Instant};
 const POLL_INTERVAL: Duration = Duration::from_millis(150);
 const AUTO_HANDBACK_IDLE_MS: u64 = 2_000;
 const MAX_PAUSE_WAIT: Duration = Duration::from_secs(600);
-
-pub struct TrailSession {
-    pub steps: Vec<TrailStep>,
-    pub prior_count: usize,
-    pub active_index: usize,
-    pub status: String,
-    pub llm_text: Option<String>,
-    pub steer_error: Option<String>,
-}
-
-impl TrailSession {
-    pub fn init(d: &mut dyn act::Driver, tab: &str, plan: &Plan) -> TrailSession {
-        let prior = if plan.tab.is_some() {
-            overlay::read_prior_trail(d, tab)
-        } else {
-            overlay::clear_prior_trail(d, tab);
-            Vec::new()
-        };
-        let prior_count = prior.len();
-        let mut steps: Vec<TrailStep> = prior
-            .into_iter()
-            .map(|label| TrailStep { label, state: TrailState::Done })
-            .collect();
-        for s in &plan.steps {
-            let secret = report::sensitive_value(s);
-            steps.push(TrailStep {
-                label: overlay::format_step_label(s, secret.as_deref()),
-                state: TrailState::Pending,
-            });
-        }
-        let llm_text = plan.brain_summary.as_deref().map(|b| overlay::scrub_text(b, None, 280));
-        TrailSession { steps, prior_count, active_index: prior_count, status: "running".into(), llm_text, steer_error: None }
-    }
-
-    pub fn set_active(&mut self, idx: usize, state: TrailState) {
-        if idx < self.steps.len() {
-            self.active_index = idx;
-            self.steps[idx].state = state;
-        }
-    }
-
-    pub fn insert_done(&mut self, idx: usize, label: String) {
-        let pos = idx.min(self.steps.len());
-        self.steps.insert(pos, TrailStep { label, state: TrailState::Done });
-        self.active_index = (pos + 1).min(self.steps.len().saturating_sub(1));
-    }
-
-    pub fn done_labels(&self) -> Vec<String> {
-        self.steps.iter().filter(|s| s.state == TrailState::Done).map(|s| s.label.clone()).collect()
-    }
-
-    pub fn to_state(&self, target_rect: Option<overlay::Rect>, target_ref: Option<String>, target_prob: Option<f64>) -> OverlayState {
-        OverlayState {
-            steps: self.steps.clone(),
-            active_index: self.active_index,
-            status: self.status.clone(),
-            llm_text: self.llm_text.clone(),
-            steer_error: self.steer_error.clone(),
-            target_rect,
-            target_ref,
-            target_prob,
-        }
-    }
-}
 
 pub enum ControlAction {
     Continue,
@@ -356,14 +293,22 @@ impl Engine<'_> {
         rep
     }
 
-    pub(super) fn run_steps(&mut self, plan: &Plan, report: &mut super::RunReport) {
+    pub(super) fn send_plan_goal(&self, plan: &Plan) {
         if self.overlay && (plan.goal.is_some() || !plan.upcoming.is_empty()) {
-            let up = (!plan.upcoming.is_empty()).then_some(plan.upcoming.as_slice());
-            overlay::panel::send_goal(plan.goal.as_deref(), up);
+            overlay::panel::send_goal(plan.goal.as_deref(), (!plan.upcoming.is_empty()).then_some(plan.upcoming.as_slice()));
+        }
+    }
+
+    pub(super) fn run_steps(&mut self, plan: &Plan, report: &mut super::RunReport) {
+        if self.overlay && !plan.steps.is_empty() && !self.tab.is_empty() {
+            self.trail = Some(TrailSession::init(self.driver, &self.tab, plan));
+        }
+        self.send_plan_goal(plan);
+        if self.overlay && let Some(wid) = self.web_window_id {
+            overlay::panel::set_target_window(wid);
         }
         if plan.steps.is_empty() { return; }
         if self.overlay && !self.tab.is_empty() {
-            self.trail = Some(TrailSession::init(self.driver, &self.tab, plan));
             self.paint_current_trail(None, None);
         }
         let mut trail_idx = self.trail.as_ref().map_or(0, |t| t.prior_count);

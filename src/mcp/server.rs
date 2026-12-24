@@ -23,10 +23,11 @@ const LABELS: &[&str] = &["correct", "wrong_target", "should_escalate", "should_
 
 pub struct Server {
     ledger: Ledger,
-    browse: Option<BrowseClient>,
-    policy: Option<Vec<String>>,
+    pub(super) browse: Option<BrowseClient>,
+    pub(super) policy: Option<Vec<String>>,
     visual: Option<DeskDiveVisual>,
-    desktop: Option<GnomeDesktop>,
+    pub(super) desktop: Option<GnomeDesktop>,
+    pub(super) last_web_window_id: Option<u64>,
 }
 
 pub fn policy_from_env() -> Option<Vec<String>> {
@@ -64,6 +65,7 @@ impl Server {
             policy,
             visual: crate::visual::tier_from_env(),
             desktop: GnomeDesktop::from_env(),
+            last_web_window_id: None,
         }
     }
 
@@ -124,7 +126,7 @@ impl Server {
         }
     }
 
-    fn ensure_client(&mut self) -> Result<(), String> {
+    pub(super) fn ensure_client(&mut self) -> Result<(), String> {
         if self.browse.is_none() {
             self.browse = Some(BrowseClient::spawn().map_err(|e| format!("browse unavailable: {e}"))?);
         }
@@ -185,109 +187,19 @@ impl Server {
         let mut engine = Engine::new(driver, picker.as_mut(), &NoHint, Some(&mut self.ledger), policy);
         engine.visual = self.visual.as_mut().map(|v| v as &mut dyn VisualTier);
         engine.desktop = self.desktop.clone().or_else(GnomeDesktop::from_env);
+        engine.web_window_id = self.last_web_window_id;
         let report = engine.run(&plan);
+        if engine.web_window_id.is_some() {
+            self.last_web_window_id = engine.web_window_id;
+        }
         if close && let Some(t) = report.tab.as_deref().or(plan.tab.as_deref()) && let Some(client) = self.browse.as_mut() {
             act::close_tab(client, t);
+            self.last_web_window_id = None;
             if plan.overlay {
                 crate::browse::overlay::panel::close();
             }
         }
         serde_json::to_value(report).map_err(|e| e.to_string())
-    }
-
-    fn computer_observe(&mut self, args: &Value) -> Result<Value, String> {
-        let tab_arg = args["tab"].as_str().map(str::trim).filter(|s| !s.is_empty());
-        let url_arg = args["url"].as_str().map(str::trim).filter(|s| !s.is_empty());
-        if tab_arg.is_some() || url_arg.is_some() {
-            return self.web_observe(args, tab_arg, url_arg);
-        }
-        let desktop = self.desktop.clone().or_else(GnomeDesktop::from_env).ok_or("desktop backend unavailable")?;
-        let windows = desktop.list_windows()?;
-        let snapshot = if let Some(app) = args["app"].as_str().filter(|s| !s.trim().is_empty()) {
-            let win = desktop.find_window(app)?.ok_or_else(|| format!("no window matching `{app}`"))?;
-            let snap = desktop.snapshot_window(&win)?;
-            Some(json!({
-                "window": snap.window,
-                "snapshot_id": snap.snapshot_id,
-                "truncated": snap.truncated,
-                "candidates": snap.candidates.iter().map(|c| json!({"id": c.id, "role": c.role, "name": c.name, "ancestor": c.ancestor, "state": c.state})).collect::<Vec<_>>()
-            }))
-        } else {
-            None
-        };
-        Ok(json!({"windows": windows, "snapshot": snapshot}))
-    }
-
-    fn web_observe(&mut self, args: &Value, tab_arg: Option<&str>, url_arg: Option<&str>) -> Result<Value, String> {
-        self.ensure_client()?;
-        let fg = args["foreground"].as_bool().unwrap_or_else(|| std::env::var("DOMSTEP_FOREGROUND").ok().as_deref() == Some("1"));
-        let desktop = (fg && tab_arg.is_none())
-            .then(|| self.desktop.clone().or_else(GnomeDesktop::from_env))
-            .flatten();
-        let before_chrome: std::collections::HashSet<u64> = desktop
-            .as_ref()
-            .and_then(|d| d.list_windows().ok())
-            .map(|ws| ws.into_iter().filter(|w| w.app_name.to_ascii_lowercase().contains("chrome") || w.wm_class.to_ascii_lowercase().contains("chrome")).map(|w| w.window_id).collect())
-            .unwrap_or_default();
-        let client = self.browse.as_mut().ok_or("browse unavailable")?;
-        let tab = if let Some(t) = tab_arg {
-            t.to_string()
-        } else {
-            let url = url_arg.ok_or("tab or url required")?;
-            let allow = self.policy.clone().unwrap_or_default();
-            let (t, _u) = act::open_tab_opts(client, url, &allow, fg)?;
-            if let Some(d) = desktop {
-                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(2_000);
-                while std::time::Instant::now() < deadline {
-                    if let Ok(ws) = d.list_windows()
-                        && let Some(w) = ws.into_iter().find(|w| !before_chrome.contains(&w.window_id) && (w.app_name.to_ascii_lowercase().contains("chrome") || w.wm_class.to_ascii_lowercase().contains("chrome")))
-                    {
-                        d.maximize_window(w.window_id);
-                        if crate::browse::overlay::panel::enabled() {
-                            crate::browse::overlay::panel::set_target_window(w.window_id);
-                        }
-                        break;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(40));
-                }
-            }
-            t
-        };
-        let url = act::current_url(client, &tab).ok_or("could not read tab url")?;
-        if !parse_origin(&url).is_some_and(|o| o.is_web()) {
-            return Err("refusing to snapshot non-web url".into());
-        }
-        let compact = args["compact"].as_bool().unwrap_or(true);
-        let within = args["within"].as_str().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("body");
-        let (snap, raw) = if compact && within == "body" {
-            act::snapshot(client, &tab)?
-        } else {
-            let out = client
-                .call("snapshot", json!({"tab": tab, "within": within, "compact": compact, "maxItems": 200}), 10_000)
-                .map_err(|e| e.to_string())?;
-            if out.is_error {
-                return Err(out.text);
-            }
-            (crate::browse::snapshot::Snapshot::parse(&out.text), out.text)
-        };
-        let include_text = args["include_text"].as_bool().unwrap_or(false) || raw.contains("visible text block");
-        let page_text = include_text
-            .then(|| {
-                client
-                    .call("eval", json!({"tab": tab, "expression": "(document.body&&document.body.innerText||'').trim().slice(0,6000)"}), 3_000)
-                    .ok()
-                    .and_then(|o| (!o.is_error).then_some(o.structured)?.and_then(|s| s.get("value")?.as_str().map(String::from)))
-            })
-            .flatten();
-        Ok(json!({
-            "tab": tab,
-            "url": url,
-            "snapshot": raw,
-            "page_text": page_text,
-            "interactive_count": snap.interactive_count(),
-            "truncated": act::truncated(&raw),
-            "has_collapsed": act::has_collapsed(&raw),
-        }))
     }
 
     fn web_resolve(&mut self, args: &Value) -> Result<Value, String> {
