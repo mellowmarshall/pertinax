@@ -21,6 +21,7 @@ from panel_theme import (
     PANEL_CSS,
     PANEL_WIDTH,
     STATE_META,
+    compute_panel_height,
     default_socket_path,
     format_status_title,
     list_windows_dbus,
@@ -34,6 +35,11 @@ from panel_theme import (
 
 def run_panel(sock_path: Path) -> None:
     import gi
+
+    try:
+        import cairo
+    except Exception:
+        cairo = None
 
     gi.require_version("Gtk", "3.0")
     gi.require_version("Gdk", "3.0")
@@ -74,7 +80,10 @@ def run_panel(sock_path: Path) -> None:
                 geom = (0, 0, 2560, 1440)
             self.workarea = query_workarea(geom, self.scale)
             wx, wy, _ww, wh = self.workarea
-            self.geom = (wx, wy, PANEL_WIDTH, wh)
+            init_h = compute_panel_height(0, False, False, wh)
+            self.geom = (wx, wy, PANEL_WIDTH, init_h)
+            self.anchor_xy = (wx, wy)
+            self.max_panel_h = wh
 
             provider = Gtk.CssProvider()
             provider.load_from_data(PANEL_CSS)
@@ -85,7 +94,7 @@ def run_panel(sock_path: Path) -> None:
             self.win = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
             self.win.set_title("domstep-panel")
             self.win.set_decorated(False)
-            self.win.set_resizable(False)
+            self.win.set_resizable(True)
             self.win.set_keep_above(True)
             self.win.set_skip_taskbar_hint(True)
             self.win.set_skip_pager_hint(True)
@@ -96,8 +105,9 @@ def run_panel(sock_path: Path) -> None:
             visual = screen.get_rgba_visual()
             if visual and screen.is_composited():
                 self.win.set_visual(visual)
-            self.win.set_size_request(PANEL_WIDTH, wh)
-            self.win.set_default_size(PANEL_WIDTH, wh)
+            if cairo is not None:
+                self.win.connect("draw", self.on_draw)
+            self.win.set_default_size(PANEL_WIDTH, init_h)
             self.win.connect("delete-event", lambda *_: (self.quit(), True)[1])
 
             self.build_ui()
@@ -105,8 +115,7 @@ def run_panel(sock_path: Path) -> None:
             self.win.show_all()
             self.drawer.hide()
             self.goal_box.hide()
-            self.win.move(wx, wy)
-            self.win.resize(PANEL_WIDTH, wh)
+            self.apply_fixed_size(wx, wy, init_h, force=True)
             self.apply_header()
             self.server = PanelServer(sock_path, GLib, self.handle_msg)
             self.server.start()
@@ -127,6 +136,8 @@ def run_panel(sock_path: Path) -> None:
             self.status_lbl = Gtk.Label(label="Planning…")
             self.status_lbl.set_xalign(0.0)
             self.status_lbl.set_line_wrap(True)
+            self.status_lbl.set_width_chars(10)
+            self.status_lbl.set_max_width_chars(14)
             self.status_lbl.get_style_context().add_class("ds-status")
             close_btn = Gtk.Button(label="×")
             close_btn.set_tooltip_text("Close overlay")
@@ -149,6 +160,8 @@ def run_panel(sock_path: Path) -> None:
             self.detail_lbl.set_yalign(0.0)
             self.detail_lbl.set_line_wrap(True)
             self.detail_lbl.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+            self.detail_lbl.set_width_chars(18)
+            self.detail_lbl.set_max_width_chars(24)
             self.detail_lbl.get_style_context().add_class("ds-detail")
             detail_scroll.add(self.detail_lbl)
             header.pack_start(detail_scroll, False, False, 0)
@@ -163,6 +176,8 @@ def run_panel(sock_path: Path) -> None:
             self.goal_lbl.set_xalign(0.0)
             self.goal_lbl.set_line_wrap(True)
             self.goal_lbl.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+            self.goal_lbl.set_width_chars(18)
+            self.goal_lbl.set_max_width_chars(24)
             self.goal_lbl.get_style_context().add_class("ds-goal-text")
             self.goal_box.pack_start(gk, False, False, 0)
             self.goal_box.pack_start(self.goal_lbl, False, False, 0)
@@ -215,6 +230,32 @@ def run_panel(sock_path: Path) -> None:
             ctrls.pack_start(self.stop_btn, True, True, 0)
             root.pack_start(ctrls, False, False, 0)
 
+        def on_draw(self, _widget: Any, cr: Any) -> bool:
+            cr.set_operator(cairo.OPERATOR_SOURCE)
+            cr.set_source_rgba(0.0, 0.0, 0.0, 0.0)
+            cr.paint()
+            cr.set_operator(cairo.OPERATOR_OVER)
+            return False
+
+        def apply_fixed_size(self, x: int, y: int, h: int, force: bool = False) -> None:
+            want = (x, y, PANEL_WIDTH, h)
+            if not force and want == self.geom:
+                return
+            self.geom = want
+            g = Gdk.Geometry()
+            g.min_width = PANEL_WIDTH
+            g.max_width = PANEL_WIDTH
+            g.min_height = h
+            g.max_height = h
+            mask = Gdk.WindowHints.MIN_SIZE | Gdk.WindowHints.MAX_SIZE
+            self.win.set_geometry_hints(None, g, mask)
+            self.win.move(x, y)
+            self.win.resize(PANEL_WIDTH, h)
+
+        def refresh_height(self) -> None:
+            h = compute_panel_height(len(self.rendered_steps), bool(self.goal), self.steer_open, self.max_panel_h)
+            self.apply_fixed_size(self.anchor_xy[0], self.anchor_xy[1], h)
+
         def set_goal(self, goal: str) -> None:
             self.goal = goal.strip()
             if self.goal:
@@ -222,6 +263,7 @@ def run_panel(sock_path: Path) -> None:
                 self.goal_box.show_all()
             else:
                 self.goal_box.hide()
+            self.refresh_height()
 
         def set_status_classes(self, widget: Gtk.Widget, cls: str) -> None:
             sc = widget.get_style_context()
@@ -231,7 +273,7 @@ def run_panel(sock_path: Path) -> None:
 
         def apply_header(self) -> None:
             eff = "stopped" if self.stopped else ("paused" if self.paused else self.status)
-            st_cls, title = format_status_title(eff, self.rendered_steps, self.ell_step)
+            st_cls, title = format_status_title(eff, self.rendered_steps, self.ell_step, self.active_index)
             self.set_status_classes(self.dot_lbl, st_cls)
             self.set_status_classes(self.status_lbl, st_cls)
             self.status_lbl.set_text(title)
@@ -259,17 +301,15 @@ def run_panel(sock_path: Path) -> None:
                 self.quit()
                 return False
             if match.get("focused") or self.steer_open:
-                nx, ny, nw, nh = overlay_bounds_for_window(
+                nx, ny, _nw, max_h = overlay_bounds_for_window(
                     (int(match.get("x", 0)), int(match.get("y", 0)), int(match.get("w", 2560)), int(match.get("h", 1392))),
                     self.workarea,
                 )
+                self.anchor_xy = (nx, ny)
+                self.max_panel_h = max_h
                 if not self.win.get_visible():
                     self.win.show()
-                if (nx, ny, nw, nh) != self.geom:
-                    self.geom = (nx, ny, nw, nh)
-                    self.win.set_size_request(nw, nh)
-                    self.win.move(nx, ny)
-                    self.win.resize(nw, nh)
+                self.refresh_height()
             elif self.win.get_visible():
                 self.win.hide()
             return True
@@ -285,6 +325,7 @@ def run_panel(sock_path: Path) -> None:
         def render_steps(self) -> None:
             self.rendered_steps = merge_live_and_upcoming(self.steps, self.upcoming)
             self.step_view.render(self.rendered_steps, self.active_index)
+            self.refresh_height()
 
         def toggle_steer(self) -> None:
             if self.steer_open:
@@ -295,6 +336,7 @@ def run_panel(sock_path: Path) -> None:
             self.win.set_accept_focus(True)
             self.win.present()
             self.steer_entry.grab_focus()
+            self.refresh_height()
             self.apply_header()
 
         def close_drawer(self, restore_pause: bool) -> None:
@@ -303,6 +345,7 @@ def run_panel(sock_path: Path) -> None:
             self.win.set_accept_focus(False)
             if restore_pause:
                 self.paused = self.prev_paused
+            self.refresh_height()
             self.apply_header()
 
         def submit_steer(self) -> None:
@@ -413,8 +456,9 @@ def run_panel(sock_path: Path) -> None:
                 self.apply_header()
                 return {"ok": True}
             if cmd == "geometry":
-                wx, wy, w, h = self.geom
-                return {"ok": True, "pid": os.getpid(), "x": wx, "y": wy, "w": w, "h": h, "workarea": list(self.workarea), "scale": self.scale}
+                wx, wy = self.anchor_xy
+                live_w, live_h = self.win.get_size()
+                return {"ok": True, "pid": os.getpid(), "x": wx, "y": wy, "w": live_w, "h": live_h, "workarea": list(self.workarea), "scale": self.scale}
             if cmd == "close":
                 GLib.idle_add(self.quit)
                 return {"ok": True}
