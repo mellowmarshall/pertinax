@@ -260,6 +260,44 @@ impl GnomeDesktop {
         }
     }
 
+    pub fn click_point(
+        &self,
+        window_id: Option<u64>,
+        x: i64,
+        y: i64,
+        bounds: Option<(i64, i64, i64, i64)>,
+    ) -> Result<Value, String> {
+        let clamp = |px: i64, py: i64| -> (i64, i64) {
+            match bounds {
+                Some((bx, by, bw, bh)) if bw > 4 && bh > 4 => (
+                    px.clamp(bx + 2, bx + bw - 2),
+                    py.clamp(by + 2, by + bh - 2),
+                ),
+                _ => (px, py),
+            }
+        };
+        let (ax1, ay1) = clamp(x - 32, y - 12);
+        let (ax2, ay2) = clamp(x - 10, y - 4);
+        let (tx, ty) = clamp(x, y);
+        let mut click_args = json!({"x": tx, "y": ty, "coord_space": "logical", "button": "left", "count": 1});
+        if let Some(wid) = window_id {
+            click_args["window_id"] = json!(wid);
+        }
+        let mut steps = Vec::new();
+        if let Some(wid) = window_id {
+            steps.push(json!({"tool": "activate_window", "args": {"window_id": wid}}));
+            steps.push(json!({"tool": "wait", "args": {"ms": 40}}));
+        }
+        steps.extend([
+            json!({"tool": "move_mouse", "args": {"x": ax1, "y": ay1, "coord_space": "logical"}}),
+            json!({"tool": "wait", "args": {"ms": 25}}),
+            json!({"tool": "move_mouse", "args": {"x": ax2, "y": ay2, "coord_space": "logical"}}),
+            json!({"tool": "wait", "args": {"ms": 25}}),
+            json!({"tool": "click", "args": click_args}),
+        ]);
+        self.call("run_steps", json!({"steps": steps, "stop_on_error": true}), CALL_TIMEOUT)
+    }
+
     pub fn act(&self, verb: Verb, win: &DesktopWindow, token: Option<&str>, value: Option<&str>) -> Result<Value, String> {
         match verb {
             Verb::Click => {

@@ -315,6 +315,23 @@ pub fn set_target_window(window_id: u64) -> bool {
     exchange(&path, &json!({"cmd": "target_window", "window_id": window_id})).is_ok()
 }
 
+pub fn covers_point(x: i64, y: i64) -> bool {
+    if !enabled() || is_stopped() || is_dismissed() {
+        return false;
+    }
+    let Some(path) = sock_path() else { return false };
+    if !path.exists() {
+        return false;
+    }
+    let Ok(r) = exchange(&path, &json!({"cmd": "geometry"})) else {
+        return false;
+    };
+    let (Some(px), Some(py), Some(pw), Some(ph)) = (r["x"].as_i64(), r["y"].as_i64(), r["w"].as_i64(), r["h"].as_i64()) else {
+        return false;
+    };
+    pw > 0 && ph > 0 && x >= px && x < px + pw && y >= py && y < py + ph
+}
+
 pub fn close() -> bool {
     let Some(path) = sock_path() else { return false };
     if !path.exists() {
