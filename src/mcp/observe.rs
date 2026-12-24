@@ -133,7 +133,20 @@ impl Server {
                     .and_then(|o| (!o.is_error).then_some(o.structured)?.and_then(|s| s.get("value")?.as_str().map(String::from)))
             })
             .flatten();
-        Ok(json!({
+        let extra_clickables: Vec<String> = client
+            .call("eval", json!({"tab": tab, "expression": EXTRA_CLICKABLES_JS}), 2_500)
+            .ok()
+            .and_then(|o| (!o.is_error).then_some(o.structured)?.and_then(|s| s.get("value")?.as_array().cloned()))
+            .map(|arr| {
+                let raw_low = raw.to_ascii_lowercase();
+                arr.into_iter()
+                    .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
+                    .filter(|s| s.len() >= 2 && !raw_low.contains(&s.to_ascii_lowercase()))
+                    .take(25)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut resp = json!({
             "tab": tab,
             "url": url,
             "snapshot": raw,
@@ -141,6 +154,29 @@ impl Server {
             "interactive_count": snap.interactive_count(),
             "truncated": act::truncated(&raw),
             "has_collapsed": act::has_collapsed(&raw),
-        }))
+        });
+        if !extra_clickables.is_empty() {
+            resp["extra_clickables"] = json!(extra_clickables);
+        }
+        Ok(resp)
     }
 }
+
+const EXTRA_CLICKABLES_JS: &str = r#"(()=>{
+  const out=[], seen=new Set();
+  const els=[...document.querySelectorAll('a:not([href]),[onclick],[tabindex="0"],[style*="cursor"]')];
+  for(const el of els){
+    if(out.length>=40)break;
+    const r=el.getBoundingClientRect();
+    if(r.width<8||r.height<8||el.disabled||el.getAttribute('aria-disabled')==='true')continue;
+    const cs=getComputedStyle(el);
+    if(cs.visibility==='hidden'||cs.display==='none'||Number(cs.opacity||1)<=0.01)continue;
+    if(el.matches('a:not([href]),[tabindex="0"]')&&cs.cursor!=='pointer')continue;
+    const t=String(el.innerText||el.getAttribute('aria-label')||'').replace(/\s+/g,' ').trim();
+    if(t.length<2||t.length>60)continue;
+    const k=t.toLowerCase();
+    if(seen.has(k))continue;
+    seen.add(k); out.push(t);
+  }
+  return out;
+})()"#;

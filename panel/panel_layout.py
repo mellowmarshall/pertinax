@@ -183,29 +183,34 @@ def draw_card_shadow(cr: Any, alloc: Any, cairo_mod: Any) -> None:
 
 
 def list_windows_dbus(proxy: Any = None) -> tuple[Any, list[dict[str, Any]] | None]:
-    from gi.repository import Gio
-
-    endpoints = (
-        ("/org/devtools/DesktopBridge", "org.devtools.DesktopBridge"),
-        ("/org/devtools/Greenshot", "org.devtools.Greenshot"),
-    )
-    candidates = [proxy] if proxy is not None else []
-    for path, iface in endpoints:
+    if proxy is not None:
         try:
-            p = Gio.DBusProxy.new_for_bus_sync(
-                Gio.BusType.SESSION, Gio.DBusProxyFlags.NONE, None, "org.gnome.Shell", path, iface, None
-            )
-            candidates.append(p)
-        except Exception:
-            continue
-    for p in candidates:
-        try:
-            res = p.call_sync("ListWindows", None, 0, 500, None)
+            res = proxy.call_sync("ListWindows", None, 0, 500, None)
             raw = res.unpack()[0]
             data = json.loads(raw) if isinstance(raw, str) else raw
             wins = data.get("windows", data) if isinstance(data, dict) else data
             if isinstance(wins, list):
-                return (p, wins)
+                return (proxy, wins)
         except Exception:
-            continue
+            pass
+    from gi.repository import Gio
+
+    try:
+        p = Gio.DBusProxy.new_for_bus_sync(
+            Gio.BusType.SESSION,
+            Gio.DBusProxyFlags.NONE,
+            None,
+            "org.gnome.Shell",
+            "/org/devtools/DesktopBridge",
+            "org.devtools.DesktopBridge",
+            None,
+        )
+        res = p.call_sync("ListWindows", None, 0, 500, None)
+        raw = res.unpack()[0]
+        data = json.loads(raw) if isinstance(raw, str) else raw
+        wins = data.get("windows", data) if isinstance(data, dict) else data
+        if isinstance(wins, list):
+            return (p, wins)
+    except Exception:
+        pass
     return (None, None)

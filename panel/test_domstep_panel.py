@@ -279,6 +279,37 @@ class TestDomstepPanel(unittest.TestCase):
         snap = panel_ctrl.handle_query_cmd(p, "snapshot", {}, None, 30)
         self.assertEqual((snap["paused"], snap["pause_label"], snap["steer_open"], snap["steer_focused"]), (True, "Resume", True, True))
 
+    def test_list_windows_dbus_reuses_cached_proxy(self):
+        import json
+        import types
+        import unittest.mock as mock
+        import panel_layout
+
+        class FakeRes:
+            def unpack(self):
+                return (json.dumps({"windows": [{"id": 7, "title": "Chrome"}]}),)
+
+        class FakeProxy:
+            def __init__(self):
+                self.calls = 0
+            def call_sync(self, method, *_args):
+                self.calls += 1
+                assert method == "ListWindows"
+                return FakeRes()
+
+        cached = FakeProxy()
+        fake_gio = types.SimpleNamespace(
+            DBusProxy=types.SimpleNamespace(
+                new_for_bus_sync=mock.Mock(side_effect=AssertionError("should not recreate proxy"))
+            )
+        )
+        fake_repo = types.SimpleNamespace(Gio=fake_gio)
+        with mock.patch.dict(sys.modules, {"gi": types.SimpleNamespace(repository=fake_repo), "gi.repository": fake_repo}):
+            out_proxy, wins = panel_layout.list_windows_dbus(cached)
+        self.assertIs(out_proxy, cached)
+        self.assertEqual(cached.calls, 1)
+        self.assertEqual(wins, [{"id": 7, "title": "Chrome"}])
+
 
 if __name__ == "__main__":
     unittest.main()
