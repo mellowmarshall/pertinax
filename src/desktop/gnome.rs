@@ -341,6 +341,34 @@ impl GnomeDesktop {
         self.call("run_steps", json!({"steps": steps, "stop_on_error": true}), CALL_TIMEOUT)
     }
 
+    pub fn move_cursor_smooth(
+        &self,
+        x: i64,
+        y: i64,
+        bounds: Option<(i64, i64, i64, i64)>,
+    ) -> Result<Value, String> {
+        let clamp = |px: i64, py: i64| -> (i64, i64) {
+            match bounds {
+                Some((bx, by, bw, bh)) if bw > 4 && bh > 4 => (
+                    px.clamp(bx + 2, bx + bw - 2),
+                    py.clamp(by + 2, by + bh - 2),
+                ),
+                _ => (px, py),
+            }
+        };
+        let pts = [clamp(x - 68, y - 24), clamp(x - 32, y - 11), clamp(x - 10, y - 3), clamp(x, y)];
+        let steps = vec![
+            json!({"tool": "move_mouse", "args": {"x": pts[0].0, "y": pts[0].1, "coord_space": "logical"}}),
+            json!({"tool": "wait", "args": {"ms": 22}}),
+            json!({"tool": "move_mouse", "args": {"x": pts[1].0, "y": pts[1].1, "coord_space": "logical"}}),
+            json!({"tool": "wait", "args": {"ms": 22}}),
+            json!({"tool": "move_mouse", "args": {"x": pts[2].0, "y": pts[2].1, "coord_space": "logical"}}),
+            json!({"tool": "wait", "args": {"ms": 22}}),
+            json!({"tool": "move_mouse", "args": {"x": pts[3].0, "y": pts[3].1, "coord_space": "logical"}}),
+        ];
+        self.call("run_steps", json!({"steps": steps, "stop_on_error": false}), CALL_TIMEOUT)
+    }
+
     pub fn act(&self, verb: Verb, win: &DesktopWindow, token: Option<&str>, value: Option<&str>) -> Result<Value, String> {
         match verb {
             Verb::Click => {

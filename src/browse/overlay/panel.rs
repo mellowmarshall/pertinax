@@ -209,6 +209,7 @@ fn parse_poll(r: &Value) -> ControlPoll {
         idle_ms: None,
         full_auto: r.get("full_auto").and_then(Value::as_bool),
         focus_mode: r.get("focus_mode").and_then(Value::as_str).map(|s| s == "focus"),
+        natural_input: r.get("input_mode").and_then(Value::as_str).map(|s| s != "dom"),
         confirm_decision: r.get("confirm_decision").and_then(Value::as_bool),
     }
 }

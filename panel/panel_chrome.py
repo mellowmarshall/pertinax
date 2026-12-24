@@ -103,10 +103,14 @@ def build_toggle_bar(
     gdk: Any,
     on_toggle_auto: Any,
     on_toggle_focus: Any,
+    on_set_input: Any = None,
 ) -> dict[str, Any]:
-    box = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=8)
-    box.set_homogeneous(True)
+    box = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=4)
     box.get_style_context().add_class("ds-toggles")
+
+    sw_row = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=8)
+    sw_row.set_homogeneous(True)
+    sw_row.get_style_context().add_class("ds-toggles-row")
 
     auto_btn = _build_switch_tile(gtk, "Full Auto", "ds-toggle-auto")
     bind_instant_button(auto_btn, gdk, lambda _t: on_toggle_auto())
@@ -114,9 +118,44 @@ def build_toggle_bar(
     focus_btn = _build_switch_tile(gtk, "Keep Focus", "ds-toggle-focus")
     bind_instant_button(focus_btn, gdk, lambda _t: on_toggle_focus())
 
-    box.pack_start(auto_btn, True, True, 0)
-    box.pack_start(focus_btn, True, True, 0)
-    return {"box": box, "auto_btn": auto_btn, "focus_btn": focus_btn}
+    sw_row.pack_start(auto_btn, True, True, 0)
+    sw_row.pack_start(focus_btn, True, True, 0)
+    box.pack_start(sw_row, False, False, 0)
+
+    mode_row = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=8)
+    mode_row.get_style_context().add_class("ds-mode-row")
+    mode_lbl = gtk.Label(label="Motion")
+    mode_lbl.set_xalign(0.0)
+    mode_lbl.get_style_context().add_class("ds-toggle-lbl")
+    seg_group = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=2)
+    seg_group.get_style_context().add_class("ds-seg-group")
+
+    natural_btn = gtk.Button(label="Natural")
+    dom_btn = gtk.Button(label="DOM")
+    for btn, cls in ((natural_btn, "ds-seg-natural"), (dom_btn, "ds-seg-dom")):
+        if hasattr(btn, "set_relief"):
+            btn.set_relief(gtk.ReliefStyle.NONE)
+        if hasattr(btn, "set_can_focus"):
+            btn.set_can_focus(False)
+        bsc = btn.get_style_context()
+        bsc.add_class("ds-seg-btn")
+        bsc.add_class(cls)
+    if callable(on_set_input):
+        bind_instant_button(natural_btn, gdk, lambda _t: on_set_input("natural"))
+        bind_instant_button(dom_btn, gdk, lambda _t: on_set_input("dom"))
+    seg_group.pack_start(natural_btn, True, True, 0)
+    seg_group.pack_start(dom_btn, True, True, 0)
+    mode_row.pack_start(mode_lbl, True, True, 0)
+    mode_row.pack_end(seg_group, False, False, 0)
+    box.pack_start(mode_row, False, False, 0)
+
+    return {
+        "box": box,
+        "auto_btn": auto_btn,
+        "focus_btn": focus_btn,
+        "natural_btn": natural_btn,
+        "dom_btn": dom_btn,
+    }
 
 
 def apply_toggle_styles(
@@ -125,6 +164,9 @@ def apply_toggle_styles(
     full_auto: bool,
     focus_mode: str,
     confirm_pending: bool = False,
+    input_mode: str = "natural",
+    natural_btn: Any = None,
+    dom_btn: Any = None,
 ) -> None:
     asc = auto_btn.get_style_context()
     if full_auto:
@@ -146,6 +188,43 @@ def apply_toggle_styles(
         fsc.remove_class("ds-toggle-on")
         focus_btn.set_tooltip_text("Keep Focus OFF — run browser in background")
         _set_a11y_name(focus_btn, "Keep Focus: Off")
+
+    if natural_btn is not None and dom_btn is not None:
+        nsc = natural_btn.get_style_context()
+        dsc = dom_btn.get_style_context()
+        if input_mode == "dom":
+            nsc.remove_class("ds-seg-active")
+            dsc.add_class("ds-seg-active")
+            _set_a11y_name(natural_btn, "Natural motion: Off")
+            _set_a11y_name(dom_btn, "DOM direct: On")
+        else:
+            nsc.add_class("ds-seg-active")
+            dsc.remove_class("ds-seg-active")
+            _set_a11y_name(natural_btn, "Natural motion: On")
+            _set_a11y_name(dom_btn, "DOM direct: Off")
+        natural_btn.set_tooltip_text("Natural motion — smooth cursor glide, key-by-key typing, green pings")
+        dom_btn.set_tooltip_text("DOM direct — instant DOM clicks and fills")
+
+
+def build_brand_bar(gtk: Any) -> Any:
+    from panel_glyphs import make_brand_logo
+
+    bar = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=8)
+    bar.get_style_context().add_class("ds-brand-bar")
+    left = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=6)
+    left.set_valign(gtk.Align.CENTER)
+    dot = gtk.Box()
+    dot.set_valign(gtk.Align.CENTER)
+    dot.get_style_context().add_class("ds-brand-dot")
+    app = gtk.Label(label="Pertinax")
+    app.set_xalign(0.0)
+    app.get_style_context().add_class("ds-brand-app")
+    left.pack_start(dot, False, False, 0)
+    left.pack_start(app, False, False, 0)
+    logo = make_brand_logo(gtk, height=20)
+    bar.pack_start(left, False, False, 0)
+    bar.pack_end(logo, False, False, 0)
+    return bar
 
 
 def build_confirm_bar(gtk: Any, gdk: Any, pango: Any, on_approve: Any, on_deny: Any) -> dict[str, Any]:
@@ -319,6 +398,9 @@ def apply_panel_header(panel: Any, glib: Any, pm: Any) -> None:
         panel.toggles["auto_btn"], panel.toggles["focus_btn"],
         panel.prefs["full_auto"], panel.prefs["focus_mode"],
         confirm_pending=panel.confirm_pending,
+        input_mode=panel.prefs.get("input_mode", "natural"),
+        natural_btn=panel.toggles.get("natural_btn"),
+        dom_btn=panel.toggles.get("dom_btn"),
     )
     sync_footer_buttons(panel, eff, spec["primary"])
 

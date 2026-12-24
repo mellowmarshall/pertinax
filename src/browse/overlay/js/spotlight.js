@@ -38,9 +38,9 @@
   if(host&&!host.__dsShadow){stopLoop(host);host.remove();host=null;}
   const cssText=`
     :host{position:fixed;inset:0;width:0;height:0;margin:0;padding:0;border:0;background:transparent;overflow:visible;pointer-events:none;z-index:2147483646;}
-    .ds-ring{position:fixed;box-sizing:border-box;border:2px solid #2F80ED;pointer-events:none;opacity:0;will-change:transform,width,height,opacity;}
-    @keyframes dsRipple{0%{opacity:.78;transform:translate(-50%,-50%) scale(.28)}100%{opacity:0;transform:translate(-50%,-50%) scale(2.4)}}
-    .ds-ripple{position:fixed;width:28px;height:28px;border-radius:999px;pointer-events:none;border:2px solid #2F80ED;animation:dsRipple 480ms ${EASE} forwards;}
+    .ds-ring{position:fixed;box-sizing:border-box;border:2.5px solid #22C55E;background:rgba(34,197,94,0.11);pointer-events:none;opacity:0;will-change:transform,width,height,opacity;}
+    @keyframes dsRipple{0%{opacity:.88;transform:translate(-50%,-50%) scale(.3)}100%{opacity:0;transform:translate(-50%,-50%) scale(2.8)}}
+    .ds-ripple{position:fixed;width:30px;height:30px;border-radius:999px;pointer-events:none;border:2.5px solid #22C55E;animation:dsRipple 540ms ${EASE} forwards;}
   `;
   if(!host){
     host=document.createElement('div');
@@ -72,7 +72,7 @@
   stopLoop(host);
   try{if(host.showPopover&&(!host.matches||!host.matches(':popover-open')))host.showPopover();}catch(_e){}
   const ring=host.__dsRing;
-  const color=String((arg&&arg.color)||'#2F80ED');
+  const color=String((arg&&arg.color)||'#22C55E');
   const dim=!!(arg&&arg.dim);
   const pad=4;
   let br=10;
@@ -100,9 +100,10 @@
   host.__dsBox=nextBox;
   host.__dsTarget=hasEl?el:null;
   ring.style.borderColor=color;
+  ring.style.background=dim?'transparent':(color==='#22C55E'?'rgba(34,197,94,0.11)':`${color}1A`);
   const inner='inset 0 0 0 1px rgba(255,255,255,0.92)';
   const outer='0 0 0 1px rgba(0,0,0,0.55)';
-  ring.style.boxShadow=dim?`${inner}, ${outer}, 0 0 0 100vmax rgba(0,0,0,0.38)`:`${inner}, ${outer}, 0 0 14px ${color}44`;
+  ring.style.boxShadow=dim?`${inner}, ${outer}, 0 0 0 100vmax rgba(0,0,0,0.38)`:`${inner}, ${outer}, 0 0 18px ${color}66`;
   applyBox(nextBox);
   ring.style.opacity='1';
   if(!reduced&&ring.animate){
@@ -118,13 +119,17 @@
     }catch(_e){}
   }
   if(arg&&arg.pulse&&!reduced){
-    const rip=document.createElement('div');
-    rip.className='ds-ripple';
-    rip.style.left=(nextBox.left+nextBox.w/2)+'px';
-    rip.style.top=(nextBox.top+nextBox.h/2)+'px';
-    rip.style.borderColor=color;
-    host.__dsShadow.appendChild(rip);
-    setTimeout(()=>{try{rip.remove();}catch(_e){}},520);
+    const spawnPing=()=>{
+      const rip=document.createElement('div');
+      rip.className='ds-ripple';
+      rip.style.left=(nextBox.left+nextBox.w/2)+'px';
+      rip.style.top=(nextBox.top+nextBox.h/2)+'px';
+      rip.style.borderColor=color;
+      host.__dsShadow.appendChild(rip);
+      setTimeout(()=>{try{rip.remove();}catch(_e){}},580);
+    };
+    spawnPing();
+    setTimeout(()=>{if(host.isConnected)spawnPing();},130);
   }
   if(hasEl){
     const tick=()=>{

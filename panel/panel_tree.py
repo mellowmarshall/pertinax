@@ -270,7 +270,8 @@ class TaskTree:
         subs = self.tasks[tidx]["subtasks"]
         matches = [i for i, s in enumerate(subs) if s.get("run_id") == rid]
         if matches:
-            subs[matches[0]:matches[-1] + 1] = rows
+            new_l = {str(r.get("label") or "").strip().lower() for r in rows if str(r.get("label") or "").strip()}
+            subs[:] = [s for s in subs[:matches[0]] if s.get("state") == "done" or str(s.get("label") or "").strip().lower() not in new_l] + rows + subs[matches[-1] + 1:]
         else:
             prev_rid = subs[-1].get("run_id") if subs else None
             prev_aborted = prev_rid is not None and any(

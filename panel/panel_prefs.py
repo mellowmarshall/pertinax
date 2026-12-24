@@ -10,6 +10,7 @@ from typing import Any
 DEFAULT_PREFS: dict[str, Any] = {
     "full_auto": True,
     "focus_mode": "focus",
+    "input_mode": "natural",
     "dock_side": "left",
     "collapsed": False,
 }
@@ -29,9 +30,11 @@ def normalize_prefs(raw: Any) -> dict[str, Any]:
     data = raw if isinstance(raw, dict) else {}
     focus = data.get("focus_mode")
     side = data.get("dock_side")
+    mode = data.get("input_mode")
     return {
         "full_auto": bool(data.get("full_auto", DEFAULT_PREFS["full_auto"])),
         "focus_mode": "background" if focus == "background" else "focus",
+        "input_mode": "dom" if mode == "dom" else "natural",
         "dock_side": "right" if side == "right" else "left",
         "collapsed": bool(data.get("collapsed", DEFAULT_PREFS["collapsed"])),
     }

@@ -20,7 +20,7 @@ pub fn accent_color(status: &str) -> &'static str {
         "thinking" | "retrying" => "#B7791F",
         "paused" | "takeover" => "#7C5CF0",
         "confirm" | "approve" | "needs_input" | "failed" | "step_failed" | "stopped" => "#E5484D",
-        _ => "#2F80ED",
+        _ => "#22C55E",
     }
 }
 
@@ -121,7 +121,7 @@ mod tests {
         assert!(SPOTLIGHT_JS.contains("popover"));
         assert!(SPOTLIGHT_JS.contains("requestAnimationFrame"));
         assert_eq!(accent_color("thinking"), "#B7791F");
-        assert_eq!(accent_color("running"), "#2F80ED");
+        assert_eq!(accent_color("running"), "#22C55E");
         assert_eq!(accent_color("paused"), "#7C5CF0");
         assert_eq!(accent_color("failed"), "#E5484D");
     }

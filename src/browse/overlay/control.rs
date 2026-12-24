@@ -38,6 +38,7 @@ pub struct ControlPoll {
     pub idle_ms: Option<u64>,
     pub full_auto: Option<bool>,
     pub focus_mode: Option<bool>,
+    pub natural_input: Option<bool>,
     pub confirm_decision: Option<bool>,
 }
 
