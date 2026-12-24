@@ -135,9 +135,46 @@ pub fn uncollapsed_snapshot(d: &mut dyn Driver, tab: &str) -> Option<Snapshot> {
     (!out.is_error).then(|| Snapshot::parse(&out.text))
 }
 
+pub fn current_url_result(d: &mut dyn Driver, tab: &str) -> Result<String, String> {
+    let out = d.call("eval", json!({"tab": tab, "expression": "location.href"}), 5_000).map_err(|e| e.to_string())?;
+    if out.is_error {
+        return Err(out.text);
+    }
+    out.structured
+        .as_ref()
+        .and_then(|s| s.get("value"))
+        .and_then(Value::as_str)
+        .map(String::from)
+        .ok_or_else(|| "could not read tab url".into())
+}
+
 pub fn current_url(d: &mut dyn Driver, tab: &str) -> Option<String> {
-    let out = d.call("eval", json!({"tab": tab, "expression": "location.href"}), 5_000).ok()?;
-    out.structured?.get("value")?.as_str().map(String::from)
+    current_url_result(d, tab).ok()
+}
+
+pub fn dismiss_extension_popup(
+    d: &mut dyn Driver,
+    tab: &str,
+    desktop: Option<&crate::desktop::gnome::GnomeDesktop>,
+    web_window_id: Option<u64>,
+    foreground: bool,
+) -> bool {
+    let rb = press_key(d, tab, "Escape", 3_000, None);
+    if !cfg!(test) {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    if current_url(d, tab).is_some() {
+        return true;
+    }
+    if foreground && let Some(desk) = desktop {
+        let desk_ok = desk.dismiss_extension_popup(web_window_id);
+        let rb2 = press_key(d, tab, "Escape", 3_000, None);
+        if !cfg!(test) {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        return desk_ok || rb2.ok || current_url(d, tab).is_some();
+    }
+    rb.ok
 }
 
 pub fn field_value(d: &mut dyn Driver, tab: &str, ref_id: &str) -> Option<String> {

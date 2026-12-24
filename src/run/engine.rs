@@ -333,6 +333,9 @@ impl<'a> Engine<'a> {
             ctx.margin = v.would_pick.as_ref().map(|p| p.margin);
             ctx.would_pick = v.would_pick.as_ref().map(|p| p.id.clone());
         }
+        let picked = resolved.ref_id.as_deref().and_then(|r| ctx.candidates.iter().find(|c| c.id == r));
+        let role = picked.map(|c| c.role.clone()).unwrap_or_default();
+        if let (Some(TargetSpec::Ref(_)), Some(c)) = (step.target.as_ref(), picked) { self.rename_active_trail(&c.name, step.verb); }
         if self.overlay {
             self.paint_current_trail(resolved.ref_id.as_deref(), ctx.top_p);
             if self.overlay_hold_ms > 0
@@ -342,9 +345,6 @@ impl<'a> Engine<'a> {
             }
         }
         let before_url = self.url.clone();
-        let picked = resolved.ref_id.as_deref().and_then(|r| ctx.candidates.iter().find(|c| c.id == r));
-        let role = picked.map(|c| c.role.clone()).unwrap_or_default();
-        if let (Some(TargetSpec::Ref(_)), Some(c)) = (step.target.as_ref(), picked) { self.rename_active_trail(&c.name, step.verb); }
         if self.overlay {
             overlay::set_acting(self.driver, &self.tab, true);
         }

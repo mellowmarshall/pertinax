@@ -940,17 +940,85 @@ fn numeric_wait_sleeps_ms_and_text_wait_still_calls_wait_for() {
 }
 
 #[test]
+fn extension_popup_dismissed_via_targetless_browse_escape_and_retries_cleanly() {
+    struct RecoveringPopupTab {
+        blocked: bool,
+        escape_calls: usize,
+        snaps: usize,
+        saved: bool,
+    }
+    impl Driver for RecoveringPopupTab {
+        fn call(&mut self, tool: &str, args: Value, _timeout_ms: u64) -> Result<ToolOutput, ClientError> {
+            let ok = |v: Value| Ok(ToolOutput { text: String::new(), structured: Some(json!({"value": v})), is_error: false });
+            match tool {
+                "snapshot" => {
+                    self.snaps += 1;
+                    if self.blocked {
+                        return Ok(ToolOutput {
+                            text: "Another extension's popup (a password manager or passkey prompt, maybe) is covering the page in tab 1".into(),
+                            structured: None,
+                            is_error: true,
+                        });
+                    }
+                    let s = if self.saved { BEFORE.replace("status \"Idle\"", "status \"Billing saved\"") } else { BEFORE.to_string() };
+                    Ok(ToolOutput { text: s, structured: None, is_error: false })
+                }
+                "press" => {
+                    assert_eq!(args["key"], "Escape");
+                    assert!(args.get("ref").is_none(), "Escape must be targetless");
+                    self.escape_calls += 1;
+                    self.blocked = false;
+                    Ok(ToolOutput { text: String::new(), structured: Some(json!({"pressed": "Escape"})), is_error: false })
+                }
+                "click" => {
+                    self.saved = true;
+                    Ok(ToolOutput { text: String::new(), structured: Some(json!({"clicked": "button", "url": URL})), is_error: false })
+                }
+                "eval" if args["expression"].as_str().unwrap_or_default().contains("requestAnimationFrame") => {
+                    ok(json!({"connected": true, "visible": true, "enabled": true, "uncovered": true, "stable": true, "frames": false}))
+                }
+                "eval" if args["expression"].as_str().unwrap_or_default().contains("e.click()") => {
+                    self.saved = true;
+                    ok(json!("done"))
+                }
+                "eval" => {
+                    if self.blocked {
+                        return Ok(ToolOutput { text: "Another extension's popup is covering the page".into(), structured: None, is_error: true });
+                    }
+                    ok(json!(URL))
+                }
+                other => Err(ClientError::Protocol(format!("unexpected tool {other}"))),
+            }
+        }
+    }
+    let p: Plan = serde_json::from_value(json!({"tab": "1", "foreground": true, "steps": [{"verb": "click", "target": "e5", "expect": {"text": "Billing saved"}}]})).unwrap();
+    let mut tab = RecoveringPopupTab { blocked: true, escape_calls: 0, snaps: 0, saved: false };
+    let mut pk = FakePicker;
+    let mut eng = Engine::new(&mut tab, &mut pk, &NoHint, None, Policy::builtin());
+    eng.retry_settle_ms = 0;
+    let r = eng.run(&p);
+    assert_eq!((r.completed, r.halted_at, tab.escape_calls, tab.snaps), (1, None, 1, 3), "{r:?}");
+}
+
+#[test]
 fn popup_error_without_desktop_does_not_loop_and_transient_retry_still_runs() {
     struct PopupTab {
         snaps: usize,
+        escape_calls: usize,
         err: &'static str,
     }
     impl Driver for PopupTab {
-        fn call(&mut self, tool: &str, _args: Value, _timeout_ms: u64) -> Result<ToolOutput, ClientError> {
+        fn call(&mut self, tool: &str, args: Value, _timeout_ms: u64) -> Result<ToolOutput, ClientError> {
             match tool {
                 "snapshot" => {
                     self.snaps += 1;
                     Ok(ToolOutput { text: self.err.into(), structured: None, is_error: true })
+                }
+                "press" => {
+                    assert_eq!(args["key"], "Escape");
+                    assert!(args.get("ref").is_none());
+                    self.escape_calls += 1;
+                    Ok(ToolOutput { text: String::new(), structured: Some(json!({"pressed": "Escape"})), is_error: false })
                 }
                 "eval" => Ok(ToolOutput { text: String::new(), structured: Some(json!({"value": URL})), is_error: false }),
                 other => Err(ClientError::Protocol(format!("unexpected tool {other}"))),
@@ -958,11 +1026,11 @@ fn popup_error_without_desktop_does_not_loop_and_transient_retry_still_runs() {
         }
     }
     let p: Plan = serde_json::from_value(json!({"tab": "1", "foreground": true, "steps": [{"verb": "click", "target": "e1"}]})).unwrap();
-    let mut tab = PopupTab { snaps: 0, err: "Another extension's popup (a password manager) is covering the page" };
+    let mut tab = PopupTab { snaps: 0, escape_calls: 0, err: "Another extension's popup (a password manager) is covering the page" };
     let mut pk = FakePicker;
     let mut eng = Engine::new(&mut tab, &mut pk, &NoHint, None, Policy::builtin());
     eng.retry_settle_ms = 0;
     let r = eng.run(&p);
-    assert_eq!((reason(&r), tab.snaps), (Some(Reason::ToolError), 2), "{r:?}");
+    assert_eq!((reason(&r), tab.snaps, tab.escape_calls), (Some(Reason::ToolError), 2, 1), "{r:?}");
     assert!(!crate::desktop::session_env::is_extension_popup_err("Execution context was destroyed"));
 }

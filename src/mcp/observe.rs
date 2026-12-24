@@ -74,7 +74,16 @@ impl Server {
             }
             t
         };
-        let url = act::current_url(client, &tab).ok_or("could not read tab url")?;
+        let url = match act::current_url_result(client, &tab) {
+            Ok(u) => u,
+            Err(e)
+                if session_env::is_extension_popup_err(&e)
+                    && act::dismiss_extension_popup(client, &tab, desktop_opt.as_ref(), self.last_web_window_id, fg) =>
+            {
+                act::current_url_result(client, &tab)?
+            }
+            Err(e) => return Err(e),
+        };
         if !parse_origin(&url).is_some_and(|o| o.is_web()) {
             return Err("refusing to snapshot non-web url".into());
         }
@@ -95,8 +104,8 @@ impl Server {
         };
         let (snap, raw) = match run_snap(client) {
             Ok(ok) => ok,
-            Err(e) if fg && session_env::is_extension_popup_err(&e) => {
-                if desktop_opt.as_ref().is_some_and(|d| d.dismiss_extension_popup(self.last_web_window_id)) {
+            Err(e) if session_env::is_extension_popup_err(&e) => {
+                if act::dismiss_extension_popup(client, &tab, desktop_opt.as_ref(), self.last_web_window_id, fg) {
                     run_snap(client)?
                 } else {
                     return Err(e);
