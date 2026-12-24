@@ -11,7 +11,7 @@ from typing import Any
 
 PANEL_WIDTH = 372
 COLLAPSED_WIDTH = 204
-COLLAPSED_HEIGHT = 48
+COLLAPSED_HEIGHT = 56
 DONE_HOLD_SEC = 8.0
 PANEL_INSET = (8, 8, 12, 14)  # top, left, right, bottom transparent shadow gutter
 MAX_PRIOR_TRAIL = 30

@@ -46,7 +46,7 @@ def sync_collapse_mode(panel: Any, glib: Any, force: bool = False) -> None:
 
 
 def handle_hover_enter(panel: Any, gdk: Any, glib: Any, ev: Any) -> bool:
-    if ev.detail == gdk.NotifyType.INFERIOR:
+    if ev.detail == gdk.NotifyType.INFERIOR or time.monotonic() < panel._resize_guard_until:
         return False
     panel._leave_timer_id = clear_glib_source(glib, panel._leave_timer_id)
     panel.hovering = True
@@ -88,7 +88,10 @@ def apply_prefs_update(panel: Any, glib: Any, req: dict[str, Any]) -> None:
     for k in ("full_auto", "focus_mode", "dock_side", "collapsed"):
         if k in req:
             merged[k] = req[k]
+    was_collapsed = bool(panel.prefs.get("collapsed", False))
     panel.prefs = save_prefs(normalize_prefs(merged))
+    if panel.prefs["collapsed"] and (not was_collapsed or req.get("collapsed") is True):
+        panel.hover_expanded = False
     apply_toggle_styles(
         panel.toggles["auto_btn"], panel.toggles["focus_btn"],
         panel.prefs["full_auto"], panel.prefs["focus_mode"],

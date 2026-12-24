@@ -69,6 +69,7 @@ pub fn load() -> UserPrefs {
     p
 }
 
+#[cfg(test)]
 pub fn save(prefs: &UserPrefs) -> Result<(), String> {
     let Some(path) = prefs_path() else {
         return Ok(());

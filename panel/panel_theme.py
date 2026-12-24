@@ -37,11 +37,11 @@ window, window.background {
     border-radius: 14px;
 }
 .ds-header {
-    padding: 12px 12px 10px 14px;
+    padding: 10px 9px 9px 10px;
     border-bottom: 1px solid rgba(255, 255, 255, 0.09);
 }
 .ds-pill {
-    padding: 4px 11px;
+    padding: 3px 8px;
     border-radius: 999px;
     border: 1px solid rgba(255, 255, 255, 0.12);
     background-color: rgba(255, 255, 255, 0.06);
@@ -62,10 +62,10 @@ window, window.background {
 }
 .ds-prog {
     font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
-    font-size: 15px;
+    font-size: 14px;
     font-weight: 700;
     color: #E2E8F0;
-    padding: 0 6px;
+    padding: 0 3px;
 }
 .ds-close {
     background-image: none;
@@ -73,10 +73,10 @@ window, window.background {
     color: rgba(203, 213, 225, 0.65);
     border: 1px solid transparent;
     border-radius: 7px;
-    padding: 0px 6px;
-    min-width: 28px;
-    min-height: 28px;
-    font-size: 17px;
+    padding: 0px 3px;
+    min-width: 24px;
+    min-height: 24px;
+    font-size: 16px;
     font-weight: 600;
     box-shadow: none;
 }
@@ -248,10 +248,10 @@ window, window.background {
 }
 .ds-timer {
     font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
-    font-size: 12px;
+    font-size: 11.5px;
     font-weight: 600;
     color: #94A3B8;
-    padding: 0 4px;
+    padding: 0 2px;
 }
 .ds-icon-btn {
     background-image: none;
@@ -259,10 +259,10 @@ window, window.background {
     color: rgba(203, 213, 225, 0.72);
     border: 1px solid transparent;
     border-radius: 7px;
-    padding: 0px 5px;
-    min-width: 26px;
-    min-height: 26px;
-    font-size: 14px;
+    padding: 0px 3px;
+    min-width: 22px;
+    min-height: 24px;
+    font-size: 13.5px;
     font-weight: 600;
     box-shadow: none;
 }
