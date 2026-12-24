@@ -285,18 +285,22 @@ def head_modules(model: SetRerankerPicker) -> tuple[nn.Module, ...]:
     return model.dense, model.norm, model.base_out, model.proj, model.set_head, model.delta
 
 
-def cast_set_fp16(model: SetRerankerPicker) -> None:
+def cast_set_dtype(model: SetRerankerPicker, dtype: torch.dtype) -> None:
     for p in model.encoder.parameters():
-        if p.is_floating_point() and p.dtype != torch.float16:
-            p.data = p.data.to(torch.float16)
+        if p.is_floating_point() and p.dtype != dtype:
+            p.data = p.data.to(dtype)
     for name, b in model.encoder.named_buffers():
-        want = torch.float32 if name.endswith("inv_freq") else torch.float16
+        want = torch.float32 if name.endswith("inv_freq") else dtype
         if b.is_floating_point() and b.dtype != want:
             b.data = b.data.to(want)
     for mod in head_modules(model):
         mod.float()
     model.none_vec.data = model.none_vec.data.float()
     model.none_logit.data = model.none_logit.data.float()
+
+
+def cast_set_fp16(model: SetRerankerPicker) -> None:
+    cast_set_dtype(model, torch.float16)
 
 
 @torch.inference_mode()

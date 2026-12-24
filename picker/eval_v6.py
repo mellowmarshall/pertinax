@@ -23,6 +23,7 @@ apply_rocm_gpu_safety_env()
 import torch
 
 from candidate_norm import default_model_dir, default_train_dir
+from gpu_backend import is_nvidia_cuda
 from rocm_guard import rocm_preflight
 from qwen_list_model import MAX_CANDIDATES, candidates_for, is_imdb, iter_rows, read_rows, row_query
 from qwen_list_serve import Cascade, QwenListRunner, Result, teacher_probabilities
@@ -147,6 +148,7 @@ def input_splits(args: argparse.Namespace) -> Iterator[tuple[str, list[Case]]]:
 def build_models(args: argparse.Namespace) -> dict[str, Any]:
     device = torch.device(args.device)
     cuda = device.type == "cuda"
+    nvidia = is_nvidia_cuda(device)
     first = []
     if args.set_bundles:
         from set_model import cast_set_fp16
@@ -154,16 +156,17 @@ def build_models(args: argparse.Namespace) -> dict[str, Any]:
 
         for bundle in args.set_bundles:
             triton = getattr(args, "triton", False)
-            runner = SetRunner(bundle, args.model_dir, str(device), use_gpu=triton, tight_buckets=getattr(args, "tight_buckets", False))
-            if cuda and not triton:
+            use_gpu = nvidia or triton
+            runner = SetRunner(bundle, args.model_dir, str(device), use_gpu=use_gpu, tight_buckets=getattr(args, "tight_buckets", False))
+            if cuda and not use_gpu:
                 cast_set_fp16(runner.model)
             first.append(runner)
     if args.pw_bundle:
         from pointwise_model import cast_pointwise_fp16
         from pointwise_serve import PointwiseRunner
 
-        runner = PointwiseRunner(args.pw_bundle, args.model_dir, str(device), use_gpu=False)
-        if cuda:
+        runner = PointwiseRunner(args.pw_bundle, args.model_dir, str(device), use_gpu=nvidia)
+        if cuda and not nvidia:
             cast_pointwise_fp16(runner.model)
         first.append(runner)
     runners = list(first)

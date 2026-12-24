@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 import os
-from importlib.metadata import version
+from importlib.metadata import PackageNotFoundError, version
 
 DEFAULT_VRAM_FRACTION = 0.65
 HIP_ALLOC_CONF = "max_split_size_mb:128,garbage_collection_threshold:0.6"
@@ -21,7 +21,11 @@ def apply_rocm_gpu_safety_env() -> None:
     for key in ("PYTORCH_TUNABLEOP_ENABLED", "PYTORCH_TUNABLEOP_FILENAME", "PYTORCH_TUNABLEOP_UNTUNED_FILENAME"):
         os.environ.pop(key, None)
     os.environ.setdefault("PYTORCH_HIP_ALLOC_CONF", HIP_ALLOC_CONF)
-    if "rocm" in version("torch"):
+    try:
+        torch_ver = version("torch")
+    except PackageNotFoundError:
+        torch_ver = ""
+    if "rocm" in torch_ver:
         os.environ.setdefault("PYTORCH_ALLOC_CONF", HIP_ALLOC_CONF)
 
 
