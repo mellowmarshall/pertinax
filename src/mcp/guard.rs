@@ -69,13 +69,18 @@ impl Server {
         else {
             return;
         };
+        let loc = self.browse.as_mut().and_then(|c| crate::browse::tabs::tab_location(c, tab));
         let wid = self.last_web_window_id.or_else(|| {
-            let title = self.browse.as_mut().and_then(|c| act::tab_title(c, tab));
-            d.find_web_window(&std::collections::HashSet::new(), None, title.as_deref(), false)
+            let title = loc.as_ref().map(|l| l.title.as_str()).filter(|s| !s.is_empty());
+            d.find_web_window(&std::collections::HashSet::new(), None, title, false)
                 .map(|w| w.window_id)
         });
         if let Some(wid) = wid {
-            let w = d.focus_window_if_unfocused(wid);
+            let w = if let Some(ref l) = loc {
+                d.focus_browser_tab(wid, l)
+            } else {
+                d.focus_window_if_unfocused(wid)
+            };
             self.last_web_window_id = Some(wid);
             if panel::enabled() {
                 panel::set_target_window(wid, w.map(|win| [win.x, win.y, win.w, win.h]));
