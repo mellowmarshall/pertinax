@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 from typing import Any
 
@@ -140,11 +141,12 @@ class TaskTree:
             if self._base_key(self.tasks[i]) == needle:
                 return i
         if len(needle) >= 4:
-            hits = [
-                i
-                for i in range(len(self.tasks) - 1, -1, -1)
-                if needle in self._base_key(self.tasks[i]) or self._base_key(self.tasks[i]) in needle
-            ]
+            pat = re.compile(rf"(?<!\w){re.escape(needle)}(?!\w)")
+            hits = []
+            for i in range(len(self.tasks) - 1, -1, -1):
+                key = self._base_key(self.tasks[i])
+                if pat.search(key) or (len(key) >= 4 and re.search(rf"(?<!\w){re.escape(key)}(?!\w)", needle)):
+                    hits.append(i)
             if hits and len({self._base_key(self.tasks[i]) for i in hits}) == 1:
                 return hits[0]
         return None

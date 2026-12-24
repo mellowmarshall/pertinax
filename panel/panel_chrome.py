@@ -150,6 +150,7 @@ def apply_toggle_styles(
 
 def build_confirm_bar(gtk: Any, gdk: Any, pango: Any, on_approve: Any, on_deny: Any) -> dict[str, Any]:
     box = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=4)
+    box.set_valign(gtk.Align.CENTER)
     box.get_style_context().add_class("ds-confirm-bar")
     lbl = gtk.Label(label="")
     lbl.set_xalign(0.0)
@@ -176,13 +177,14 @@ def build_confirm_bar(gtk: Any, gdk: Any, pango: Any, on_approve: Any, on_deny: 
 
 def build_takeover_bar(gtk: Any, gdk: Any, pango: Any, on_keep_control: Any) -> dict[str, Any]:
     box = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=4)
+    box.set_valign(gtk.Align.CENTER)
     box.get_style_context().add_class("ds-takeover-bar")
     lbl = gtk.Label(label="")
     lbl.set_xalign(0.0)
     lbl.set_ellipsize(pango.EllipsizeMode.END)
     lbl.get_style_context().add_class("ds-detail")
     row = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=8)
-    cap_lbl = gtk.Label(label="Resumes 2.5 s after your last action")
+    cap_lbl = gtk.Label(label="Resumes 2.5 s after edit")
     cap_lbl.set_xalign(0.0)
     cap_lbl.set_ellipsize(pango.EllipsizeMode.END)
     cap_lbl.get_style_context().add_class("ds-slot-caption")

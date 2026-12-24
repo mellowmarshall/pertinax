@@ -671,6 +671,12 @@ class TestDomstepPanel(unittest.TestCase):
         self.assertFalse(t10.tasks[0]["inferred"])
         self.assertEqual((t10.tasks[0]["state"], t10.tasks[0]["attempt"]), ("active", 1))
 
+        # Numbered tasks 1..14 must never collide on substring ("Carrier step 1" vs "Carrier step 10")
+        t14 = TaskTree()
+        t14.apply_plan("Goal", [f"Carrier step {i}" for i in range(1, 15)], active_task="Carrier step 10")
+        self.assertEqual(len(t14.tasks), 14)
+        self.assertEqual(t14.summary(), "Task 10 of 14")
+
         # T12: visual in ROW_STATES and EXPAND_STATES
         self.assertIn("visual", panel_steps.ROW_STATES)
         self.assertIn("visual", panel_steps.EXPAND_STATES)

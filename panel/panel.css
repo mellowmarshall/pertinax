@@ -1,4 +1,4 @@
-@define-color ds-card rgba(17, 19, 24, 0.90);
+@define-color ds-card #111318;
 @define-color ds-well rgba(0, 0, 0, 0.22);
 @define-color ds-raised rgba(255, 255, 255, 0.07);
 @define-color ds-hover rgba(255, 255, 255, 0.11);
@@ -65,10 +65,11 @@ tooltip decoration, tooltip box {
     background-color: @ds-card;
     color: @ds-ink-1;
     border-radius: 0px 0px 0px 14px;
-    box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.06), 0 4px 14px rgba(0, 0, 0, 0.42), 0 1px 3px rgba(0, 0, 0, 0.35);
+    box-shadow: inset 2px 0 0 rgba(255, 255, 255, 0.08), inset 0 -2px 0 rgba(255, 255, 255, 0.06), inset 0 2px 0 rgba(255, 255, 255, 0.08), 0 8px 24px rgba(0, 0, 0, 0.55);
 }
 .ds-card.ds-dock-left {
     border-radius: 0px 0px 14px 0px;
+    box-shadow: inset -2px 0 0 rgba(255, 255, 255, 0.08), inset 0 -2px 0 rgba(255, 255, 255, 0.06), inset 0 2px 0 rgba(255, 255, 255, 0.08), 0 8px 24px rgba(0, 0, 0, 0.55);
 }
 .ds-card.ds-dock-right {
     border-radius: 0px 0px 0px 14px;
@@ -214,7 +215,8 @@ tooltip decoration, tooltip box {
     min-height: 76px;
     background-color: @ds-well;
     border-radius: 8px;
-    padding: 8px 12px;
+    padding: 10px 12px;
+    box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.04);
 }
 .ds-slot-stack {
     min-height: 60px;
@@ -499,7 +501,7 @@ tooltip decoration, tooltip box {
 }
 .ds-toggle-on .ds-sw-thumb {
     margin-left: 16px;
-    background-color: #111318;
+    background-color: #F3F5F9;
 }
 
 .ds-drawer {
@@ -589,7 +591,7 @@ tooltip decoration, tooltip box {
     padding: 8px 12px;
     background-color: @ds-card;
     border-radius: 999px;
-    box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.06), 0 4px 14px rgba(0, 0, 0, 0.42), 0 1px 3px rgba(0, 0, 0, 0.35);
+    box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.09), 0 6px 18px rgba(0, 0, 0, 0.52);
 }
 .ds-collapsed-status {
     font-family: "Inter", "Ubuntu", sans-serif;
