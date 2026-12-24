@@ -314,12 +314,42 @@ impl<'a> Engine<'a> {
             Ok(r) => r,
             Err(h) if has_collapsed && h.reason == Reason::NoCandidate => {
                 if let Some(full_uncollapsed) = act::uncollapsed_snapshot(self.driver, &self.tab) {
-                    resolve::resolve(self.driver, &self.tab, &full_uncollapsed, step, self.picker, mode, &self.policy).map_err(bare)?
+                    match resolve::resolve(self.driver, &self.tab, &full_uncollapsed, step, self.picker, mode, &self.policy) {
+                        Ok(r) => r,
+                        Err(h2) => {
+                            if step.verb == Verb::Click
+                                && mode == Mode::AutoAccept
+                                && matches!(h2.reason, Reason::NoCandidate | Reason::LowScore)
+                                && let Some(TargetSpec::Query { text, within, .. }) = step.target.as_ref()
+                                && let Some(res) = self.try_dom_click_fallback(step, text, within.as_deref(), &before, scoped.as_ref(), truncated, &expect, ctx)
+                            {
+                                return res;
+                            }
+                            return Err(bare(h2));
+                        }
+                    }
                 } else {
+                    if step.verb == Verb::Click
+                        && mode == Mode::AutoAccept
+                        && let Some(TargetSpec::Query { text, within, .. }) = step.target.as_ref()
+                        && let Some(res) = self.try_dom_click_fallback(step, text, within.as_deref(), &before, scoped.as_ref(), truncated, &expect, ctx)
+                    {
+                        return res;
+                    }
                     return Err(bare(h));
                 }
             }
-            Err(h) => return Err(bare(h)),
+            Err(h) => {
+                if step.verb == Verb::Click
+                    && mode == Mode::AutoAccept
+                    && matches!(h.reason, Reason::NoCandidate | Reason::LowScore)
+                    && let Some(TargetSpec::Query { text, within, .. }) = step.target.as_ref()
+                    && let Some(res) = self.try_dom_click_fallback(step, text, within.as_deref(), &before, scoped.as_ref(), truncated, &expect, ctx)
+                {
+                    return res;
+                }
+                return Err(bare(h));
+            }
         };
         ctx.candidates = resolved.candidates;
         ctx.picker = resolved.picker;
@@ -455,6 +485,7 @@ impl<'a> Engine<'a> {
 
 mod batch;
 mod control;
+mod dom_fallback;
 mod recover;
 mod scope;
 pub mod surface;
