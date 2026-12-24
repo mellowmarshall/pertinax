@@ -156,11 +156,19 @@ impl Engine<'_> {
             let _ = crate::browse::overlay::panel::send_status("planning", Some(note), Some("Opening browser"));
         }
         let had_group = self.foreground && act::has_group_tab(self.driver, "domstep");
-        let (tab, final_url) = act::open_tab_opts(self.driver, url, &self.allow_origins, self.foreground)?;
+        let watcher = (self.foreground && !had_group)
+            .then(|| self.desktop.as_ref().map(|d| d.watch_maximize_new_chrome(before_chrome.clone())))
+            .flatten();
+        let opened = act::open_tab_opts(self.driver, url, &self.allow_origins, self.foreground);
+        let watched = watcher.and_then(|w| w.finish());
+        let (tab, final_url) = opened?;
         if self.foreground && let Some(d) = self.desktop.clone() {
-            let title = act::tab_title(self.driver, &tab);
-            if let Some(found) = d.find_web_window(&before_chrome, self.web_window_id, title.as_deref(), !had_group) {
-                let w = d.maximize_window(found.window_id).unwrap_or(found);
+            let win = watched.or_else(|| {
+                let title = act::tab_title(self.driver, &tab);
+                d.find_web_window(&before_chrome, self.web_window_id, title.as_deref(), !had_group)
+                    .map(|found| d.maximize_window(found.window_id).unwrap_or(found))
+            });
+            if let Some(w) = win {
                 self.web_window_id = Some(w.window_id);
                 if self.overlay {
                     crate::browse::overlay::panel::set_target_window(w.window_id, Some([w.x, w.y, w.w, w.h]));

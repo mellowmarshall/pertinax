@@ -65,11 +65,19 @@ impl Server {
             let url = url_arg.ok_or("tab or url required")?;
             let allow = self.policy.clone().unwrap_or_default();
             let had_group = fg && act::has_group_tab(client, "domstep");
-            let (t, _u) = act::open_tab_opts(client, url, &allow, fg)?;
+            let watcher = (!had_group)
+                .then(|| track_desktop.as_ref().map(|d| d.watch_maximize_new_chrome(before_chrome.clone())))
+                .flatten();
+            let opened = act::open_tab_opts(client, url, &allow, fg);
+            let watched = watcher.and_then(|w| w.finish());
+            let (t, _u) = opened?;
             if let Some(d) = track_desktop {
-                let title = act::tab_title(client, &t);
-                if let Some(found) = d.find_web_window(&before_chrome, self.last_web_window_id, title.as_deref(), !had_group) {
-                    let w = d.maximize_window(found.window_id).unwrap_or(found);
+                let win = watched.or_else(|| {
+                    let title = act::tab_title(client, &t);
+                    d.find_web_window(&before_chrome, self.last_web_window_id, title.as_deref(), !had_group)
+                        .map(|found| d.maximize_window(found.window_id).unwrap_or(found))
+                });
+                if let Some(w) = win {
                     self.last_web_window_id = Some(w.window_id);
                     if crate::browse::overlay::panel::enabled() {
                         crate::browse::overlay::panel::set_target_window(w.window_id, Some([w.x, w.y, w.w, w.h]));

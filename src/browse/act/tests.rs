@@ -96,6 +96,7 @@ fn open_tab_filters_desktop_and_star_origins() {
     open_tab_opts(&mut d2, "https://httpbin.org/", &["*".into(), "app://gnome-calculator".into()], true).unwrap();
     let captured = d2.0.unwrap();
     assert!(captured.get("allowedOrigins").is_none());
+    assert_eq!(captured["waitUntil"], json!("load"));
     assert_eq!(captured["keepVisible"], json!(true));
     assert_eq!(captured["newWindow"], json!(true));
 
@@ -128,6 +129,16 @@ fn navigate_tab_reuses_existing_tab_without_new_window() {
     let captured = d.0.unwrap();
     assert_eq!(captured["tab"], json!("7"));
     assert_eq!(captured["url"], json!("https://docs.python.org/3/"));
-    assert_eq!(captured["waitUntil"], json!("settle"));
+    assert_eq!(captured["waitUntil"], json!("load"));
     assert!(captured.get("newWindow").is_none());
+}
+
+#[test]
+fn normalize_key_maps_common_aliases() {
+    assert_eq!(normalize_key("ENTER"), "Enter");
+    assert_eq!(normalize_key("ESC"), "Escape");
+    assert_eq!(normalize_key("TAB"), "Tab");
+    assert_eq!(normalize_key("ArrowDown"), "ArrowDown");
+    assert_eq!(normalize_key("space"), " ");
+    assert_eq!(normalize_key("a"), "a");
 }
