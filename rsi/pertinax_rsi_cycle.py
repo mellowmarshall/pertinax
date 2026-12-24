@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""L0 entrypoint orchestrating domstep RSI cycles using mrp_rsi primitives."""
+"""L0 entrypoint orchestrating pertinax RSI cycles using mrp_rsi primitives."""
 
 from __future__ import annotations
 
@@ -24,27 +24,27 @@ from mrp_rsi.holdout_ledger import can_test_holdout_candidate  # noqa: E402
 from mrp_rsi.locks_and_io import atomic_write_json, rsi_cycle_guard, run_json_subprocess, utc_now_iso  # noqa: E402
 from mrp_rsi.plugins import invoke_step_plugin  # noqa: E402
 
-from rsi.domstep_rsi_config import (  # noqa: E402
-    DomstepRsiConfig,
+from rsi.pertinax_rsi_config import (  # noqa: E402
+    PertinaxRsiConfig,
     HOLDOUT_LEDGER_SCHEMA,
     build_pinned_env,
     default_cycle_id,
-    load_domstep_rsi_manifest,
+    load_pertinax_rsi_manifest,
     load_lineage_state,
 )
-from rsi.domstep_rsi_curate import curate_cycle_data  # noqa: E402
-from rsi.domstep_rsi_gate import run_eval_gate  # noqa: E402
-from rsi.domstep_rsi_memory import (  # noqa: E402
+from rsi.pertinax_rsi_curate import curate_cycle_data  # noqa: E402
+from rsi.pertinax_rsi_gate import run_eval_gate  # noqa: E402
+from rsi.pertinax_rsi_memory import (  # noqa: E402
     finalize_cycle_memory,
     load_sim_memory,
     summarize_problem_counts,
     summarize_sim_memory,
 )
-from rsi.domstep_rsi_train import run_training_stage  # noqa: E402
+from rsi.pertinax_rsi_train import run_training_stage  # noqa: E402
 
 _BUILD_HINT = (
     "cargo build --release && "
-    "install -m 755 target/release/domstep ~/.local/bin/domstep"
+    "install -m 755 target/release/pertinax ~/.local/bin/pertinax"
 )
 
 
@@ -57,14 +57,14 @@ def classify_picker_fallbacks(events: Sequence[object]) -> dict[str, int]:
 
 
 def check_canary_drift_plugin(
-    cfg: DomstepRsiConfig,
+    cfg: PertinaxRsiConfig,
     error_flags: Sequence[float],
     *,
     baseline_rate: float,
     current_id: str | None = None,
 ) -> dict[str, Any]:
     """Evaluate live canary drift using the declared `canary_freeze` step plugin."""
-    manifest = load_domstep_rsi_manifest(cfg.repo_root)
+    manifest = load_pertinax_rsi_manifest(cfg.repo_root)
     return invoke_step_plugin(
         cfg.repo_root,
         manifest,
@@ -76,10 +76,10 @@ def check_canary_drift_plugin(
     )
 
 
-def collect_live_health(cfg: DomstepRsiConfig, *, timeout_sec: int = 60) -> dict[str, Any]:
-    """Run `domstep rsi canary` via `run_json_subprocess` and return health summary."""
+def collect_live_health(cfg: PertinaxRsiConfig, *, timeout_sec: int = 60) -> dict[str, Any]:
+    """Run `pertinax rsi canary` via `run_json_subprocess` and return health summary."""
     cmd = [
-        str(cfg.domstep_bin),
+        str(cfg.pertinax_bin),
         "rsi",
         "canary",
         "--ledger",
@@ -110,7 +110,7 @@ def collect_live_health(cfg: DomstepRsiConfig, *, timeout_sec: int = 60) -> dict
 def route_cycle_action(
     curation: dict[str, Any],
     replay_counts: dict[str, int],
-    cfg: DomstepRsiConfig,
+    cfg: PertinaxRsiConfig,
 ) -> str:
     """Dual-timescale L3 router: no-op vs Δφ calibration-only vs Δθ retrain."""
     if int(curation.get("new_real_rows", 0)) >= cfg.retrain_min_new_rows:
@@ -125,7 +125,7 @@ def route_cycle_action(
     return "insufficient_data"
 
 
-def _status_payload(cfg: DomstepRsiConfig) -> dict[str, Any]:
+def _status_payload(cfg: PertinaxRsiConfig) -> dict[str, Any]:
     allowed, budget = can_test_holdout_candidate(
         cfg.holdout_ledger_path,
         max_holdout_candidates=cfg.max_holdout_candidates,
@@ -146,7 +146,7 @@ def _status_payload(cfg: DomstepRsiConfig) -> dict[str, Any]:
 
 
 def run_cycle(
-    cfg: DomstepRsiConfig,
+    cfg: PertinaxRsiConfig,
     *,
     mode: str = "auto",
     allow_volatile_bin: bool = False,
@@ -155,16 +155,16 @@ def run_cycle(
     bundle_id: str | None = None,
     dry_run_train: bool = True,
 ) -> dict[str, Any]:
-    """Execute one guarded domstep RSI cycle."""
+    """Execute one guarded pertinax RSI cycle."""
     eff_cycle_id = cycle_id or default_cycle_id()
     is_status = mode == "status"
 
     with rsi_cycle_guard(
         cfg.lock_path,
-        required_binaries={"domstep_bin": cfg.domstep_bin},
+        required_binaries={"pertinax_bin": cfg.pertinax_bin},
         skip_binary_check=is_status,
         allow_volatile_path=allow_volatile_bin,
-        build_hints={"domstep_bin": _BUILD_HINT},
+        build_hints={"pertinax_bin": _BUILD_HINT},
     ):
         if is_status:
             return _status_payload(cfg)
@@ -272,7 +272,7 @@ def run_cycle(
 
 
 def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="domstep RSI cycle orchestrator (mrp_rsi)")
+    parser = argparse.ArgumentParser(description="pertinax RSI cycle orchestrator (mrp_rsi)")
     parser.add_argument(
         "--mode",
         choices=("auto", "dry-run", "mine", "calibrate", "eval", "train", "status"),
@@ -282,7 +282,7 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--ledger-dir", type=Path, default=None)
     parser.add_argument("--bundle-dir", type=Path, default=None)
     parser.add_argument("--holdout-jsonl", type=Path, default=None)
-    parser.add_argument("--domstep-bin", type=Path, default=None)
+    parser.add_argument("--pertinax-bin", type=Path, default=None)
     parser.add_argument("--bundle-id", default=None)
     parser.add_argument("--cycle-id", default=None)
     parser.add_argument("--allow-volatile-bin", action="store_true")
@@ -292,7 +292,7 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parse_args(argv)
-    cfg = DomstepRsiConfig()
+    cfg = PertinaxRsiConfig()
     if args.runs_root is not None:
         cfg.runs_root = args.runs_root
     if args.ledger_dir is not None:
@@ -302,8 +302,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.holdout_jsonl is not None:
         cfg.holdout_eval_jsonl = args.holdout_jsonl
         cfg.anchor_suite_files = {"certify_v2_clean": args.holdout_jsonl}
-    if args.domstep_bin is not None:
-        cfg.domstep_bin = args.domstep_bin
+    if args.pertinax_bin is not None:
+        cfg.pertinax_bin = args.pertinax_bin
     try:
         out = run_cycle(
             cfg,

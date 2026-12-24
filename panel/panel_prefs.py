@@ -1,4 +1,4 @@
-"""Atomic persistent preferences for domstep-panel (shared with Rust domstep)."""
+"""Atomic persistent preferences for pertinax-panel (shared with Rust pertinax)."""
 
 from __future__ import annotations
 
@@ -17,13 +17,13 @@ DEFAULT_PREFS: dict[str, Any] = {
 
 
 def prefs_path() -> Path:
-    env = os.environ.get("DOMSTEP_PREFS_PATH", "").strip()
+    env = os.environ.get("PERTINAX_PREFS_PATH", "").strip()
     if env:
         return Path(env)
     xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
     if xdg:
-        return Path(xdg) / "domstep" / "prefs.json"
-    return Path.home() / ".config" / "domstep" / "prefs.json"
+        return Path(xdg) / "pertinax" / "prefs.json"
+    return Path.home() / ".config" / "pertinax" / "prefs.json"
 
 
 def normalize_prefs(raw: Any) -> dict[str, Any]:

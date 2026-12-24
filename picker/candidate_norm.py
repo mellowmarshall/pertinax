@@ -13,14 +13,14 @@ _WORD_RE = re.compile(r"[a-z0-9]+")
 
 
 def default_train_dir() -> Path:
-    env_dir = os.getenv("DOMSTEP_TRAIN_DIR", "").strip()
+    env_dir = os.getenv("PERTINAX_TRAIN_DIR", "").strip()
     if env_dir:
         return Path(env_dir)
     return Path(__file__).resolve().parent.parent / "train"
 
 
 def default_model_dir() -> Path:
-    env_dir = os.getenv("DOMSTEP_MODEL_DIR", "").strip()
+    env_dir = os.getenv("PERTINAX_MODEL_DIR", "").strip()
     if env_dir:
         return Path(env_dir)
     return Path(__file__).resolve().parent.parent / "models"

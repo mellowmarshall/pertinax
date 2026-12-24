@@ -95,7 +95,7 @@ pub fn build(input: PacketInput<'_>, hints: &dyn HintEncoder) -> Packet {
     let visual = (route == Route::Visual).then(|| VisualFallback {
         surfaces: input.opaque.iter().map(|o| VisualSurface { tag: o.tag.clone(), label: Untrusted::new(&o.label) }).collect(),
         tab: input.tab.to_string(),
-        instruction: "dom target not reachable; visual tier may locate it in this tab, domstep performed no pointer action",
+        instruction: "dom target not reachable; visual tier may locate it in this tab, pertinax performed no pointer action",
     });
     let mut packet = Packet {
         v: PACKET_VERSION,

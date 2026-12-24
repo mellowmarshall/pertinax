@@ -96,8 +96,8 @@ class PickerEngine:
         self.primary_name = self.gte_name
 
         model_root = default_model_dir()
-        gte_path = gte_dir or Path(os.getenv("DOMSTEP_GTE_DIR") or (model_root / self.gte_name))
-        laya_path = laya_dir or Path(os.getenv("DOMSTEP_LAYA_DIR") or (model_root / self.laya_name))
+        gte_path = gte_dir or Path(os.getenv("PERTINAX_GTE_DIR") or (model_root / self.gte_name))
+        laya_path = laya_dir or Path(os.getenv("PERTINAX_LAYA_DIR") or (model_root / self.laya_name))
         active_bundle = self.bundle_dir = bundle_dir if bundle_dir is not None else resolve_bundle_dir()
 
         lw_bundle = is_listwise_bundle(active_bundle)
@@ -418,7 +418,7 @@ class PickerEngine:
 
 
 def create_picker_app(engine: PickerEngine) -> FastAPI:
-    app = FastAPI(title="Domstep Picker")
+    app = FastAPI(title="Pertinax Picker")
 
     @app.exception_handler(RequestValidationError)
     async def _validation_err(request, exc: RequestValidationError):

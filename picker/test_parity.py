@@ -20,7 +20,7 @@ from rocm_guard import require_kernels_dir
 
 
 def _parity_bundle_dir() -> Path | None:
-    raw = os.getenv("DOMSTEP_LORA_PARITY_BUNDLE", "").strip()
+    raw = os.getenv("PERTINAX_LORA_PARITY_BUNDLE", "").strip()
     if not raw:
         return None
     p = Path(raw)
@@ -41,14 +41,14 @@ class TestParity(unittest.TestCase):
 
     def test_env_hygiene(self) -> None:
         with mock.patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("DOMSTEP_KERNELS_DIR", None)
+            os.environ.pop("PERTINAX_KERNELS_DIR", None)
             with self.assertRaises(RuntimeError):
                 require_kernels_dir()
             apply_rocm_gpu_safety_env()
             self.assertEqual(os.environ.get("TORCH_BLAS_PREFER_HIPBLASLT"), "0")
             self.assertEqual(os.environ.get("PYTORCH_TUNABLEOP_HIPBLASLT_ENABLED"), "0")
 
-    @unittest.skipUnless(_parity_bundle_dir() is not None, "DOMSTEP_LORA_PARITY_BUNDLE not set")
+    @unittest.skipUnless(_parity_bundle_dir() is not None, "PERTINAX_LORA_PARITY_BUNDLE not set")
     def test_manifest_schema(self) -> None:
         bundle_dir = _parity_bundle_dir()
         assert bundle_dir is not None
@@ -67,7 +67,7 @@ class TestParity(unittest.TestCase):
         ev = m["eval_summary"]
         self.assertTrue(ev["n"] > 0 and ev["labeled"] == ev["n"] and 0.0 <= ev["top1"] <= 1.0)
 
-    @unittest.skipUnless(_parity_bundle_dir() is not None, "DOMSTEP_LORA_PARITY_BUNDLE not set")
+    @unittest.skipUnless(_parity_bundle_dir() is not None, "PERTINAX_LORA_PARITY_BUNDLE not set")
     def test_runtime_bundle_merge_and_tamper(self) -> None:
         import torch
         from transformers import AutoModelForSequenceClassification
@@ -82,8 +82,8 @@ class TestParity(unittest.TestCase):
             store = Path(tmp)
             shutil.copytree(bundle_dir, store / bundle_dir.name)
             (store / "current").symlink_to(bundle_dir.name)
-            with mock.patch.dict(os.environ, {"DOMSTEP_BUNDLE_DIR": str(store)}, clear=False):
-                os.environ.pop("DOMSTEP_LORA_BUNDLE", None)
+            with mock.patch.dict(os.environ, {"PERTINAX_BUNDLE_DIR": str(store)}, clear=False):
+                os.environ.pop("PERTINAX_LORA_BUNDLE", None)
                 eng = PickerEngine(Lock(), device="cpu")
             self.assertEqual(eng.bundle_id, bundle_dir.name)
             app = create_picker_app(eng)

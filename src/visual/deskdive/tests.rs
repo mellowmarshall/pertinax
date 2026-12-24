@@ -88,7 +88,7 @@ fn guard_checks_within_expect_and_every_surface() {
 #[test]
 fn live_display_and_symlinked_sockets_are_refused() {
     use std::os::unix::net::UnixListener;
-    let dir = std::env::temp_dir().join(format!("domstep-sway-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("pertinax-sway-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let _a = UnixListener::bind(dir.join("sway.sock")).unwrap();
@@ -99,10 +99,10 @@ fn live_display_and_symlinked_sockets_are_refused() {
     let env = |sway: &'static str, desktop: &'static str| {
         let d = d.clone();
         move |k: &str| match k {
-            "DOMSTEP_VISUAL_SWAY" => Some("1".to_string()),
+            "PERTINAX_VISUAL_SWAY" => Some("1".to_string()),
             "SWAYSOCK" => Some(format!("{d}/{sway}")),
             "DESKDIVE_CUA_SOCKET" => Some(format!("{d}/cua.sock")),
-            "DOMSTEP_VISUAL_WAYLAND" | "WAYLAND_DISPLAY" => Some("wayland-0".to_string()),
+            "PERTINAX_VISUAL_WAYLAND" | "WAYLAND_DISPLAY" => Some("wayland-0".to_string()),
             "XDG_CURRENT_DESKTOP" => Some(desktop.to_string()),
             "XDG_RUNTIME_DIR" => Some(d.clone()),
             _ => None,
@@ -178,25 +178,25 @@ fn child_crash_before_goal_respawns_and_crash_during_goal_is_unavailable() {
 #[test]
 fn sway_gate_refuses_without_explicit_isolated_session() {
     assert_eq!(sway_env(|_| None), Ok(None));
-    let only_flag = |k: &str| (k == "DOMSTEP_VISUAL_SWAY").then(|| "1".to_string());
+    let only_flag = |k: &str| (k == "PERTINAX_VISUAL_SWAY").then(|| "1".to_string());
     assert!(sway_env(only_flag).unwrap_err().contains("SWAYSOCK"));
     let bogus = |k: &str| match k {
-        "DOMSTEP_VISUAL_SWAY" => Some("1".to_string()),
+        "PERTINAX_VISUAL_SWAY" => Some("1".to_string()),
         "SWAYSOCK" | "DESKDIVE_CUA_SOCKET" => Some("/nonexistent/sock".to_string()),
         _ => None,
     };
     assert!(sway_env(bogus).unwrap_err().contains("not a live socket"));
-    assert_eq!(sway_env(|k| (k == "DOMSTEP_VISUAL_SWAY").then(|| "true".to_string())), Ok(None));
+    assert_eq!(sway_env(|k| (k == "PERTINAX_VISUAL_SWAY").then(|| "true".to_string())), Ok(None));
 }
 
 #[test]
 fn child_env_drops_live_input_paths() {
     let env = SwayEnv { swaysock: "/r/sway.sock".into(), cua_socket: "/r/cua.sock".into(), wayland: "wayland-9".into(), home: Some("/s/h".into()) };
-    unsafe { std::env::set_var("DOMSTEP_SECRET_DDTEST", "x") };
+    unsafe { std::env::set_var("PERTINAX_SECRET_DDTEST", "x") };
     let c = command(&env, Path::new("deskdive"));
-    unsafe { std::env::remove_var("DOMSTEP_SECRET_DDTEST") };
+    unsafe { std::env::remove_var("PERTINAX_SECRET_DDTEST") };
     let envs: Vec<(String, Option<String>)> = c.get_envs().map(|(k, v)| (k.to_string_lossy().into(), v.map(|v| v.to_string_lossy().into()))).collect();
-    for k in STRIPPED.iter().chain(&["DOMSTEP_SECRET_DDTEST"]) {
+    for k in STRIPPED.iter().chain(&["PERTINAX_SECRET_DDTEST"]) {
         assert!(envs.contains(&(k.to_string(), None)), "{k} removed");
     }
     assert!(envs.contains(&("WAYLAND_DISPLAY".into(), Some("wayland-9".into()))));

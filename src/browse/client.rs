@@ -55,7 +55,7 @@ pub fn tool_path(env_key: &str, name: &str) -> PathBuf {
 
 impl BrowseClient {
     pub fn spawn() -> Result<BrowseClient, ClientError> {
-        let mut cmd = Command::new(tool_path("DOMSTEP_BROWSE", "browse"));
+        let mut cmd = Command::new(tool_path("PERTINAX_BROWSE", "browse"));
         cmd.args(["mcp", "--tools", "plain"]);
         let mut rpc = RpcChild::spawn(cmd, MAX_LINE)?;
         rpc.initialize(15_000)?;
@@ -105,7 +105,7 @@ mod tests {
 
     #[test]
     fn executable_lookup_requires_exec_bit() {
-        let dir = std::env::temp_dir().join(format!("domstep-fakebrowse-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("pertinax-fakebrowse-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let fake = dir.join("browse");
         std::fs::write(&fake, "#!/bin/sh\nexit 0\n").unwrap();

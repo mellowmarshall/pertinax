@@ -92,10 +92,10 @@ pub fn tab_title(d: &mut dyn Driver, tab: &str) -> Option<String> {
 }
 
 pub fn open_tab_opts(d: &mut dyn Driver, url: &str, allow: &[String], keep_visible: bool) -> Result<(String, String), String> {
-    let mut args = json!({"url": url, "group": "domstep", "waitUntil": "load"});
+    let mut args = json!({"url": url, "group": "pertinax", "waitUntil": "load"});
     if keep_visible {
         args["keepVisible"] = json!(true);
-        if !has_group_tab(d, "domstep") {
+        if !has_group_tab(d, "pertinax") {
             args["newWindow"] = json!(true);
         }
     }
@@ -170,7 +170,7 @@ fn parse_opened_tabs(v: &Value) -> (usize, Vec<OpenedTab>) {
 }
 
 pub fn list_child_tabs(d: &mut dyn Driver, opener_tab: &str) -> Vec<OpenedTab> {
-    let Ok(out) = d.call("tabs", json!({"action": "list", "group": "domstep"}), 5_000) else {
+    let Ok(out) = d.call("tabs", json!({"action": "list", "group": "pertinax"}), 5_000) else {
         return Vec::new();
     };
     if out.is_error {

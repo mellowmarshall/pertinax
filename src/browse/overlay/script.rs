@@ -1,26 +1,26 @@
 pub const RECT_PROBE: &str = "(e)=>{const r=e.getBoundingClientRect();const vw=window.innerWidth||0,vh=window.innerHeight||0;if(!r||r.width<=1||r.height<=1||r.bottom<=0||r.right<=0||r.top>=vh||r.left>=vw)return null;return {x:r.left,y:r.top,w:r.width,h:r.height};}";
 
-pub const ACTING_JS: &str = "(_el, arg)=>{const on=!!arg;window.__domstepActing=on;const h=document.getElementById('__domstep_overlay_root');const u=h&&h.__domstepUI;if(u){const pe=on?'none':'auto';if(u.scrim)u.scrim.style.pointerEvents=pe;if(u.drawer)u.drawer.style.pointerEvents=pe;}return true;}";
+pub const ACTING_JS: &str = "(_el, arg)=>{const on=!!arg;window.__pertinaxActing=on;const h=document.getElementById('__pertinax_overlay_root');const u=h&&h.__pertinaxUI;if(u){const pe=on?'none':'auto';if(u.scrim)u.scrim.style.pointerEvents=pe;if(u.drawer)u.drawer.style.pointerEvents=pe;}return true;}";
 
 pub const RENDER_JS: &str = r#"(_el, arg)=>{
   if(!arg)return false;
-  const rootId='__domstep_overlay_root';
-  const ctrl=window.__domstepCtrl||(window.__domstepCtrl={paused:false,autoPaused:false,stopped:false,steer:null,steerOpen:false,prevPaused:false,lastHumanTs:0,humanActions:[]});
+  const rootId='__pertinax_overlay_root';
+  const ctrl=window.__pertinaxCtrl||(window.__pertinaxCtrl={paused:false,autoPaused:false,stopped:false,steer:null,steerOpen:false,prevPaused:false,lastHumanTs:0,humanActions:[]});
   if(!Array.isArray(ctrl.humanActions))ctrl.humanActions=[];
   let host=document.getElementById(rootId);
-  if(host&&!host.__domstepShadow){host.remove();host=null;}
+  if(host&&!host.__pertinaxShadow){host.remove();host=null;}
   if(!host){
     host=document.createElement('div');
     host.id=rootId;
     host.setAttribute('aria-hidden','true');
     host.setAttribute('role','presentation');
-    host.setAttribute('data-domstep-overlay','1');
+    host.setAttribute('data-pertinax-overlay','1');
     host.style.cssText='position:fixed;inset:0;width:0;height:0;overflow:visible;pointer-events:none;z-index:2147483647;';
-    host.__domstepShadow=host.attachShadow({mode:'closed'});
-    host.__domstepLastActive=-1;
+    host.__pertinaxShadow=host.attachShadow({mode:'closed'});
+    host.__pertinaxLastActive=-1;
     (document.documentElement||document.body).appendChild(host);
   }
-  const sr=host.__domstepShadow;
+  const sr=host.__pertinaxShadow;
   if(!sr)return false;
   const NS='http://www.w3.org/2000/svg';
   const mk=(tag,css,txt)=>{const n=document.createElement(tag);if(css)n.style.cssText=css;if(txt!==undefined&&txt!==null)n.textContent=String(txt);return n;};
@@ -36,15 +36,15 @@ pub const RENDER_JS: &str = r#"(_el, arg)=>{
   const icPause=()=>svgIcon('0 0 12 12',11,11,[['rect',{x:2.3,y:2,width:2.6,height:8,rx:0.8,fill:'currentColor'}],['rect',{x:7.1,y:2,width:2.6,height:8,rx:0.8,fill:'currentColor'}]]);
   const icPlay=()=>svgIcon('0 0 12 12',11,11,[['path',{d:'M3.2 2.1L9.6 6L3.2 9.9Z',fill:'currentColor'}]]);
   const icStop=()=>svgIcon('0 0 12 12',10,10,[['rect',{x:2.1,y:2.1,width:7.8,height:7.8,rx:1.6,fill:'currentColor'}]]);
-  let ui=host.__domstepUI;
+  let ui=host.__pertinaxUI;
   if(!ui){
     const style=document.createElement('style');
     style.textContent=`
-      @keyframes domstepBlink{0%,20%{opacity:0.2}50%,100%{opacity:1}}
-      @keyframes domstepPulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:0.45;transform:scale(0.86)}}
-      .ds-dot{display:inline-block;animation:domstepBlink 1.3s infinite ease-in-out;}
+      @keyframes pertinaxBlink{0%,20%{opacity:0.2}50%,100%{opacity:1}}
+      @keyframes pertinaxPulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:0.45;transform:scale(0.86)}}
+      .ds-dot{display:inline-block;animation:pertinaxBlink 1.3s infinite ease-in-out;}
       .ds-d2{animation-delay:.22s}.ds-d3{animation-delay:.44s}
-      .ds-pulse{animation:domstepPulse 1.6s infinite ease-in-out;}
+      .ds-pulse{animation:pertinaxPulse 1.6s infinite ease-in-out;}
       .ds-strip{scrollbar-width:none;-ms-overflow-style:none;}
       .ds-strip::-webkit-scrollbar{display:none;}
       .ds-btn{appearance:none;height:30px;display:inline-flex;align-items:center;gap:6px;border:1px solid transparent;background:transparent;color:rgba(244,244,245,.74);border-radius:8px;padding:0 10px;font:500 12.5px/1 -apple-system,BlinkMacSystemFont,"Inter","Segoe UI",system-ui,sans-serif;letter-spacing:-0.005em;cursor:pointer;white-space:nowrap;transition:background .14s ease,border-color .14s ease,color .14s ease;}
@@ -99,7 +99,7 @@ pub const RENDER_JS: &str = r#"(_el, arg)=>{
     const strip=mk('div','flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;display:flex;flex-direction:column;gap:3px;padding:8px 10px;font:450 12.5px/1.35 -apple-system,BlinkMacSystemFont,"Inter","Segoe UI",system-ui,sans-serif;letter-spacing:-0.01em;');
     strip.className='ds-strip';
     strip.setAttribute('data-strip','1');
-    strip.addEventListener('scroll',()=>{try{sessionStorage.setItem('__domstep_scroll_v1',String(strip.scrollTop));}catch(_e){}},{passive:true});
+    strip.addEventListener('scroll',()=>{try{sessionStorage.setItem('__pertinax_scroll_v1',String(strip.scrollTop));}catch(_e){}},{passive:true});
 
     const mainRow=mk('div','display:flex;align-items:center;justify-content:space-between;gap:4px;padding:8px 9px;border-top:1px solid rgba(255,255,255,.08);flex-shrink:0;');
     const controls=mk('div','width:100%;display:flex;align-items:center;justify-content:space-between;gap:4px;');
@@ -154,15 +154,15 @@ pub const RENDER_JS: &str = r#"(_el, arg)=>{
       ctrl.paused=!ctrl.paused;ctrl.autoPaused=false;
       if(!ctrl.paused&&ctrl.steerOpen)ctrl.steerOpen=false;
       syncButtons();
-      if(host.__domstepApplyStatus)host.__domstepApplyStatus(ctrl.paused?'paused':'active',ctrl.paused?'Paused — act on the page, steer, or click Resume':null);
+      if(host.__pertinaxApplyStatus)host.__pertinaxApplyStatus(ctrl.paused?'paused':'active',ctrl.paused?'Paused — act on the page, steer, or click Resume':null);
     });
     stopBtn.addEventListener('click',()=>{
       ctrl.stopped=true;ctrl.paused=false;ctrl.autoPaused=false;ctrl.steerOpen=false;syncButtons();
-      if(host.__domstepApplyStatus)host.__domstepApplyStatus('stopped','Stopping after current check…');
+      if(host.__pertinaxApplyStatus)host.__pertinaxApplyStatus('stopped','Stopping after current check…');
     });
     ui={hlLayer,drawer,scrim,statusRow,badge,llmOut,strip,steerBtn,pauseBtn,stopBtn,errLine,syncButtons};
-    host.__domstepUI=ui;
-    host.__domstepApplyStatus=(status,text)=>{
+    host.__pertinaxUI=ui;
+    host.__pertinaxApplyStatus=(status,text)=>{
       const s=status||'running';
       ui.statusRow.style.display='flex';
       while(ui.badge.firstChild)ui.badge.removeChild(ui.badge.firstChild);
@@ -176,7 +176,7 @@ pub const RENDER_JS: &str = r#"(_el, arg)=>{
       else if(s==='stopped'){fg='#FF8F86';label='Stopped';pulse=false;}
       else if(s==='visual'){fg='#C4B5FD';label='Visual';pulse=true;}
       else if(s==='done'){fg='#6EE7B7';label='Done';pulse=false;}
-      const argNow=host.__domstepLastArg||{};
+      const argNow=host.__pertinaxLastArg||{};
       const arr=Array.isArray(argNow.steps)?argNow.steps:[];
       const total=arr.length;
       const doneCnt=arr.filter(x=>x&&x.state==='done').length;
@@ -217,12 +217,12 @@ pub const RENDER_JS: &str = r#"(_el, arg)=>{
       const txt=mk('span','flex:1;min-width:0;white-space:normal;word-break:break-word;',item.label||'');
       row.append(ic,txt);
     };
-    host.__domstepRenderSteps=(steps,activeIndex)=>{
+    host.__pertinaxRenderSteps=(steps,activeIndex)=>{
       const list=Array.isArray(steps)?steps:[];
       let saved=0;
-      try{saved=Number(sessionStorage.getItem('__domstep_scroll_v1')||'0')||0;}catch(_e){}
-      const prevScroll=host.__domstepInitScroll?ui.strip.scrollTop:saved;
-      host.__domstepInitScroll=true;
+      try{saved=Number(sessionStorage.getItem('__pertinax_scroll_v1')||'0')||0;}catch(_e){}
+      const prevScroll=host.__pertinaxInitScroll?ui.strip.scrollTop:saved;
+      host.__pertinaxInitScroll=true;
       if(ui.strip.children.length===list.length){
         list.forEach((item,i)=>updateRow(ui.strip.children[i],item,i));
       }else{
@@ -231,8 +231,8 @@ pub const RENDER_JS: &str = r#"(_el, arg)=>{
         ui.strip.scrollTop=prevScroll;
       }
       const activeEl=(typeof activeIndex==='number'&&activeIndex>=0&&activeIndex<ui.strip.children.length)?ui.strip.children[activeIndex]:null;
-      if(activeEl&&host.__domstepLastActive!==activeIndex){
-        host.__domstepLastActive=activeIndex;
+      if(activeEl&&host.__pertinaxLastActive!==activeIndex){
+        host.__pertinaxLastActive=activeIndex;
         const viewH=ui.strip.clientHeight||0;
         if(viewH>0){
           const cur=ui.strip.scrollTop;
@@ -241,15 +241,15 @@ pub const RENDER_JS: &str = r#"(_el, arg)=>{
           if(top<cur+16||bot>cur+viewH-28){
             const targetTop=Math.max(0,top-Math.max(24,(viewH-activeEl.offsetHeight)/3));
             try{ui.strip.scrollTo({top:targetTop,behavior:'smooth'});}catch(_e){ui.strip.scrollTop=targetTop;}
-            try{sessionStorage.setItem('__domstep_scroll_v1',String(Math.round(targetTop)));}catch(_e){}
+            try{sessionStorage.setItem('__pertinax_scroll_v1',String(Math.round(targetTop)));}catch(_e){}
           }
         }
       }
     };
   }
 
-  if(!window.__domstepListenersBound){
-    window.__domstepListenersBound=true;
+  if(!window.__pertinaxListenersBound){
+    window.__pertinaxListenersBound=true;
     let lastFillEl=null,lastFillTs=0;
     const clean=(s)=>String(s||'').replace(/\s+/g,' ').trim().slice(0,80);
     const inOverlay=(e)=>{
@@ -292,7 +292,7 @@ pub const RENDER_JS: &str = r#"(_el, arg)=>{
     };
     const record=(verb,el)=>{
       if(!el)return;
-      const c=window.__domstepCtrl; if(!c)return;
+      const c=window.__pertinaxCtrl; if(!c)return;
       const now=Date.now();
       c.lastHumanTs=now;
       if(verb==='fill'&&el===lastFillEl&&(now-lastFillTs)<1500)return;
@@ -302,17 +302,17 @@ pub const RENDER_JS: &str = r#"(_el, arg)=>{
       if(!Array.isArray(c.humanActions))c.humanActions=[];
       c.humanActions.push(act);
       if(c.humanActions.length>20)c.humanActions.splice(0,c.humanActions.length-20);
-      try{sessionStorage.setItem('__domstep_human_v1',JSON.stringify(c.humanActions));}catch(_e){}
+      try{sessionStorage.setItem('__pertinax_human_v1',JSON.stringify(c.humanActions));}catch(_e){}
       const h=document.getElementById(rootId);
-      if(h&&h.__domstepUI)h.__domstepUI.syncButtons();
-      if(h&&h.__domstepApplyStatus){
+      if(h&&h.__pertinaxUI)h.__pertinaxUI.syncButtons();
+      if(h&&h.__pertinaxApplyStatus){
         const what=act.verb==='click'?(act.name?`Clicked "${act.name}"`:`Clicked ${act.role}`):(act.verb==='fill'?(act.name?`Filled ${act.name}`:'Filled field'):(act.name?`Selected "${act.name}"`:'Selected option'));
         const tail=c.autoPaused?'Taking over — click Resume or wait 2s':`Paused — recorded ${c.humanActions.length} action(s)`;
-        h.__domstepApplyStatus('paused',`You: ${what} · ${tail}`);
+        h.__pertinaxApplyStatus('paused',`You: ${what} · ${tail}`);
       }
     };
     window.addEventListener('click',(e)=>{
-      if(window.__domstepActing||inOverlay(e))return;
+      if(window.__pertinaxActing||inOverlay(e))return;
       const raw=e.target&&e.target.closest?e.target.closest('a,button,input,select,textarea,label,[role],[tabindex]'):e.target;
       if(!raw)return;
       const el=(raw.tagName&&raw.tagName.toLowerCase()==='label'&&raw.control)?raw.control:raw;
@@ -321,27 +321,27 @@ pub const RENDER_JS: &str = r#"(_el, arg)=>{
       record('click',el);
     },true);
     window.addEventListener('change',(e)=>{
-      if(window.__domstepActing||inOverlay(e))return;
+      if(window.__pertinaxActing||inOverlay(e))return;
       const el=e.target; if(!el||!el.tagName)return;
       const t=el.tagName.toLowerCase(),ty=(el.type||'').toLowerCase();
       if(t==='select')record('select',el);
       else if(t==='input'&&['date','datetime-local','time','month','week','color','range','file'].includes(ty))record('fill',el);
     },true);
     window.addEventListener('input',(e)=>{
-      if(window.__domstepActing||inOverlay(e))return;
+      if(window.__pertinaxActing||inOverlay(e))return;
       const el=e.target; if(!el)return;
       const t=(el.tagName||'').toLowerCase(),ty=(el.type||'').toLowerCase();
       if(t==='textarea'||el.isContentEditable||(t==='input'&&!['checkbox','radio','button','submit','reset'].includes(ty)))record('fill',el);
     },true);
     const touch=()=>{
-      const c=window.__domstepCtrl;
+      const c=window.__pertinaxCtrl;
       if(c&&c.autoPaused)c.lastHumanTs=Date.now();
     };
-    window.addEventListener('pointerdown',(e)=>{if(!window.__domstepActing&&!inOverlay(e))touch();},true);
-    window.addEventListener('keydown',(e)=>{if(!window.__domstepActing&&!inOverlay(e))touch();},true);
+    window.addEventListener('pointerdown',(e)=>{if(!window.__pertinaxActing&&!inOverlay(e))touch();},true);
+    window.addEventListener('keydown',(e)=>{if(!window.__pertinaxActing&&!inOverlay(e))touch();},true);
   }
 
-  host.__domstepLastArg=arg;
+  host.__pertinaxLastArg=arg;
   while(ui.hlLayer.firstChild)ui.hlLayer.removeChild(ui.hlLayer.firstChild);
   const st=arg.status||'running';
   const ring=st==='thinking'?'rgba(242,201,76,.75)':(st==='confirm'||st==='stopped'?'rgba(242,139,130,.75)':(st==='paused'?'rgba(229,192,123,.75)':(st==='visual'?'rgba(196,181,253,.75)':'rgba(110,231,183,.75)')));
@@ -352,20 +352,20 @@ pub const RENDER_JS: &str = r#"(_el, arg)=>{
   }
 
   const effectiveStatus=ctrl.stopped?'stopped':(ctrl.paused?'paused':st);
-  host.__domstepApplyStatus(effectiveStatus,arg.llm_text);
+  host.__pertinaxApplyStatus(effectiveStatus,arg.llm_text);
 
   if(arg.steer_error){ui.errLine.textContent=String(arg.steer_error);ui.errLine.style.display='block';}
   else if(!ctrl.steerOpen){ui.errLine.style.display='none';}
   ui.syncButtons();
-  host.__domstepRenderSteps(arg.steps,arg.active_index);
+  host.__pertinaxRenderSteps(arg.steps,arg.active_index);
   return true;
 }"#;
 
 pub const STATUS_JS: &str = r#"(_el, arg)=>{
   if(!arg)return false;
-  const host=document.getElementById('__domstep_overlay_root');
-  if(!host||!host.__domstepApplyStatus||!host.__domstepRenderSteps)return false;
-  const prev=host.__domstepLastArg||{steps:[],active_index:0,status:'running',llm_text:null};
+  const host=document.getElementById('__pertinax_overlay_root');
+  if(!host||!host.__pertinaxApplyStatus||!host.__pertinaxRenderSteps)return false;
+  const prev=host.__pertinaxLastArg||{steps:[],active_index:0,status:'running',llm_text:null};
   const next=Object.assign({},prev);
   if(arg.status)next.status=arg.status;
   if(arg.llm_text!==undefined&&arg.llm_text!==null)next.llm_text=arg.llm_text;
@@ -377,16 +377,16 @@ pub const STATUS_JS: &str = r#"(_el, arg)=>{
       next.steps[idx]=arg.active_step?Object.assign({},next.steps[idx],{label:arg.active_step,state:st}):Object.assign({},next.steps[idx],{state:st});
     }
   }
-  host.__domstepLastArg=next;
-  host.__domstepApplyStatus(next.status,next.llm_text);
-  host.__domstepRenderSteps(next.steps,next.active_index);
+  host.__pertinaxLastArg=next;
+  host.__pertinaxApplyStatus(next.status,next.llm_text);
+  host.__pertinaxRenderSteps(next.steps,next.active_index);
   return true;
 }"#;
 
 pub const POLL_JS: &str = r#"(()=>{
-  const c=window.__domstepCtrl;
+  const c=window.__pertinaxCtrl;
   let stored=[];
-  try{const raw=sessionStorage.getItem('__domstep_human_v1');if(raw){const a=JSON.parse(raw);if(Array.isArray(a))stored=a;}sessionStorage.removeItem('__domstep_human_v1');}catch(_e){}
+  try{const raw=sessionStorage.getItem('__pertinax_human_v1');if(raw){const a=JSON.parse(raw);if(Array.isArray(a))stored=a;}sessionStorage.removeItem('__pertinax_human_v1');}catch(_e){}
   if(!c)return {paused:false,auto_paused:false,stopped:false,steer:null,human_actions:stored,idle_ms:null};
   const s=c.steer||null; if(s)c.steer=null;
   const acts=(Array.isArray(c.humanActions)&&c.humanActions.length)?c.humanActions.slice():stored;
@@ -395,15 +395,15 @@ pub const POLL_JS: &str = r#"(()=>{
 })()"#;
 
 pub const TRAIL_READ_JS: &str = r#"(()=>{
-  try{const raw=sessionStorage.getItem('__domstep_trail_v1');if(!raw)return [];const arr=JSON.parse(raw);return Array.isArray(arr)?arr.slice(-30):[];}catch(_e){return [];}
+  try{const raw=sessionStorage.getItem('__pertinax_trail_v1');if(!raw)return [];const arr=JSON.parse(raw);return Array.isArray(arr)?arr.slice(-30):[];}catch(_e){return [];}
 })()"#;
 
 pub const TRAIL_WRITE_JS: &str = r#"(_el, arg)=>{
-  try{if(Array.isArray(arg))sessionStorage.setItem('__domstep_trail_v1',JSON.stringify(arg.slice(-30)));return true;}catch(_e){return false;}
+  try{if(Array.isArray(arg))sessionStorage.setItem('__pertinax_trail_v1',JSON.stringify(arg.slice(-30)));return true;}catch(_e){return false;}
 }"#;
 
 pub const TRAIL_CLEAR_JS: &str = r#"(()=>{
-  try{sessionStorage.removeItem('__domstep_trail_v1');sessionStorage.removeItem('__domstep_human_v1');window.__domstepActing=false;window.__domstepCtrl={paused:false,autoPaused:false,stopped:false,steer:null,steerOpen:false,prevPaused:false,lastHumanTs:0,humanActions:[]};return true;}catch(_e){return false;}
+  try{sessionStorage.removeItem('__pertinax_trail_v1');sessionStorage.removeItem('__pertinax_human_v1');window.__pertinaxActing=false;window.__pertinaxCtrl={paused:false,autoPaused:false,stopped:false,steer:null,steerOpen:false,prevPaused:false,lastHumanTs:0,humanActions:[]};return true;}catch(_e){return false;}
 })()"#;
 
-pub const CLEAR_JS: &str = "(()=>{const h=document.getElementById('__domstep_overlay_root');if(h)h.remove();return true;})()";
+pub const CLEAR_JS: &str = "(()=>{const h=document.getElementById('__pertinax_overlay_root');if(h)h.remove();return true;})()";

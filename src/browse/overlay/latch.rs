@@ -217,7 +217,7 @@ mod tests {
 
     #[test]
     fn clear_if_matches_and_disk_helpers_isolate_sessions() {
-        let dir = std::env::temp_dir().join(format!("domstep-latch-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("pertinax-latch-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let sock = dir.join("panel.sock");

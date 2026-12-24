@@ -1,4 +1,4 @@
-"""Symbolic SVG glyph loader for domstep-panel (GTK3 Gio.FileIcon, zero Cairo)."""
+"""Symbolic SVG glyph loader for pertinax-panel (GTK3 Gio.FileIcon, zero Cairo)."""
 
 from __future__ import annotations
 

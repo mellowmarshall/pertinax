@@ -33,7 +33,7 @@ fn is_socket(p: &Path) -> bool {
 }
 
 pub fn sway_env(get: impl Fn(&str) -> Option<String>) -> Result<Option<SwayEnv>, String> {
-    if get("DOMSTEP_VISUAL_SWAY").as_deref() != Some("1") {
+    if get("PERTINAX_VISUAL_SWAY").as_deref() != Some("1") {
         return Ok(None);
     }
     let sock = |k: &str| -> Result<PathBuf, String> {
@@ -42,16 +42,16 @@ pub fn sway_env(get: impl Fn(&str) -> Option<String>) -> Result<Option<SwayEnv>,
     };
     let swaysock = sock("SWAYSOCK")?;
     let cua_socket = sock("DESKDIVE_CUA_SOCKET")?;
-    let wayland = get("DOMSTEP_VISUAL_WAYLAND").filter(|w| !w.is_empty() && !w.contains('/')).ok_or("DOMSTEP_VISUAL_WAYLAND must name the isolated Sway display")?;
+    let wayland = get("PERTINAX_VISUAL_WAYLAND").filter(|w| !w.is_empty() && !w.contains('/')).ok_or("PERTINAX_VISUAL_WAYLAND must name the isolated Sway display")?;
     let live_desktop = !get("XDG_CURRENT_DESKTOP").unwrap_or_default().to_ascii_lowercase().contains("sway");
     if live_desktop && get("WAYLAND_DISPLAY").as_deref() == Some(wayland.as_str()) {
-        return Err("DOMSTEP_VISUAL_WAYLAND names the live desktop display".into());
+        return Err("PERTINAX_VISUAL_WAYLAND names the live desktop display".into());
     }
     let runtime = get("XDG_RUNTIME_DIR").filter(|r| r.starts_with('/')).ok_or("XDG_RUNTIME_DIR unset")?;
     if !is_socket(&Path::new(&runtime).join(&wayland)) {
-        return Err("DOMSTEP_VISUAL_WAYLAND is not a live display socket".into());
+        return Err("PERTINAX_VISUAL_WAYLAND is not a live display socket".into());
     }
-    let home = get("DOMSTEP_VISUAL_HOME").filter(|h| h.starts_with('/')).map(PathBuf::from);
+    let home = get("PERTINAX_VISUAL_HOME").filter(|h| h.starts_with('/')).map(PathBuf::from);
     Ok(Some(SwayEnv { swaysock, cua_socket, wayland, home }))
 }
 
@@ -88,7 +88,7 @@ enum Fail {
 impl DeskDiveVisual {
     pub fn from_env() -> Result<Option<DeskDiveVisual>, String> {
         let Some(env) = sway_env(|k| std::env::var(k).ok())? else { return Ok(None) };
-        let bin = tool_path("DOMSTEP_DESKDIVE", "deskdive");
+        let bin = tool_path("PERTINAX_DESKDIVE", "deskdive");
         Ok(Some(DeskDiveVisual::with_spawner(Box::new(move || RpcChild::spawn(command(&env, &bin), MAX_LINE)))))
     }
 

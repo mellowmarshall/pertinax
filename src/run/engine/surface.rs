@@ -155,7 +155,7 @@ impl Engine<'_> {
             let note = self.brain_summary.as_deref().unwrap_or("Opening browser and preparing steps");
             let _ = crate::browse::overlay::panel::send_status("planning", Some(note), Some("Opening browser"));
         }
-        let had_group = self.foreground && act::has_group_tab(self.driver, "domstep");
+        let had_group = self.foreground && act::has_group_tab(self.driver, "pertinax");
         let watcher = (self.foreground && !had_group)
             .then(|| self.desktop.as_ref().map(|d| d.watch_maximize_new_chrome(before_chrome.clone())))
             .flatten();

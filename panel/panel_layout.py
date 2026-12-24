@@ -40,11 +40,11 @@ def format_short_dur(seconds: float) -> str:
 
 
 def default_socket_path() -> Path:
-    env = os.environ.get("DOMSTEP_PANEL_SOCK")
+    env = os.environ.get("PERTINAX_PANEL_SOCK")
     if env:
         return Path(env)
     base = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
-    return Path(base) / "domstep" / "panel.sock"
+    return Path(base) / "pertinax" / "panel.sock"
 
 
 def parse_net_workarea(text: str) -> tuple[int, int, int, int] | None:

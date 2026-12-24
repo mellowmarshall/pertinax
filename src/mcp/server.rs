@@ -36,7 +36,7 @@ pub struct Server {
 }
 
 pub fn policy_from_env() -> Option<Vec<String>> {
-    let raw = std::env::var("DOMSTEP_ALLOW_ORIGINS").ok()?;
+    let raw = std::env::var("PERTINAX_ALLOW_ORIGINS").ok()?;
     Some(raw.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect())
 }
 
@@ -106,7 +106,7 @@ impl Server {
             "initialize" => json!({
                 "protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or(PROTOCOL_VERSION),
                 "capabilities": {"tools": {"listChanged": false}},
-                "serverInfo": {"name": "domstep", "version": env!("CARGO_PKG_VERSION")},
+                "serverInfo": {"name": "pertinax", "version": env!("CARGO_PKG_VERSION")},
                 "instructions": SERVER_INSTRUCTIONS
             }),
             "ping" => json!({}),
@@ -143,7 +143,7 @@ impl Server {
     }
 
     pub fn plan(&self, args: &Value) -> Result<Plan, String> {
-        let default_auto = std::env::var("DOMSTEP_DEFAULT_AUTO_ACCEPT").ok().as_deref() == Some("1");
+        let default_auto = std::env::var("PERTINAX_DEFAULT_AUTO_ACCEPT").ok().as_deref() == Some("1");
         self.plan_with_default(args, default_auto)
     }
 
@@ -162,7 +162,7 @@ impl Server {
         if args.get("foreground").is_none() {
             plan.foreground = crate::browse::overlay::prefs::effective_foreground(None);
         }
-        if args.get("overlay").is_none() && std::env::var("DOMSTEP_OVERLAY").ok().as_deref() == Some("1") && (plan.foreground || !plan_needs_web(&plan)) {
+        if args.get("overlay").is_none() && std::env::var("PERTINAX_OVERLAY").ok().as_deref() == Some("1") && (plan.foreground || !plan_needs_web(&plan)) {
             plan.overlay = true;
         }
         if args.get("max_retries").is_none() && !cfg!(test) && plan.auto_accept {
@@ -189,7 +189,7 @@ impl Server {
         if clean_close && plan.tab.as_deref().is_some_and(|t| self.stopped_tabs.contains(t)) {
             if let (Some(t), Some(client)) = (plan.tab.as_deref(), self.browse.as_mut()) {
                 act::close_tab(client, t);
-                crate::browse::tabs::close_group(client, "domstep");
+                crate::browse::tabs::close_group(client, "pertinax");
             }
             self.last_web_window_id = None;
             self.last_goal = None;
@@ -203,7 +203,7 @@ impl Server {
         if needs_web {
             self.ensure_client()?;
             if plan.tab.is_none() && plan.url.is_some() && let Some(client) = self.browse.as_mut() {
-                crate::browse::tabs::close_group(client, "domstep");
+                crate::browse::tabs::close_group(client, "pertinax");
             }
         }
         let policy = Policy::active();
@@ -238,7 +238,7 @@ impl Server {
         if close && let Some(t) = report.tab.as_deref().or(plan.tab.as_deref()) {
             if let Some(client) = self.browse.as_mut() {
                 act::close_tab(client, t);
-                crate::browse::tabs::close_group(client, "domstep");
+                crate::browse::tabs::close_group(client, "pertinax");
             }
             self.last_web_window_id = None;
             self.last_goal = None;
@@ -361,7 +361,7 @@ mod tests {
     fn server(policy: Option<Vec<String>>) -> (Server, std::path::PathBuf) {
         static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let root = std::env::temp_dir().join(format!("domstep-mcp-{}-{n}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("pertinax-mcp-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         (Server::new(Ledger::open(&root).unwrap(), policy), root)
     }
@@ -370,7 +370,7 @@ mod tests {
     fn initialize_list_unknown_and_missing_method() {
         let (mut s, root) = server(None);
         let init = s.handle_line(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#).unwrap();
-        assert_eq!(init["result"]["serverInfo"]["name"], "domstep");
+        assert_eq!(init["result"]["serverInfo"]["name"], "pertinax");
         assert!(s.handle_line(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).is_none());
         let list = s.handle_line(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#).unwrap();
         assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 6);
@@ -453,15 +453,15 @@ mod tests {
     fn explicit_foreground_false_and_overlay_false_override_env() {
         let (s, root) = server(Some(vec!["*".into()]));
         unsafe {
-            std::env::set_var("DOMSTEP_FOREGROUND", "1");
-            std::env::set_var("DOMSTEP_OVERLAY", "1");
+            std::env::set_var("PERTINAX_FOREGROUND", "1");
+            std::env::set_var("PERTINAX_OVERLAY", "1");
         }
         let p_bg = s.plan_with_default(&json!({"url": "https://a.test/", "foreground": false, "steps": []}), true).unwrap();
         let p_no_ov = s.plan_with_default(&json!({"url": "https://a.test/", "foreground": true, "overlay": false, "steps": []}), true).unwrap();
         let p_def = s.plan_with_default(&json!({"url": "https://a.test/", "steps": []}), true).unwrap();
         unsafe {
-            std::env::remove_var("DOMSTEP_FOREGROUND");
-            std::env::remove_var("DOMSTEP_OVERLAY");
+            std::env::remove_var("PERTINAX_FOREGROUND");
+            std::env::remove_var("PERTINAX_OVERLAY");
         }
         assert!(!p_bg.foreground && !p_bg.overlay);
         assert!(p_no_ov.foreground && !p_no_ov.overlay);

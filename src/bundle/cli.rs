@@ -4,11 +4,11 @@ use crate::rsi::cli::bundle_root;
 use serde_json::json;
 use std::process::ExitCode;
 
-pub const USAGE: &str = "  domstep bundle list
-  domstep bundle adopt <trainer-bundle-dir>
-  domstep bundle show [ID]
-  domstep bundle rollback [--reason TEXT]
-  domstep bundle unfreeze";
+pub const USAGE: &str = "  pertinax bundle list
+  pertinax bundle adopt <trainer-bundle-dir>
+  pertinax bundle show [ID]
+  pertinax bundle rollback [--reason TEXT]
+  pertinax bundle unfreeze";
 
 pub fn run(a: &Args) -> Result<ExitCode, String> {
     let st = Store::open(&bundle_root(a)?)?;

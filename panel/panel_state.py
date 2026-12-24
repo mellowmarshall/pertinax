@@ -1,4 +1,4 @@
-"""Pure state matrix, priority resolver, and plain-language formatters for domstep-panel."""
+"""Pure state matrix, priority resolver, and plain-language formatters for pertinax-panel."""
 
 from __future__ import annotations
 

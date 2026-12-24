@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 pub fn strip_secrets(cmd: &mut Command) {
     for (k, _) in std::env::vars_os() {
-        if k.to_string_lossy().starts_with("DOMSTEP_SECRET_") {
+        if k.to_string_lossy().starts_with("PERTINAX_SECRET_") {
             cmd.env_remove(&k);
         }
     }
@@ -57,7 +57,7 @@ impl RpcChild {
     }
 
     pub fn initialize(&mut self, timeout_ms: u64) -> Result<Value, ClientError> {
-        let info = json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "domstep", "version": env!("CARGO_PKG_VERSION")}});
+        let info = json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "pertinax", "version": env!("CARGO_PKG_VERSION")}});
         let r = self.request("initialize", info, timeout_ms)?;
         self.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))?;
         Ok(r)
@@ -147,12 +147,12 @@ mod tests {
 
     #[test]
     fn secrets_never_reach_children() {
-        unsafe { std::env::set_var("DOMSTEP_SECRET_RPCTEST", "hunter2") };
+        unsafe { std::env::set_var("PERTINAX_SECRET_RPCTEST", "hunter2") };
         let mut cmd = Command::new("sh");
-        cmd.args(["-c", "read l; printf '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"v\":\"%s\"}}\\n' \"${DOMSTEP_SECRET_RPCTEST:-absent}\"; sleep 1"]);
+        cmd.args(["-c", "read l; printf '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"v\":\"%s\"}}\\n' \"${PERTINAX_SECRET_RPCTEST:-absent}\"; sleep 1"]);
         let mut c = RpcChild::spawn(cmd, 1024).unwrap();
         assert_eq!(c.request("ping", json!({}), 2_000).unwrap()["v"], "absent");
-        unsafe { std::env::remove_var("DOMSTEP_SECRET_RPCTEST") };
+        unsafe { std::env::remove_var("PERTINAX_SECRET_RPCTEST") };
     }
 
     #[test]

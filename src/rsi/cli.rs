@@ -15,14 +15,14 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-pub const USAGE: &str = "  domstep rsi mine [--ledger DIR] [--import FILE]... [--out DIR]
-  domstep rsi calibrate <fit.jsonl> [--select FILE] [--max-upper P]
-  domstep rsi eval <holdout.jsonl> [--bundle ID] [--platt A,B] [--tau-abs X] [--tau-margin Y] [--tau-none Z] [--suite-report FILE]
-  domstep rsi promote <candidate.json | --from-dir DIR> [--holdout FILE] [--suite-report FILE] [--max-upper P]
-  domstep rsi canary [--ledger DIR] [--window N] [--max-delta D] [--min-samples N]";
+pub const USAGE: &str = "  pertinax rsi mine [--ledger DIR] [--import FILE]... [--out DIR]
+  pertinax rsi calibrate <fit.jsonl> [--select FILE] [--max-upper P]
+  pertinax rsi eval <holdout.jsonl> [--bundle ID] [--platt A,B] [--tau-abs X] [--tau-margin Y] [--tau-none Z] [--suite-report FILE]
+  pertinax rsi promote <candidate.json | --from-dir DIR> [--holdout FILE] [--suite-report FILE] [--max-upper P]
+  pertinax rsi canary [--ledger DIR] [--window N] [--max-delta D] [--min-samples N]";
 
 fn need(p: Option<PathBuf>, what: &str) -> Result<PathBuf, String> {
-    p.ok_or_else(|| format!("set XDG_STATE_HOME or HOME (or the DOMSTEP_* override) for the {what}"))
+    p.ok_or_else(|| format!("set XDG_STATE_HOME or HOME (or the PERTINAX_* override) for the {what}"))
 }
 
 pub fn ledger_dir(a: &Args) -> Result<PathBuf, String> {
@@ -44,7 +44,7 @@ fn cmd_mine(a: &Args) -> Result<ExitCode, String> {
         demos.extend(load_demos(Path::new(&f))?);
     }
     let m = mine(&log, &demos);
-    let out = secure_root(&need(a.get("out").map(PathBuf::from).or_else(|| fsguard::state_dir("DOMSTEP_RSI_DIR", "rsi")), "rsi output")?).map_err(|e| e.to_string())?;
+    let out = secure_root(&need(a.get("out").map(PathBuf::from).or_else(|| fsguard::state_dir("PERTINAX_RSI_DIR", "rsi")), "rsi output")?).map_err(|e| e.to_string())?;
     let jsonl = |rows: Vec<String>| rows.into_iter().map(|r| r + "\n").collect::<String>();
     let rows = jsonl(m.rows.iter().filter_map(|r| serde_json::to_string(r).ok()).collect());
     let items = jsonl(m.replay.iter().filter_map(|r| serde_json::to_string(r).ok()).collect());

@@ -151,19 +151,19 @@ def build_manifest(
 
 
 def resolve_bundle_dir() -> Path | None:
-    direct = os.getenv("DOMSTEP_LORA_BUNDLE", "").strip()
+    direct = os.getenv("PERTINAX_LORA_BUNDLE", "").strip()
     if direct:
         p = Path(direct).resolve()
         if not p.is_dir():
-            raise FileNotFoundError(f"DOMSTEP_LORA_BUNDLE does not exist: {p}")
+            raise FileNotFoundError(f"PERTINAX_LORA_BUNDLE does not exist: {p}")
         return p
-    store_root = os.getenv("DOMSTEP_BUNDLE_DIR", "").strip()
+    store_root = os.getenv("PERTINAX_BUNDLE_DIR", "").strip()
     if store_root:
         cur = Path(store_root) / "current"
         if cur.exists() or cur.is_symlink():
             target = cur.resolve()
             if not target.is_dir():
-                raise FileNotFoundError(f"DOMSTEP_BUNDLE_DIR/current is broken: {cur}")
+                raise FileNotFoundError(f"PERTINAX_BUNDLE_DIR/current is broken: {cur}")
             return target
     return None
 

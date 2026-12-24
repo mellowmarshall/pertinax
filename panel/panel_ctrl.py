@@ -1,4 +1,4 @@
-"""Atomic durable stop/dismiss latches and control helpers for domstep-panel."""
+"""Atomic durable stop/dismiss latches and control helpers for pertinax-panel."""
 
 from __future__ import annotations
 

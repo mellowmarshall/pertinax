@@ -133,7 +133,7 @@ fn web_batch_halts_with_user_steer_instead_of_dropping_it() {
                 }
                 "eval" => {
                     let expr = args["expression"].as_str().unwrap_or_default();
-                    let val = if expr.contains("window.__domstepCtrl") {
+                    let val = if expr.contains("window.__pertinaxCtrl") {
                         let s = if self.steered { json!("pick regional store") } else { json!(null) };
                         self.steered = false;
                         json!({"paused": false, "auto_paused": false, "stopped": false, "steer": s, "human_actions": []})

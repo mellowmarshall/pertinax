@@ -425,9 +425,9 @@ class TestV6Set(unittest.TestCase):
         self.assertEqual(relative_scores([1.0, 3.0, 0.5])[1], [2.0, -0.5])
 
     def test_rust_adopt_and_tamper(self) -> None:
-        binary = shutil.which("domstep")
+        binary = shutil.which("pertinax")
         if binary is None:
-            self.skipTest("domstep binary unavailable")
+            self.skipTest("pertinax binary unavailable")
         model, _, _ = self._model(ETTIN)
         with tempfile.TemporaryDirectory() as td:
             bdir = save_set_bundle(Path(td) / "ettin-set-b", model, {"val_n": 3, "val_macro_top1": 0.5})

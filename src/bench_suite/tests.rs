@@ -50,7 +50,7 @@ fn summary_counts_pages_misses_and_percentiles() {
 
 #[test]
 fn task_files_parse_into_meta_and_plan() {
-    let dir = std::env::temp_dir().join(format!("domstep-suite-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("pertinax-suite-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("tasks")).unwrap();
     std::fs::write(dir.join("tasks/a.toml"), "name = \"x\"\npage = \"checkout.html\"\nexpect = \"confirm_required\"\nsecrets = [\"739\"]\n[[step]]\nverb = \"click\"\ntarget = { text = \"Pay now\" }\n").unwrap();
     let t = load(&dir).unwrap();

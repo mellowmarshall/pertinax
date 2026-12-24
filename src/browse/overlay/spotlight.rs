@@ -5,15 +5,15 @@ use serde_json::json;
 
 pub const SPOTLIGHT_JS: &str = include_str!("js/spotlight.js");
 
-pub const CLEAR_SPOTLIGHT_JS: &str = "(()=>{const h=document.getElementById('__domstep_spotlight_root');if(!h)return true;if(h.__dsRaf){cancelAnimationFrame(h.__dsRaf);h.__dsRaf=0;}h.__dsTarget=null;const r=h.__dsRing;if(r){r.style.opacity='0';r.style.boxShadow='none';}setTimeout(()=>{try{if(h.hidePopover&&h.matches&&h.matches(':popover-open'))h.hidePopover();}catch(_e){}},150);return true;})()";
+pub const CLEAR_SPOTLIGHT_JS: &str = "(()=>{const h=document.getElementById('__pertinax_spotlight_root');if(!h)return true;if(h.__dsRaf){cancelAnimationFrame(h.__dsRaf);h.__dsRaf=0;}h.__dsTarget=null;const r=h.__dsRing;if(r){r.style.opacity='0';r.style.boxShadow='none';}setTimeout(()=>{try{if(h.hidePopover&&h.matches&&h.matches(':popover-open'))h.hidePopover();}catch(_e){}},150);return true;})()";
 
-pub const SET_ACTING_JS: &str = "(_el, arg)=>{const on=!!arg;window.__domstepActing=on;if(!on)window.__domstepActEndTs=Date.now()+250;return true;}";
+pub const SET_ACTING_JS: &str = "(_el, arg)=>{const on=!!arg;window.__pertinaxActing=on;if(!on)window.__pertinaxActEndTs=Date.now()+250;return true;}";
 
 pub const WATCH_HUMAN_JS: &str = include_str!("js/watch_human.js");
 
-pub const POLL_HUMAN_JS: &str = "(()=>{const c=window.__domstepCtrl;if(!c)return {paused:false,auto_paused:false,human_actions:[],idle_ms:null};const acts=Array.isArray(c.humanActions)?c.humanActions.splice(0,c.humanActions.length):[];return {paused:!!c.paused,auto_paused:!!c.autoPaused,human_actions:acts,idle_ms:c.lastHumanTs?Math.max(0,Date.now()-c.lastHumanTs):null};})()";
+pub const POLL_HUMAN_JS: &str = "(()=>{const c=window.__pertinaxCtrl;if(!c)return {paused:false,auto_paused:false,human_actions:[],idle_ms:null};const acts=Array.isArray(c.humanActions)?c.humanActions.splice(0,c.humanActions.length):[];return {paused:!!c.paused,auto_paused:!!c.autoPaused,human_actions:acts,idle_ms:c.lastHumanTs?Math.max(0,Date.now()-c.lastHumanTs):null};})()";
 
-pub const CLEAR_HUMAN_PAUSE_JS: &str = "(()=>{const c=window.__domstepCtrl;if(c){c.paused=false;c.autoPaused=false;}return true;})()";
+pub const CLEAR_HUMAN_PAUSE_JS: &str = "(()=>{const c=window.__pertinaxCtrl;if(c){c.paused=false;c.autoPaused=false;}return true;})()";
 
 pub fn accent_color(status: &str) -> &'static str {
     match status {
@@ -112,7 +112,7 @@ mod tests {
     #[test]
     fn watch_human_js_never_reads_values_and_masks_sensitive_fields() {
         assert!(!WATCH_HUMAN_JS.contains(".value"));
-        for needle in ["isTrusted", "__domstepActEndTs", "sensitiveKind", "password", "cc-", "one-time-code", "Password", "Card field", "viewport_h"] {
+        for needle in ["isTrusted", "__pertinaxActEndTs", "sensitiveKind", "password", "cc-", "one-time-code", "Password", "Card field", "viewport_h"] {
             assert!(WATCH_HUMAN_JS.contains(needle), "missing {needle}");
         }
         assert!(SPOTLIGHT_JS.contains("pointer-events:none"));

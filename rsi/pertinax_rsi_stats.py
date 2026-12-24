@@ -21,7 +21,7 @@ from mrp_rsi.stats import (  # noqa: E402
     mcnemar_exact_p,
 )
 
-from rsi.domstep_rsi_config import (
+from rsi.pertinax_rsi_config import (
     DEFAULT_MAX_BIAS_DRIFT,
     DEFAULT_MIN_POSITIVES,
     GEN0_ANCHOR_METRICS,
@@ -38,7 +38,7 @@ ANCHOR_FLOORS: tuple[tuple[str, str, float, str], ...] = (
 
 
 def extract_eval_metrics(eval_summary: Mapping[str, Any]) -> dict[str, Any]:
-    """Normalize a domstep `EvalSummary` dict for gen-0 anchor and slice-power checks."""
+    """Normalize a pertinax `EvalSummary` dict for gen-0 anchor and slice-power checks."""
     n = max(0, int(eval_summary.get("n", 0)))
     labeled = max(0, int(eval_summary.get("labeled", 0)))
     wrong_rate = float(eval_summary.get("wrong_accept_rate", 1.0))

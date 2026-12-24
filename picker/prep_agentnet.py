@@ -258,7 +258,7 @@ def run_agentnet_worker(out_dir: Path, workers: int) -> dict[str, Any]:
 
 def _find_parquet_python() -> str | None:
     candidates: list[str] = []
-    env_py = os.getenv("DOMSTEP_PARQUET_PYTHON", "").strip()
+    env_py = os.getenv("PERTINAX_PARQUET_PYTHON", "").strip()
     if env_py:
         candidates.append(env_py)
     sys_py = shutil.which("python3")
@@ -283,7 +283,7 @@ def prep_agentnet(out_dir: Path, workers: int, entry_script: Path) -> dict[str, 
     if not py:
         raise RuntimeError(
             "pyarrow + huggingface_hub are required for agentnet-success-v1; "
-            "set DOMSTEP_PARQUET_PYTHON to a Python binary with pyarrow installed."
+            "set PERTINAX_PARQUET_PYTHON to a Python binary with pyarrow installed."
         )
     env = dict(os.environ)
     env["HF_HUB_DISABLE_TELEMETRY"] = "1"

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Standalone AF_UNIX server for the domstep W2_Ettin element picker."""
+"""Standalone AF_UNIX server for the pertinax W2_Ettin element picker."""
 
 from __future__ import annotations
 
@@ -28,11 +28,11 @@ from unix_socket import bind_unix_socket, cleanup_unix_socket  # noqa: E402
 
 
 def _default_sock() -> str:
-    env = os.getenv("DOMSTEP_PICKER_SOCK", "").strip()
+    env = os.getenv("PERTINAX_PICKER_SOCK", "").strip()
     if env:
         return env
     runtime = os.getenv("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
-    return str(Path(runtime) / "domstep" / "picker.sock")
+    return str(Path(runtime) / "pertinax" / "picker.sock")
 
 
 async def _serve(app, sock_path: str) -> None:
@@ -48,10 +48,10 @@ async def _serve(app, sock_path: str) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Standalone domstep W2_Ettin picker server")
+    parser = argparse.ArgumentParser(description="Standalone pertinax W2_Ettin picker server")
     parser.add_argument("--sock", default=_default_sock())
     parser.add_argument("--device", default="cuda:0")
-    parser.add_argument("--tunableop-csv", type=Path, default=Path(os.getenv("DOMSTEP_TUNABLEOP_CSV")) if os.getenv("DOMSTEP_TUNABLEOP_CSV", "").strip() else None)
+    parser.add_argument("--tunableop-csv", type=Path, default=Path(os.getenv("PERTINAX_TUNABLEOP_CSV")) if os.getenv("PERTINAX_TUNABLEOP_CSV", "").strip() else None)
     parser.add_argument("--no-warmup", action="store_true")
     args = parser.parse_args()
 

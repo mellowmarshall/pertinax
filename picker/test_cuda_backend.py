@@ -36,7 +36,7 @@ class _ToyEncoder(nn.Module):
 
 class TestGpuBackend(unittest.TestCase):
     def test_device_predicates_and_serve_dtype(self) -> None:
-        with mock.patch.object(torch.version, "hip", "6.4"), mock.patch.dict(os.environ, {"DOMSTEP_KERNELS_DIR": "/tmp"}):
+        with mock.patch.object(torch.version, "hip", "6.4"), mock.patch.dict(os.environ, {"PERTINAX_KERNELS_DIR": "/tmp"}):
             self.assertTrue(gb.is_rocm_device("cuda:0"))
             self.assertFalse(gb.is_nvidia_cuda("cuda:0"))
             self.assertTrue(gb.uses_rocm_triton("cuda:0"))
@@ -63,7 +63,7 @@ class TestGpuBackend(unittest.TestCase):
         enc_cuda = _FakeEncoder()
         with (
             mock.patch.object(torch.version, "hip", None),
-            mock.patch.dict(os.environ, {"DOMSTEP_KERNELS_DIR": ""}),
+            mock.patch.dict(os.environ, {"PERTINAX_KERNELS_DIR": ""}),
             mock.patch.object(gb, "patch_modernbert_triton", side_effect=AssertionError("triton must not run on CUDA")),
             mock.patch.object(gb, "patch_modernbert_fp16_safe", side_effect=AssertionError("fp16_safe must not run on bf16 CUDA")),
         ):
@@ -85,7 +85,7 @@ class TestGpuBackend(unittest.TestCase):
         enc_rocm_no_k = _FakeEncoder()
         with (
             mock.patch.object(torch.version, "hip", "6.4"),
-            mock.patch.dict(os.environ, {"DOMSTEP_KERNELS_DIR": ""}),
+            mock.patch.dict(os.environ, {"PERTINAX_KERNELS_DIR": ""}),
             mock.patch.object(gb, "patch_modernbert_fp16_safe") as fp16_safe,
             mock.patch.object(gb, "patch_modernbert_triton", side_effect=AssertionError),
         ):
@@ -96,7 +96,7 @@ class TestGpuBackend(unittest.TestCase):
         enc_rocm_triton = _FakeEncoder()
         with (
             mock.patch.object(torch.version, "hip", "6.4"),
-            mock.patch.dict(os.environ, {"DOMSTEP_KERNELS_DIR": "/opt/kernels"}),
+            mock.patch.dict(os.environ, {"PERTINAX_KERNELS_DIR": "/opt/kernels"}),
             mock.patch.object(gb, "patch_modernbert_triton") as triton,
         ):
             backend = gb.configure_modernbert_gpu(enc_rocm_triton, "cuda:0", torch.float16)
