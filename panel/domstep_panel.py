@@ -60,6 +60,7 @@ def run_panel(sock_path: Path) -> None:
             self.stop_quit_id = self.ell_id = self.track_id = self.watch_id = 0
             self._leave_timer_id = self._done_timer_id = self.resize_anim_id = self._height_idle_id = 0
             self._resize_guard_until = 0.0
+            self._move_fix_tries = 0
             self._dbus_inflight = False
             self.done_active_elapsed = 0.0
             self.done_last_tick_ts: float | None = None
@@ -112,6 +113,7 @@ def run_panel(sock_path: Path) -> None:
                 self.win.set_visual(visual)
             self.win.connect("enter-notify-event", lambda _w, ev: pm.handle_hover_enter(self, Gdk, GLib, ev))
             self.win.connect("leave-notify-event", lambda _w, ev: pm.handle_hover_leave(self, Gdk, GLib, ev))
+            self.win.connect("configure-event", lambda _w, ev: pw.handle_configure(self, ev))
             self.win.connect("delete-event", lambda *_: (self.close_now(), True)[1])
 
             build_panel_ui(self, Gtk, Gdk, Pango, GLib)

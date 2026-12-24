@@ -61,17 +61,29 @@ def apply_fixed_size(panel: Any, gdk: Any, x: int, y: int, h: int, w: int = PANE
     if not force and want == panel.geom:
         return
     panel._resize_guard_until = time.monotonic() + 0.18
+    panel._move_fix_tries = 0
     panel.geom, panel.cur_h, panel.anchor_xy = want, h, (x, y)
+    if hasattr(panel.win, "set_gravity"):
+        panel.win.set_gravity(gdk.Gravity.NORTH_WEST)
     g = gdk.Geometry()
     g.min_width = g.max_width = w
     g.min_height = g.max_height = h
     panel.win.set_geometry_hints(None, g, gdk.WindowHints.MIN_SIZE | gdk.WindowHints.MAX_SIZE)
-    gdk_win = panel.win.get_window()
-    if gdk_win is not None and hasattr(gdk_win, "move_resize"):
-        gdk_win.move_resize(x, y, w, h)
-    else:
-        panel.win.move(x, y)
-        panel.win.resize(w, h)
+    panel.win.resize(w, h)
+    panel.win.move(x, y)
+
+
+def handle_configure(panel: Any, ev: Any) -> bool:
+    wx, wy, ww, wh = panel.geom
+    if (
+        ev.width == ww
+        and ev.height == wh
+        and (abs(ev.x - wx) > 1 or abs(ev.y - wy) > 1)
+        and getattr(panel, "_move_fix_tries", 0) < 2
+    ):
+        panel._move_fix_tries = getattr(panel, "_move_fix_tries", 0) + 1
+        panel.win.move(wx, wy)
+    return False
 
 
 def measure_target_h(panel: Any) -> int:

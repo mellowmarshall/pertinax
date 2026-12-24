@@ -131,10 +131,11 @@ def tick_done_countdown(panel: Any) -> bool:
     panel.done_last_tick_ts = now
     rem = max(0.0, DONE_HOLD_SEC - panel.done_active_elapsed)
     panel.done_bar["prog"].set_fraction(rem / DONE_HOLD_SEC)
+    summary = panel.tree.done_summary_text().removeprefix("Done · ")
     panel.done_bar["lbl"].set_text(
-        f"{panel.tree.done_summary_text()} · holding"
+        f"{summary} · holding"
         if panel.hovering
-        else f"{panel.tree.done_summary_text()} · closing in {int(rem + 0.9)}s"
+        else f"{summary} · closing in {int(rem + 0.9)}s"
     )
     if rem <= 0.0 and not panel.hovering:
         panel.quit()

@@ -114,8 +114,9 @@ def slot_page_and_text(panel: Any, eff: str, now: float | None = None) -> tuple[
     if eff == "approve":
         return ("approve", "", "")
     if eff == "takeover":
-        acts = getattr(panel, "takeover_lines", "") or (tree.llm_text or "").strip() or "Waiting for your action"
-        return ("takeover", acts, "Resumes 2.5 s after your last action")
+        raw_acts = getattr(panel, "takeover_lines", "") or (tree.llm_text or "").strip() or "Waiting for your action"
+        acts = raw_acts.removeprefix("You: ").strip() or "Waiting for your action"
+        return ("takeover", acts, "Resumes 2.5 s after edit")
     if eff == "done":
         return ("done", tree.done_summary_text(), "")
     if steer_queued:
