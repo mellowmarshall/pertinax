@@ -52,6 +52,8 @@ class StepListView:
                 lbl.set_xalign(0.0)
                 lbl.set_line_wrap(True)
                 lbl.set_line_wrap_mode(self.pango.WrapMode.WORD_CHAR)
+                lbl.set_width_chars(18)
+                lbl.set_max_width_chars(24)
                 lbl.get_style_context().add_class("ds-row-text")
                 row.pack_start(ic, False, False, 0)
                 row.pack_start(lbl, True, True, 0)

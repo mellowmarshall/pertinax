@@ -43,12 +43,24 @@ class TestDomstepPanel(unittest.TestCase):
         self.assertFalse(pt.should_auto_quit("running", 5.0, True, False, False))
         self.assertFalse(pt.should_auto_quit("paused", 120.0, True, True, False))
 
+    def test_compute_panel_height_grows_with_steps_and_caps(self):
+        h0 = pt.compute_panel_height(0, False, False, 1392)
+        h2 = pt.compute_panel_height(2, True, False, 1392)
+        h7 = pt.compute_panel_height(7, True, False, 1392)
+        h40 = pt.compute_panel_height(40, True, True, 1392)
+        self.assertLessEqual(h0, 260)
+        self.assertGreater(h2, h0)
+        self.assertGreater(h7, h2)
+        self.assertEqual(h40, int(1392 * 0.74))
+
     def test_format_status_title_progress_and_ellipsis(self):
-        steps = [{"label": "a", "state": "done"}, {"label": "b", "state": "active"}]
+        steps = [{"label": "a", "state": "done"}, {"label": "b", "state": "active"}, {"label": "c", "state": "pending"}]
         self.assertEqual(pt.format_status_title("planning", steps, 0), ("planning", "Planning."))
-        self.assertEqual(pt.format_status_title("thinking", steps, 2), ("thinking", "Thinking · 1/2..."))
-        self.assertEqual(pt.format_status_title("running", steps, 1), ("running", "Running · 1/2"))
-        self.assertEqual(pt.format_status_title("done", steps, 0), ("done", "Done · 1/2"))
+        self.assertEqual(pt.format_status_title("thinking", steps, 2), ("thinking", "Thinking · 2/3..."))
+        self.assertEqual(pt.format_status_title("running", steps, 1), ("running", "Running · 2/3"))
+        self.assertEqual(pt.format_status_title("running", [{"label": "a", "state": "active"}, {"label": "b", "state": "pending"}], 0), ("running", "Running · 1/2"))
+        self.assertEqual(pt.format_status_title("running", [{"label": "a", "state": "done"}, {"label": "b", "state": "done"}, {"label": "c", "state": "active"}], 0), ("running", "Running · 3/3"))
+        self.assertEqual(pt.format_status_title("done", [{"label": "a", "state": "done"}, {"label": "b", "state": "done"}], 0), ("done", "Done · 2/2"))
 
 
 if __name__ == "__main__":

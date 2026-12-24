@@ -380,7 +380,7 @@ impl Engine<'_> {
                 t.status = "running".into();
                 t.set_active(trail_idx, TrailState::Active);
                 let label = t.steps.get(trail_idx).map(|s| s.label.as_str()).unwrap_or(step.verb.as_str());
-                t.llm_text = Some(format!("Step {}/{}: {label}", i + 1, plan.steps.len()));
+                t.llm_text = Some(label.to_string());
             }
             self.paint_current_trail(None, None);
             let batch_reps = if !step.verb.is_surface_switch() {

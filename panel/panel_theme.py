@@ -25,25 +25,27 @@ STATE_META = {
 
 PANEL_CSS = b"""
 window, window.background {
-    background-color: rgba(16, 17, 20, 0.95);
-    border-right: 1px solid rgba(255, 255, 255, 0.14);
-    border-radius: 0px;
+    background-color: rgba(0, 0, 0, 0);
+    border: none;
 }
 .ds-root {
-    background-color: rgba(16, 17, 20, 0.95);
+    background-color: rgba(14, 16, 20, 0.66);
     color: #F4F4F5;
-    border-right: 1px solid rgba(255, 255, 255, 0.14);
+    border-right: 1px solid rgba(255, 255, 255, 0.18);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.18);
+    border-radius: 0px 0px 12px 0px;
 }
 .ds-header {
-    padding: 14px 14px 12px 16px;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.10);
+    padding: 12px 12px 10px 14px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.12);
 }
-.ds-dot { font-size: 16px; }
+.ds-dot { font-size: 16px; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85); }
 .ds-status {
     font-family: "Inter", "Ubuntu", sans-serif;
     font-size: 24px;
     font-weight: 700;
     letter-spacing: -0.02em;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.90);
 }
 .ds-close {
     background-image: none;
@@ -64,45 +66,59 @@ window, window.background {
     color: #F28B82;
 }
 .ds-goal-box {
-    padding: 10px 14px;
-    background-color: rgba(255, 255, 255, 0.04);
-    border-bottom: 1px solid rgba(255, 255, 255, 0.10);
+    padding: 8px 14px;
+    background-color: rgba(255, 255, 255, 0.06);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.12);
 }
 .ds-goal-kicker {
     font-family: "Inter", "Ubuntu", sans-serif;
     font-size: 11px;
     font-weight: 700;
     letter-spacing: 0.08em;
-    color: rgba(125, 211, 252, 0.90);
+    color: rgba(125, 211, 252, 0.95);
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
 }
 .ds-goal-text {
     font-family: "Inter", "Ubuntu", sans-serif;
     font-size: 13.5px;
     font-weight: 500;
-    color: rgba(244, 244, 245, 0.92);
+    color: rgba(244, 244, 245, 0.95);
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.90);
 }
 .ds-detail {
     font-family: "Inter", "Ubuntu", sans-serif;
     font-size: 15px;
     font-weight: 400;
-    color: rgba(244, 244, 245, 0.90);
+    color: rgba(244, 244, 245, 0.95);
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.90);
 }
 .ds-detail-scroll, .ds-steps-scroll { background-color: transparent; }
 .ds-steps-box { padding: 10px 10px 12px 10px; }
 .ds-row { padding: 8px 10px; border-radius: 8px; margin-bottom: 4px; }
-.ds-row-done { background-color: rgba(110, 231, 183, 0.08); color: #6EE7B7; }
-.ds-row-active { background-color: rgba(255, 255, 255, 0.10); color: #FAFAFA; }
-.ds-row-planning { background-color: rgba(125, 211, 252, 0.12); color: #7DD3FC; }
-.ds-row-thinking { background-color: rgba(242, 201, 76, 0.12); color: #F2C94C; }
-.ds-row-paused { background-color: rgba(229, 192, 123, 0.12); color: #E5C07B; }
-.ds-row-confirm, .ds-row-stopped { background-color: rgba(242, 139, 130, 0.14); color: #F28B82; }
-.ds-row-pending { background-color: transparent; color: rgba(244, 244, 245, 0.56); }
-.ds-row-icon { font-family: "Inter", "Ubuntu", sans-serif; font-size: 13px; font-weight: 700; min-width: 20px; }
-.ds-row-text { font-family: "Inter", "Ubuntu", sans-serif; font-size: 14px; font-weight: 500; }
+.ds-row-done { background-color: rgba(110, 231, 183, 0.12); color: #6EE7B7; }
+.ds-row-active { background-color: rgba(255, 255, 255, 0.14); color: #FAFAFA; }
+.ds-row-planning { background-color: rgba(125, 211, 252, 0.16); color: #7DD3FC; }
+.ds-row-thinking { background-color: rgba(242, 201, 76, 0.16); color: #F2C94C; }
+.ds-row-paused { background-color: rgba(229, 192, 123, 0.16); color: #E5C07B; }
+.ds-row-confirm, .ds-row-stopped { background-color: rgba(242, 139, 130, 0.18); color: #F28B82; }
+.ds-row-pending { background-color: transparent; color: rgba(244, 244, 245, 0.72); }
+.ds-row-icon {
+    font-family: "Inter", "Ubuntu", sans-serif;
+    font-size: 13px;
+    font-weight: 700;
+    min-width: 20px;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.90);
+}
+.ds-row-text {
+    font-family: "Inter", "Ubuntu", sans-serif;
+    font-size: 14px;
+    font-weight: 500;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.90);
+}
 .ds-drawer {
     padding: 10px 12px 8px 12px;
-    background-color: rgba(12, 13, 16, 0.98);
-    border-top: 1px solid rgba(255, 255, 255, 0.12);
+    background-color: rgba(14, 16, 20, 0.84);
+    border-top: 1px solid rgba(255, 255, 255, 0.14);
 }
 .ds-drawer-title { font-size: 13px; font-weight: 600; color: rgba(244, 244, 245, 0.85); }
 .ds-entry {
@@ -243,12 +259,37 @@ def query_workarea(geom: tuple[int, int, int, int], scale: int) -> tuple[int, in
     return compute_workarea(nw, geom, scale, left_dock)
 
 
-def format_status_title(status: str, steps: list[dict[str, Any]], dots: int) -> tuple[str, str]:
+def compute_panel_height(step_count: int, has_goal: bool, drawer_open: bool, max_h: int) -> int:
+    base = 112 + (58 if has_goal else 0) + 52 + (88 if drawer_open else 0)
+    steps_h = max(44, max(0, step_count) * 44 + 22)
+    cap = max(260, int(max_h * 0.74))
+    return max(200, min(cap, base + steps_h))
+
+
+def format_status_title(
+    status: str,
+    steps: list[dict[str, Any]],
+    dots: int,
+    active_index: int | None = None,
+) -> tuple[str, str]:
     st = status if status in STATE_META else "running"
     _color, label, has_ell = STATE_META[st]
     total = len(steps)
     done_cnt = sum(1 for s in steps if s.get("state") == "done")
-    prog = f" · {done_cnt}/{total}" if total > 0 and st != "planning" else ""
+    if total == 0 or st == "planning":
+        prog = ""
+    elif st == "done":
+        prog = f" · {done_cnt}/{total}"
+    else:
+        active_states = ("active", "thinking", "paused", "confirm", "stopped")
+        idx = next((i for i, s in enumerate(steps) if s.get("state") in active_states), None)
+        if idx is not None:
+            cur = idx + 1
+        elif active_index is not None and 0 <= active_index < total:
+            cur = active_index + 1
+        else:
+            cur = min(total, done_cnt + 1)
+        prog = f" · {cur}/{total}"
     ell = "." * ((dots % 3) + 1) if has_ell else ""
     return (st, f"{label}{prog}{ell}")
 
