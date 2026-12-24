@@ -17,6 +17,7 @@ import torch
 from transformers import AutoTokenizer, ModernBertConfig, ModernBertModel
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from candidate_norm import default_model_dir
 from listwise_model import (
     ListwiseConfig,
     ListwiseModernBertPicker,
@@ -60,7 +61,7 @@ def _tiny_model(model_dir: Path) -> tuple[ListwiseModernBertPicker, object, tupl
 
 class TestListwise(unittest.TestCase):
     def setUp(self) -> None:
-        self.model_root = Path(os.getenv("DOMSTEP_MODEL_DIR", "/tmp/pertinax/models"))
+        self.model_root = default_model_dir()
         self.base_dir = self.model_root / "ettin-reranker-400m-v1"
         if not self.base_dir.is_dir():
             self.skipTest("ettin-reranker-400m-v1 not present")

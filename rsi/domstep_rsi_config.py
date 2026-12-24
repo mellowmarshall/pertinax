@@ -10,7 +10,7 @@ from pathlib import Path
 import sys
 from typing import Any
 
-_MRP_RSI_ROOT = Path.home() / ".local" / "lib" / "mrp-rsi"
+_MRP_RSI_ROOT = Path(os.environ.get("MRP_RSI_ROOT", "").strip() or (Path.home() / ".local" / "lib" / "mrp-rsi"))
 if _MRP_RSI_ROOT.is_dir() and str(_MRP_RSI_ROOT) not in sys.path:
     sys.path.insert(0, str(_MRP_RSI_ROOT))
 
@@ -48,7 +48,23 @@ DEFAULT_MAX_BIAS_DRIFT = 0.25
 DEFAULT_MAX_WRONG_UPPER_95 = 0.02
 DEFAULT_MIN_POSITIVES = 10
 DEFAULT_RETRAIN_MIN_NEW_ROWS = 100
-DEFAULT_EVAL_DIR = Path("/tmp/pertinax/train/runs-v6/eval-wave2-sealed")
+def _xdg_state_dir() -> Path:
+    raw = os.environ.get("XDG_STATE_HOME", "").strip()
+    return Path(raw) if raw else (Path.home() / ".local" / "state")
+
+
+def _xdg_data_dir() -> Path:
+    raw = os.environ.get("XDG_DATA_HOME", "").strip()
+    return Path(raw) if raw else (Path.home() / ".local" / "share")
+
+
+def _env_path(key: str, fallback: Path) -> Path:
+    raw = os.environ.get(key, "").strip()
+    return Path(raw) if raw else fallback
+
+
+DEFAULT_TRAIN_DIR = _env_path("DOMSTEP_TRAIN_DIR", _xdg_data_dir() / "domstep" / "train")
+DEFAULT_EVAL_DIR = _env_path("DOMSTEP_EVAL_DIR", DEFAULT_TRAIN_DIR / "runs-v6" / "eval-wave2-sealed")
 DEFAULT_HOLD_OUT_JSONL = DEFAULT_EVAL_DIR / "eval_v6_ettin400m-set-v6b-full-s42_certify_v2_clean.jsonl"
 ANCHOR_SUITE_FILES: dict[str, Path] = {
     "certify_v2_clean": DEFAULT_HOLD_OUT_JSONL,
@@ -80,7 +96,7 @@ GEN0_SUITE_ANCHOR_METRICS: dict[str, dict[str, float]] = {
         "clopper_pearson_upper_95": 0.20831954917550263,
     },
 }
-DEFAULT_NORM_DIR = Path("/tmp/pertinax/train/normalized")
+DEFAULT_NORM_DIR = _env_path("DOMSTEP_NORM_DIR", DEFAULT_TRAIN_DIR / "normalized")
 
 
 def _default_repo_root() -> Path:
@@ -92,18 +108,13 @@ def _default_domstep_bin() -> Path:
     return Path(raw) if raw else (Path.home() / ".local" / "bin" / "domstep")
 
 
-def _env_path(key: str, fallback: str) -> Path:
-    raw = os.environ.get(key, "").strip()
-    return Path(raw) if raw else Path(fallback)
-
-
 @dataclass
 class DomstepRsiConfig:
     repo_root: Path = field(default_factory=_default_repo_root)
     domstep_bin: Path = field(default_factory=_default_domstep_bin)
-    ledger_dir: Path = field(default_factory=lambda: _env_path("DOMSTEP_LEDGER_DIR", "/tmp/pertinax/ledger"))
-    bundle_dir: Path = field(default_factory=lambda: _env_path("DOMSTEP_BUNDLE_DIR", "/tmp/pertinax/bundles"))
-    runs_root: Path = field(default_factory=lambda: _env_path("DOMSTEP_RSI_RUNS_DIR", "/tmp/pertinax/rsi-runs"))
+    ledger_dir: Path = field(default_factory=lambda: _env_path("DOMSTEP_LEDGER_DIR", _xdg_state_dir() / "domstep" / "ledger"))
+    bundle_dir: Path = field(default_factory=lambda: _env_path("DOMSTEP_BUNDLE_DIR", _xdg_state_dir() / "domstep" / "bundles"))
+    runs_root: Path = field(default_factory=lambda: _env_path("DOMSTEP_RSI_RUNS_DIR", _xdg_state_dir() / "domstep" / "rsi-runs"))
     norm_dir: Path = field(default_factory=lambda: DEFAULT_NORM_DIR)
     holdout_eval_jsonl: Path = field(default_factory=lambda: DEFAULT_HOLD_OUT_JSONL)
     fit_replay_jsonl: Path = field(

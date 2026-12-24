@@ -473,10 +473,10 @@ mod tests {
 
     #[test]
     fn passive_choice_and_toggle_options_do_not_false_positive() {
-        let salary = "Salary (the pay is about the same each pay period)";
+        let salary = "Fixed rate (regular pay schedule)";
         assert!(check(Verb::Click, q(salary), t(salary, "radio", "Job 1")).is_none());
-        assert!(check(Verb::Click, q("No (bonus pay)"), t("No (bonus pay)", "radio", "Bonus pay")).is_none());
-        assert!(check(Verb::Click, Ask { query: Some("Yes"), within: Some("Did you receive any bonus pay?"), ..Ask::default() }, t("Yes", "radio", "Did you receive any bonus pay?")).is_none());
+        assert!(check(Verb::Click, q("No (extra pay)"), t("No (extra pay)", "radio", "Extra pay")).is_none());
+        assert!(check(Verb::Click, Ask { query: Some("Yes"), within: Some("Include extra pay?"), ..Ask::default() }, t("Yes", "radio", "Include extra pay?")).is_none());
         assert!(check(Verb::Click, q("Order by lowest monthly payment"), t("Order by lowest monthly payment", "option", "Sort")).is_none());
         assert!(check(Verb::Select, q("Payment method"), t("Payment method", "combobox", "Checkout")).is_none());
         assert!(check(Verb::Click, q("Money Order"), t("Money Order", "checkbox", "Payment options")).is_none());

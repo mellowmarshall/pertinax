@@ -52,10 +52,10 @@ fn readback_parses_string_and_object_new_tabs_and_lists_children() {
             Ok(ToolOutput {
                 text: String::new(),
                 structured: Some(json!({"tabs": [
-                    {"tab": 10, "url": "https://georgiaaccess.gov/explore"},
-                    {"tab": 11, "opener": 10, "url": "https://enroll.georgiaaccess.gov/prescreener/"},
+                    {"tab": 10, "url": "https://portal.example.gov/explore"},
+                    {"tab": 11, "opener": 10, "url": "https://enroll.example.gov/prescreener/"},
                     {"tab": 12, "opener": 99, "url": "https://other.test/"},
-                    {"tab": "13", "opener": "10", "url": "https://enroll.georgiaaccess.gov/hix/"}
+                    {"tab": "13", "opener": "10", "url": "https://enroll.example.gov/hix/"}
                 ]})),
                 is_error: false,
             })
@@ -65,8 +65,8 @@ fn readback_parses_string_and_object_new_tabs_and_lists_children() {
     assert_eq!(
         list_child_tabs(&mut d, "10"),
         vec![
-            OpenedTab { tab: "11".into(), url: Some("https://enroll.georgiaaccess.gov/prescreener/".into()) },
-            OpenedTab { tab: "13".into(), url: Some("https://enroll.georgiaaccess.gov/hix/".into()) },
+            OpenedTab { tab: "11".into(), url: Some("https://enroll.example.gov/prescreener/".into()) },
+            OpenedTab { tab: "13".into(), url: Some("https://enroll.example.gov/hix/".into()) },
         ]
     );
 }

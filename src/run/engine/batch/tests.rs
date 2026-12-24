@@ -134,7 +134,7 @@ fn web_batch_halts_with_user_steer_instead_of_dropping_it() {
                 "eval" => {
                     let expr = args["expression"].as_str().unwrap_or_default();
                     let val = if expr.contains("window.__domstepCtrl") {
-                        let s = if self.steered { json!("pick west coast store") } else { json!(null) };
+                        let s = if self.steered { json!("pick regional store") } else { json!(null) };
                         self.steered = false;
                         json!({"paused": false, "auto_paused": false, "stopped": false, "steer": s, "human_actions": []})
                     } else if expr.contains("location.href") { json!("https://form.test/") }
@@ -164,5 +164,5 @@ fn web_batch_halts_with_user_steer_instead_of_dropping_it() {
     assert_eq!(reps.len(), 2);
     let esc = reps[1].escalation.as_ref().unwrap();
     assert_eq!(esc.reason, Reason::UserSteer);
-    assert_eq!(esc.detail.as_deref(), Some("pick west coast store"));
+    assert_eq!(esc.detail.as_deref(), Some("pick regional store"));
 }

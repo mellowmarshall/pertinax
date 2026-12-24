@@ -208,11 +208,11 @@ mod tests {
         let p: Plan = serde_json::from_value(serde_json::json!({
             "tab": "1",
             "steps": [
-                {"verb": "fill", "target": "e37", "value": "12/01/1993"},
+                {"verb": "fill", "target": "e37", "value": "01/01/1990"},
                 {"verb": "click", "target": "e259"}
             ]
         })).unwrap();
-        let snap = Snapshot::parse("- textbox \"Member Spouse Birth date\" [ref=e37]\n- button \"2027 Mazda3 Sedan Exterior Swatch – Soul Red\" [ref=e259]\n");
+        let snap = Snapshot::parse("- textbox \"Applicant Date of Birth\" [ref=e37]\n- button \"Model A Exterior Swatch – Crimson\" [ref=e259]\n");
         let mut t = TrailSession {
             steps: vec![
                 TrailStep { label: "Fill e37".into(), state: TrailState::Pending },
@@ -229,9 +229,9 @@ mod tests {
             plan_refs: vec![(0, Verb::Fill, "e37".into()), (1, Verb::Click, "e259".into())],
         };
         assert!(t.hydrate_from_snapshot(&snap));
-        assert_eq!(t.steps[0].label, "Fill Member Spouse Birth date");
-        assert_eq!(t.steps[1].label, "Click \"Exterior: Soul Red\"");
-        assert_eq!(t.ref_labels.get("e37").unwrap().1, "Member Spouse Birth date");
+        assert_eq!(t.steps[0].label, "Fill Applicant Date of Birth");
+        assert_eq!(t.steps[1].label, "Click \"Exterior: Crimson\"");
+        assert_eq!(t.ref_labels.get("e37").unwrap().1, "Applicant Date of Birth");
         let _ = p;
     }
 }
