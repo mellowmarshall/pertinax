@@ -1027,6 +1027,7 @@ class TestDomstepPanel(unittest.TestCase):
         prov.connect("parsing-error", lambda _p, _s, err: errors.append(err.message))
         prov.load_from_data(pt.PANEL_CSS)
         self.assertEqual(errors, [], f"CSS parse errors: {errors}")
+        self.assertNotIn(b"__BRAND_LOGO_URI__", pt.PANEL_CSS)
 
         self.assertEqual(len(pg.ALL_GLYPHS), 18)
         steps_src = (Path(__file__).resolve().parent / "panel_steps.py").read_text(encoding="utf-8")

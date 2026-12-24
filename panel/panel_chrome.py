@@ -211,7 +211,7 @@ def build_brand_bar(gtk: Any) -> Any:
 
     bar = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=8)
     bar.get_style_context().add_class("ds-brand-bar")
-    left = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=6)
+    left = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=8)
     left.set_valign(gtk.Align.CENTER)
     dot = gtk.Box()
     dot.set_valign(gtk.Align.CENTER)
@@ -221,7 +221,7 @@ def build_brand_bar(gtk: Any) -> Any:
     app.get_style_context().add_class("ds-brand-app")
     left.pack_start(dot, False, False, 0)
     left.pack_start(app, False, False, 0)
-    logo = make_brand_logo(gtk, height=20)
+    logo = make_brand_logo(gtk, height=34)
     bar.pack_start(left, False, False, 0)
     bar.pack_end(logo, False, False, 0)
     return bar
