@@ -1060,6 +1060,135 @@ class TestDomstepPanel(unittest.TestCase):
             pw = width_of(spec["pill"], 14.0, Pango.Weight.SEMIBOLD)
             self.assertLessEqual(pw + 18 + 8 + 36, 188, f"pill too wide for {st}: {spec['pill']} ({pw}px)")
 
+    def test_flat_runs_group_batches_and_track_active_index(self):
+        tree = TaskTree()
+        tree.apply_run_state("r1", [{"label": 'Click "Search"', "state": "done"}], 0, "done", None, None)
+        tree.apply_run_state("r2", [], 0, "thinking", "Checking", None)
+        tree.apply_run_state(
+            "r3",
+            [
+                {"label": "Fill From", "state": "done"},
+                {"label": "Fill To", "state": "active"},
+                {"label": 'Click "Go"', "state": "pending"},
+            ],
+            1,
+            "running",
+            None,
+            None,
+        )
+        items = tree.display_tasks()
+        self.assertEqual(len(items), 2)
+        self.assertEqual((items[0]["title"], items[0]["state"], items[0]["subtasks"]), ('Click "Search"', "done", []))
+        self.assertEqual((items[1]["title"], items[1]["state"], len(items[1]["subtasks"])), ("Fill From", "active", 3))
+        self.assertEqual(tree.active_task_idx, 1)
+        self.assertEqual(tree.progress(), (2, 2))
+        self.assertEqual(tree.summary(), "Task 2 of 2")
+        self.assertEqual(tree.unique_counts(), (1, 2))
+
+        # Two separate single-step batches with identical labels stay distinct
+        dup = TaskTree()
+        dup.apply_run_state("a", [{"label": 'Click "Next"', "state": "done"}], 0, "done", None, None)
+        dup.apply_run_state("b", [{"label": 'Click "Next"', "state": "active"}], 0, "running", None, None)
+        self.assertEqual((len(dup.display_tasks()), dup.unique_counts(), dup.active_task_idx, dup.summary()), (2, (1, 2), 1, "Step 2 of 2"))
+
+    def test_step_list_autoscroll_ignores_layout_vadj_retries_and_settles(self):
+        import types
+        import panel_steps
+
+        class FakeGlib:
+            def __init__(self):
+                self.next_id = 1
+                self.idles = []
+                self.timeouts = []
+                self.removed = []
+
+            def idle_add(self, fn, *args):
+                sid = self.next_id
+                self.next_id += 1
+                self.idles.append((sid, fn, args))
+                return sid
+
+            def timeout_add(self, ms, fn, *args):
+                sid = self.next_id
+                self.next_id += 1
+                self.timeouts.append((sid, ms, fn, args))
+                return sid
+
+            def source_remove(self, sid):
+                self.removed.append(sid)
+
+        class FakeAdj:
+            def __init__(self, page_size=200.0, upper=800.0, val=0.0):
+                self.page_size = page_size
+                self.upper = upper
+                self.val = val
+
+            def get_page_size(self):
+                return self.page_size
+
+            def get_upper(self):
+                return self.upper
+
+            def get_value(self):
+                return self.val
+
+            def set_value(self, v):
+                self.val = v
+
+        class FakeWidget:
+            def __init__(self, y, h):
+                self.y = y
+                self.h = h
+
+            def get_allocation(self):
+                return types.SimpleNamespace(y=self.y, height=self.h)
+
+            def translate_coordinates(self, _box, _x, _y):
+                return (0, self.y)
+
+        glib = FakeGlib()
+        adj = FakeAdj()
+        sv = panel_steps.StepListView.__new__(panel_steps.StepListView)
+        sv.glib = glib
+        sv.box = object()
+        sv.scroll = types.SimpleNamespace(get_vadjustment=lambda: adj)
+        sv.last_scroll_key = (-1,)
+        sv.last_user_scroll_ts = 0.0
+        sv._prog_scroll = False
+        sv._scrollbar_dragging = False
+        sv._scroll_target = None
+        sv._scroll_idle_id = 0
+        sv._scroll_retry_id = 0
+        sv._scroll_settle_id = 0
+        sv.anim_id = 0
+
+        # Layout/resize value-changed does NOT block auto-scroll
+        sv._on_vadj_changed()
+        self.assertEqual(sv.last_user_scroll_ts, 0.0)
+
+        # Unallocated widget schedules retries and settle pass after revealer duration
+        w = FakeWidget(y=500, h=0)
+        sv._schedule_scroll(w, settle=True)
+        self.assertEqual(len(glib.idles), 1)
+        self.assertTrue(any(ms == panel_steps.ACCORDION_MS + 40 for _, ms, _, _ in glib.timeouts))
+        _sid, idle_fn, idle_args = glib.idles.pop(0)
+        idle_fn(*idle_args)
+        self.assertTrue(any(ms == 40 for _, ms, _, _ in glib.timeouts))
+
+        # Once allocated, settle/retry starts scroll animation
+        w.h = 40
+        retry_entry = next(t for t in glib.timeouts if t[1] == 40)
+        retry_entry[2](*retry_entry[3])
+        self.assertNotEqual(sv.anim_id, 0)
+
+        # Real user scrollbar drag pauses auto-scroll and cancels active animation
+        sv._on_vbar_press()
+        self.assertTrue(sv._scrollbar_dragging)
+        self.assertGreater(sv.last_user_scroll_ts, 0.0)
+        self.assertEqual(sv.anim_id, 0)
+        sv._on_vbar_release()
+        self.assertFalse(sv._scrollbar_dragging)
+
 
 if __name__ == "__main__":
     unittest.main()

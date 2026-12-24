@@ -37,6 +37,10 @@ STATE_GLYPHS = {
 }
 
 
+def t_state(item: dict[str, Any]) -> str:
+    return str(item.get("state") or "pending")
+
+
 class StepListView:
     def __init__(self, gtk: Any, pango: Any, glib: Any, on_toggle: Any = None, gdk: Any = None) -> None:
         self.gtk = gtk
@@ -52,26 +56,60 @@ class StepListView:
         self.scroll.add(self.box)
         self.task_blocks: list[dict[str, Any]] = []
         self.user_expanded: dict[int, bool] = {}
-        self.last_scroll_key: tuple[int, int] = (-1, -1)
+        self.last_scroll_key: tuple[int, ...] = (-1,)
         self.last_user_scroll_ts = 0.0
         self._prog_scroll = False
+        self._scrollbar_dragging = False
+        self._scroll_target: Any = None
+        self._scroll_idle_id = 0
+        self._scroll_retry_id = 0
+        self._scroll_settle_id = 0
         self.anim_id = 0
         if self.gdk is not None:
-            self.scroll.add_events(self.gdk.EventMask.SCROLL_MASK)
+            self.scroll.add_events(self.gdk.EventMask.SCROLL_MASK | self.gdk.EventMask.SMOOTH_SCROLL_MASK)
         self.scroll.connect("scroll-event", self._on_user_scroll)
+        vbar = self.scroll.get_vscrollbar() if hasattr(self.scroll, "get_vscrollbar") else None
+        if vbar is not None:
+            if self.gdk is not None:
+                vbar.add_events(self.gdk.EventMask.BUTTON_PRESS_MASK | self.gdk.EventMask.BUTTON_RELEASE_MASK)
+            vbar.connect("button-press-event", self._on_vbar_press)
+            vbar.connect("button-release-event", self._on_vbar_release)
         adj = self.scroll.get_vadjustment()
         adj.connect("value-changed", self._on_vadj_changed)
 
+    def _clear_source(self, attr: str) -> None:
+        sid = int(getattr(self, attr, 0) or 0)
+        if sid:
+            setattr(self, attr, 0)
+            self.glib.source_remove(sid)
+
+    def cancel_scroll(self) -> None:
+        for attr in ("_scroll_idle_id", "_scroll_retry_id", "_scroll_settle_id", "anim_id"):
+            self._clear_source(attr)
+        self._scroll_target = None
+
     def _on_user_scroll(self, *_args: Any) -> bool:
         self.last_user_scroll_ts = time.monotonic()
+        self.cancel_scroll()
+        return False
+
+    def _on_vbar_press(self, *_args: Any) -> bool:
+        self._scrollbar_dragging = True
+        self.last_user_scroll_ts = time.monotonic()
+        self.cancel_scroll()
+        return False
+
+    def _on_vbar_release(self, *_args: Any) -> bool:
+        self._scrollbar_dragging = False
         return False
 
     def _on_vadj_changed(self, *_args: Any) -> None:
-        if not self._prog_scroll and not self.anim_id:
+        if self._scrollbar_dragging and not self._prog_scroll:
             self.last_user_scroll_ts = time.monotonic()
 
     def reset_scroll_marker(self) -> None:
-        self.last_scroll_key = (-1, -1)
+        self.cancel_scroll()
+        self.last_scroll_key = (-1,)
         self.user_expanded.clear()
         self.last_user_scroll_ts = 0.0
 
@@ -284,18 +322,33 @@ class StepListView:
     def render(self, tasks: list[dict[str, Any]], active_task_idx: int, ui_state: str = "working") -> None:
         allow_motion = False
         if len(tasks) < len(self.task_blocks):
+            self.cancel_scroll()
             for child in self.box.get_children():
                 self.box.remove(child)
             self.task_blocks.clear()
             self.user_expanded.clear()
-            self.last_scroll_key = (-1, -1)
+            self.last_scroll_key = (-1,)
+        prev_block_cnt = len(self.task_blocks)
         while len(self.task_blocks) < len(tasks):
             blk = self._create_task_block()
             self.box.pack_start(blk["container"], False, False, 0)
             self.task_blocks.append(blk)
 
+        if 0 <= active_task_idx < len(tasks):
+            eff_idx = active_task_idx
+        elif tasks:
+            eff_idx = next(
+                (i for i, t in enumerate(tasks) if t.get("state") in (*EXPAND_STATES, "failed")),
+                next((i for i in range(len(tasks) - 1, -1, -1) if t_state(tasks[i]) != "pending"), len(tasks) - 1),
+            )
+        else:
+            eff_idx = -1
+
         target_widget: Any = None
         active_sub_idx = -1
+        eff_sub_cnt = 0
+        eff_reveal = False
+        any_reveal_changed = len(tasks) > prev_block_cnt
         for i, (item, blk) in enumerate(zip(tasks, self.task_blocks)):
             blk["idx"] = i
             prev_st = blk["prev_state"]
@@ -341,6 +394,7 @@ class StepListView:
             want_reveal = bool(subs) and self.user_expanded.get(i, auto_reveal)
             if blk["revealer"].get_reveal_child() != want_reveal:
                 blk["revealer"].set_reveal_child(want_reveal)
+                any_reveal_changed = True
             if subs:
                 blk["chevron"].show()
                 chsc = blk["chevron"].get_style_context()
@@ -348,7 +402,9 @@ class StepListView:
             else:
                 blk["chevron"].hide()
 
-            if i == active_task_idx:
+            if i == eff_idx:
+                eff_sub_cnt = len(subs)
+                eff_reveal = want_reveal
                 if want_reveal and subs:
                     active_sub_idx = next(
                         (j for j, s in enumerate(subs) if s.get("state") in (*EXPAND_STATES, "failed")),
@@ -358,16 +414,55 @@ class StepListView:
                 else:
                     target_widget = blk["row"]
 
-        scroll_key = (active_task_idx, active_sub_idx)
+        scroll_key = (eff_idx, active_sub_idx, len(tasks), eff_sub_cnt, int(eff_reveal))
         if target_widget is not None and scroll_key != self.last_scroll_key:
             self.last_scroll_key = scroll_key
-            self.glib.idle_add(self._scroll_to, target_widget)
+            self._schedule_scroll(target_widget, settle=any_reveal_changed or eff_reveal)
+
+    def _schedule_scroll(self, widget: Any, settle: bool = False) -> None:
+        self._clear_source("_scroll_idle_id")
+        self._clear_source("_scroll_retry_id")
+        self._clear_source("_scroll_settle_id")
+        self._scroll_target = widget
+
+        def run_idle() -> bool:
+            self._scroll_idle_id = 0
+            if widget is not self._scroll_target:
+                return False
+            if not self._scroll_to(widget):
+                self._queue_scroll_retry(widget, 0)
+            return False
+
+        self._scroll_idle_id = self.glib.idle_add(run_idle)
+        if settle:
+            def run_settle() -> bool:
+                self._scroll_settle_id = 0
+                if widget is self._scroll_target:
+                    self._scroll_to(widget)
+                return False
+
+            self._scroll_settle_id = self.glib.timeout_add(ACCORDION_MS + 40, run_settle)
+
+    def _queue_scroll_retry(self, widget: Any, attempt: int) -> None:
+        if attempt >= 10 or widget is not self._scroll_target:
+            return
+        self._clear_source("_scroll_retry_id")
+
+        def run_retry() -> bool:
+            self._scroll_retry_id = 0
+            if widget is not self._scroll_target:
+                return False
+            if not self._scroll_to(widget):
+                self._queue_scroll_retry(widget, attempt + 1)
+            return False
+
+        self._scroll_retry_id = self.glib.timeout_add(40, run_retry)
 
     def _scroll_to(self, widget: Any) -> bool:
         if widget is None:
-            return False
+            return True
         if (time.monotonic() - self.last_user_scroll_ts) < USER_SCROLL_GRACE_SEC:
-            return False
+            return True
         alloc = widget.get_allocation()
         adj = self.scroll.get_vadjustment()
         view_h = adj.get_page_size()
@@ -377,10 +472,9 @@ class StepListView:
         top = float(coords[1]) if coords is not None else float(alloc.y)
         cur, bot = adj.get_value(), top + float(alloc.height)
         if cur + 16 <= top and bot <= cur + view_h - 24:
-            return False
+            return True
         target = max(0.0, min(max(0.0, adj.get_upper() - view_h), top - max(24.0, (view_h - alloc.height) / 3.0)))
-        if self.anim_id:
-            self.glib.source_remove(self.anim_id)
+        self._clear_source("anim_id")
         start, t0 = cur, time.monotonic()
 
         def step_anim() -> bool:
@@ -396,4 +490,4 @@ class StepListView:
             return True
 
         self.anim_id = self.glib.timeout_add(16, step_anim)
-        return False
+        return True

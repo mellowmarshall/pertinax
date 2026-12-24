@@ -58,6 +58,8 @@ class TaskTree:
         items = self.display_tasks()
         if not items:
             return (0, 0)
+        if not self.tasks:
+            return (sum(1 for t in items if t["state"] == "done"), len(items))
         latest: dict[str, dict[str, Any]] = {}
         for t in items:
             latest[self._base_key(t)] = t
@@ -68,6 +70,11 @@ class TaskTree:
         items = self.display_tasks()
         if not items:
             return ""
+        if not self.tasks:
+            total_u = len(items)
+            cur_u = (self.active_task_idx + 1) if 0 <= self.active_task_idx < total_u else total_u
+            noun = "Step" if all(not t.get("subtasks") for t in items) else "Task"
+            return f"{noun} {cur_u} of {total_u}"
         order: list[str] = []
         seen: set[str] = set()
         for t in items:
@@ -311,14 +318,17 @@ class TaskTree:
                     self.tasks[tidx]["state"] = ws
                 _ensure_task_started(self.tasks[tidx], now)
         else:
-            replaced = False
-            for i, (existing_id, _) in enumerate(self.flat_runs):
-                if existing_id == rid:
-                    self.flat_runs[i] = (rid, norm_rows)
-                    replaced = True
-                    break
-            if not replaced:
-                self.flat_runs.append((rid, norm_rows))
+            if norm_rows:
+                matched_idx = -1
+                for i, (existing_id, _) in enumerate(self.flat_runs):
+                    if existing_id == rid:
+                        self.flat_runs[i] = (rid, norm_rows)
+                        matched_idx = i
+                        break
+                if matched_idx < 0:
+                    self.flat_runs.append((rid, norm_rows))
+                    matched_idx = len(self.flat_runs) - 1
+                self.active_task_idx = matched_idx
             self.fail_source = "engine" if st == "failed" else ""
             self.status = st
 
@@ -392,13 +402,41 @@ class TaskTree:
                 if row.get("state") in ("paused", "takeover"):
                     row["state"] = "active"
 
+    def _flat_group_state(self, rows: list[dict[str, Any]]) -> str:
+        states = [str(r.get("state") or "pending") for r in rows]
+        if "failed" in states:
+            return "failed"
+        for st in ESCALATION_STATES:
+            if st in states:
+                return st
+        for st in ("retrying", "planning", "active"):
+            if st in states:
+                return st
+        if states and all(s == "done" for s in states):
+            return "done"
+        return "active" if "done" in states else "pending"
+
     def display_tasks(self) -> list[dict[str, Any]]:
         if self.tasks:
             return self.tasks
         out: list[dict[str, Any]] = []
         for _, rows in self.flat_runs:
-            for r in rows:
-                out.append({"title": r.get("label", ""), "state": r.get("state", "pending"), "subtasks": []})
+            if not rows:
+                continue
+            if len(rows) == 1:
+                r = rows[0]
+                out.append({
+                    "title": r.get("label", ""),
+                    "state": r.get("state", "pending"),
+                    "subtasks": [],
+                })
+                continue
+            first_label = str(rows[0].get("label") or "Actions")
+            out.append({
+                "title": first_label,
+                "state": self._flat_group_state(rows),
+                "subtasks": [dict(r) for r in rows],
+            })
         return out
 
     def progress(self) -> tuple[int, int]:
