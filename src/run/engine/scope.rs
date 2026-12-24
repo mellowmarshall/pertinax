@@ -255,6 +255,7 @@ impl Engine<'_> {
             {
                 self.tab = child.tab;
                 self.url = child.url.clone();
+                self.raise_web_window();
                 rb.new_tabs = 0;
                 rb.url = child.url;
                 rb.url_changed = true;

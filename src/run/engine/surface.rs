@@ -187,12 +187,19 @@ impl Engine<'_> {
             return;
         }
         let Some(d) = self.desktop.clone() else { return };
+        let loc = (!self.tab.is_empty())
+            .then(|| crate::browse::tabs::tab_location(self.driver, &self.tab))
+            .flatten();
         let wid = self.web_window_id.or_else(|| {
-            let title = if self.tab.is_empty() { None } else { act::tab_title(self.driver, &self.tab) };
-            d.find_web_window(&HashSet::new(), None, title.as_deref(), false).map(|w| w.window_id)
+            let title = loc.as_ref().map(|l| l.title.as_str()).filter(|s| !s.is_empty());
+            d.find_web_window(&HashSet::new(), None, title, false).map(|w| w.window_id)
         });
         if let Some(wid) = wid {
-            let w = d.focus_window_if_unfocused(wid);
+            let w = if let Some(ref l) = loc {
+                d.focus_browser_tab(wid, l)
+            } else {
+                d.focus_window_if_unfocused(wid)
+            };
             self.web_window_id = Some(wid);
             if self.overlay {
                 crate::browse::overlay::panel::set_target_window(wid, w.map(|win| [win.x, win.y, win.w, win.h]));

@@ -64,6 +64,9 @@ impl Server {
         } else {
             let url = url_arg.ok_or("tab or url required")?;
             let allow = self.policy.clone().unwrap_or_default();
+            if self.last_web_window_id.is_none() {
+                crate::browse::tabs::close_group(client, "domstep");
+            }
             let had_group = fg && act::has_group_tab(client, "domstep");
             let watcher = (!had_group)
                 .then(|| track_desktop.as_ref().map(|d| d.watch_maximize_new_chrome(before_chrome.clone())))
