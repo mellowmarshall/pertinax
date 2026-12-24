@@ -1,0 +1,216 @@
+"""Theme CSS, status metadata, and dock-aware workarea math for domstep-panel."""
+
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+from pathlib import Path
+from typing import Any
+
+PANEL_WIDTH = 320
+MAX_PRIOR_TRAIL = 30
+STATE_META = {
+    "planning": ("#7DD3FC", "Planning", True),
+    "running": ("#6EE7B7", "Running", False),
+    "active": ("#6EE7B7", "Running", False),
+    "thinking": ("#F2C94C", "Thinking", True),
+    "paused": ("#E5C07B", "Paused", False),
+    "confirm": ("#F28B82", "Confirm needed", False),
+    "stopped": ("#F28B82", "Stopped", False),
+    "visual": ("#C4B5FD", "Visual", True),
+    "done": ("#6EE7B7", "Done", False),
+}
+
+PANEL_CSS = b"""
+window, window.background {
+    background-color: rgba(16, 17, 20, 0.96);
+    border-right: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 0px;
+}
+.ds-root {
+    background-color: rgba(16, 17, 20, 0.96);
+    color: #F4F4F5;
+    border-right: 1px solid rgba(255, 255, 255, 0.14);
+}
+.ds-header {
+    padding: 18px 16px 14px 16px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.10);
+}
+.ds-dot { font-size: 16px; }
+.ds-status {
+    font-family: "Inter", "Ubuntu", sans-serif;
+    font-size: 24px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+}
+.ds-detail {
+    font-family: "Inter", "Ubuntu", sans-serif;
+    font-size: 16px;
+    font-weight: 400;
+    color: rgba(244, 244, 245, 0.90);
+}
+.ds-detail-scroll, .ds-steps-scroll { background-color: transparent; }
+.ds-steps-box { padding: 10px 10px 12px 10px; }
+.ds-row { padding: 8px 10px; border-radius: 8px; margin-bottom: 4px; }
+.ds-row-done { background-color: rgba(110, 231, 183, 0.08); color: #6EE7B7; }
+.ds-row-active { background-color: rgba(255, 255, 255, 0.10); color: #FAFAFA; }
+.ds-row-planning { background-color: rgba(125, 211, 252, 0.12); color: #7DD3FC; }
+.ds-row-thinking { background-color: rgba(242, 201, 76, 0.12); color: #F2C94C; }
+.ds-row-paused { background-color: rgba(229, 192, 123, 0.12); color: #E5C07B; }
+.ds-row-confirm, .ds-row-stopped { background-color: rgba(242, 139, 130, 0.14); color: #F28B82; }
+.ds-row-pending { background-color: transparent; color: rgba(244, 244, 245, 0.56); }
+.ds-row-icon { font-family: "Inter", "Ubuntu", sans-serif; font-size: 13px; font-weight: 700; min-width: 20px; }
+.ds-row-text { font-family: "Inter", "Ubuntu", sans-serif; font-size: 14px; font-weight: 500; }
+.ds-drawer {
+    padding: 10px 12px 8px 12px;
+    background-color: rgba(12, 13, 16, 0.98);
+    border-top: 1px solid rgba(255, 255, 255, 0.12);
+}
+.ds-drawer-title { font-size: 13px; font-weight: 600; color: rgba(244, 244, 245, 0.85); }
+.ds-entry {
+    background-color: rgba(255, 255, 255, 0.08);
+    color: #FAFAFA;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    border-radius: 7px;
+    padding: 6px 10px;
+    font-size: 14px;
+}
+.ds-controls { padding: 10px 10px 12px 10px; border-top: 1px solid rgba(255, 255, 255, 0.10); }
+.ds-btn {
+    background-image: none;
+    background-color: rgba(255, 255, 255, 0.07);
+    color: #F4F4F5;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 8px;
+    padding: 8px 10px;
+    font-family: "Inter", "Ubuntu", sans-serif;
+    font-size: 13px;
+    font-weight: 600;
+    box-shadow: none;
+}
+.ds-btn:hover { background-color: rgba(255, 255, 255, 0.14); }
+.ds-btn-paused {
+    background-color: rgba(110, 231, 183, 0.16);
+    border-color: rgba(110, 231, 183, 0.36);
+    color: #6EE7B7;
+}
+.ds-btn-stop:hover {
+    background-color: rgba(242, 139, 130, 0.18);
+    border-color: rgba(242, 139, 130, 0.36);
+    color: #F28B82;
+}
+.ds-btn-send {
+    background-image: none;
+    background-color: #F4F4F5;
+    color: #101114;
+    border: none;
+    border-radius: 7px;
+    padding: 6px 12px;
+    font-weight: 700;
+}
+.st-planning { color: #7DD3FC; }
+.st-running, .st-active, .st-done { color: #6EE7B7; }
+.st-thinking { color: #F2C94C; }
+.st-paused { color: #E5C07B; }
+.st-confirm, .st-stopped { color: #F28B82; }
+.st-visual { color: #C4B5FD; }
+"""
+
+
+def default_socket_path() -> Path:
+    env = os.environ.get("DOMSTEP_PANEL_SOCK")
+    if env:
+        return Path(env)
+    base = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    return Path(base) / "domstep" / "panel.sock"
+
+
+def parse_net_workarea(text: str) -> tuple[int, int, int, int] | None:
+    m = re.search(r"=\s*(\d+),\s*(\d+),\s*(\d+),\s*(\d+)", text)
+    if not m:
+        return None
+    x, y, w, h = (int(m.group(i)) for i in range(1, 5))
+    return (x, y, w, h) if w > 0 and h > 0 else None
+
+
+def compute_workarea(
+    net_workarea: tuple[int, int, int, int] | None,
+    geom: tuple[int, int, int, int],
+    scale: int,
+    left_dock_px: int = 0,
+) -> tuple[int, int, int, int]:
+    gx, gy, gw, gh = geom
+    sc = max(1, int(scale))
+    if net_workarea is not None:
+        nx, ny, nw, nh = net_workarea
+        if nw > gw * 1.15 or nh > gh * 1.15:
+            wx, wy, ww, wh = nx // sc, ny // sc, nw // sc, nh // sc
+        else:
+            wx, wy, ww, wh = nx, ny, nw, nh
+    else:
+        wx, wy, ww, wh = gx, gy, gw, gh
+    wx = max(wx, gx)
+    wy = max(wy, gy)
+    ww = min(ww, gx + gw - wx)
+    wh = min(wh, gy + gh - wy)
+    if wx == gx and left_dock_px > 0:
+        wx += left_dock_px
+        ww = max(PANEL_WIDTH + 200, ww - left_dock_px)
+    return (wx, wy, ww, wh)
+
+
+def detect_fixed_left_dock_px() -> int:
+    try:
+        pos = subprocess.run(
+            ["gsettings", "get", "org.gnome.shell.extensions.dash-to-dock", "dock-position"],
+            capture_output=True, text=True, timeout=2, check=False,
+        ).stdout.strip().strip("'")
+        if pos.upper() == "LEFT":
+            ih = subprocess.run(
+                ["gsettings", "get", "org.gnome.shell.extensions.dash-to-dock", "intellihide"],
+                capture_output=True, text=True, timeout=2, check=False,
+            ).stdout.strip().lower()
+            if ih != "true":
+                sz = subprocess.run(
+                    ["gsettings", "get", "org.gnome.shell.extensions.dash-to-dock", "dash-max-icon-size"],
+                    capture_output=True, text=True, timeout=2, check=False,
+                ).stdout.strip()
+                icon = int(sz) if sz.isdigit() else 48
+                return icon + 20
+    except Exception:
+        pass
+    try:
+        dump = subprocess.run(
+            ["dconf", "dump", "/org/gnome/shell/extensions/dash-to-panel/"],
+            capture_output=True, text=True, timeout=2, check=False,
+        ).stdout
+        if "'LEFT'" in dump and "intellihide=true" not in dump:
+            return 48
+    except Exception:
+        pass
+    return 0
+
+
+def query_workarea(geom: tuple[int, int, int, int], scale: int) -> tuple[int, int, int, int]:
+    nw = None
+    try:
+        out = subprocess.run(
+            ["xprop", "-root", "_NET_WORKAREA"],
+            capture_output=True, text=True, timeout=2, check=False,
+        ).stdout
+        nw = parse_net_workarea(out)
+    except Exception:
+        pass
+    left_dock = detect_fixed_left_dock_px() if nw is None or nw[0] == 0 else 0
+    return compute_workarea(nw, geom, scale, left_dock)
+
+
+def format_status_title(status: str, steps: list[dict[str, Any]], dots: int) -> tuple[str, str]:
+    st = status if status in STATE_META else "running"
+    _color, label, has_ell = STATE_META[st]
+    total = len(steps)
+    done_cnt = sum(1 for s in steps if s.get("state") == "done")
+    prog = f" · {done_cnt}/{total}" if total > 0 and st != "planning" else ""
+    ell = "." * ((dots % 3) + 1) if has_ell else ""
+    return (st, f"{label}{prog}{ell}")

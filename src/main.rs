@@ -32,7 +32,7 @@ const USAGE: &str = "usage:
   domstep mcp
   domstep snapshot <url> [--query TEXT] [--verb VERB] [--within TEXT]
   domstep run <plan.toml|plan.json> [--auto-accept] [--allow ORIGIN]... [--keep-tab] [--retries N] [--overlay] [--foreground] [--brain-summary TEXT] [--overlay-hold MS]
-  domstep overlay <tab> [--state planning|thinking|active|paused|done|confirm|stopped|clear] [--text TEXT] [--step LABEL]
+  domstep overlay [tab] [--state planning|thinking|active|paused|done|confirm|stopped|clear] [--text TEXT] [--step LABEL]
   domstep overlay --open <url> [--foreground] [--state planning] [--text TEXT] [--step LABEL]
   domstep bench <url> [--iterations N] [--query TEXT]
   domstep bench-suite --dir DIR [--shadow] [--auto-accept] [--lexical]
@@ -142,9 +142,23 @@ fn cmd_overlay(a: &Args) -> Result<(), String> {
     if !["planning", "thinking", "active", "paused", "done", "confirm", "stopped", "clear", "visual"].contains(&state) {
         return Err(format!("invalid --state `{state}`; use planning, thinking, active, paused, done, confirm, stopped, visual, or clear"));
     }
+    if a.get("open").is_none() && browse::overlay::panel::enabled() {
+        let ok = if state == "clear" {
+            browse::overlay::panel::close()
+        } else {
+            browse::overlay::panel::send_status(state, a.get("text"), a.get("step"))
+        };
+        if ok || a.positional.is_empty() {
+            print_json(&serde_json::json!({"ok": ok, "panel": true, "state": state}));
+            return if ok { Ok(()) } else { Err("persistent panel unavailable".into()) };
+        }
+    }
     let mut client = BrowseClient::spawn().map_err(|e| e.to_string())?;
     let (tab, opened_url) = if let Some(url) = a.get("open") {
         let fg = a.has("foreground");
+        if browse::overlay::panel::enabled() {
+            let _ = browse::overlay::panel::send_status(state, a.get("text"), a.get("step"));
+        }
         let desktop = fg.then(desktop::gnome::GnomeDesktop::from_env).flatten();
         let before: std::collections::HashSet<u64> = desktop
             .as_ref()

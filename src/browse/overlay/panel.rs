@@ -1,0 +1,292 @@
+use super::{ControlPoll, OverlayState};
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+const CONNECT_WAIT_MS: u64 = 1_500;
+const IO_TIMEOUT: Duration = Duration::from_millis(800);
+
+pub fn sock_path() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("DOMSTEP_PANEL_SOCK") {
+        let trimmed = p.trim();
+        if !trimmed.is_empty() {
+            return Some(PathBuf::from(trimmed));
+        }
+    }
+    let dir = std::env::var("XDG_RUNTIME_DIR").ok()?;
+    if dir.trim().is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(dir).join("domstep").join("panel.sock"))
+}
+
+pub fn enabled() -> bool {
+    if cfg!(test) {
+        return false;
+    }
+    if std::env::var("DOMSTEP_PANEL").ok().as_deref() == Some("0") {
+        return false;
+    }
+    let has_display = std::env::var("DISPLAY").is_ok_and(|v| !v.is_empty())
+        || std::env::var("WAYLAND_DISPLAY").is_ok_and(|v| !v.is_empty());
+    has_display && sock_path().is_some()
+}
+
+fn find_panel_bin() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("DOMSTEP_PANEL_BIN") {
+        let path = PathBuf::from(p.trim());
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    if let Ok(path_var) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let cand = dir.join("domstep-panel");
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        for cand in [dir.join("domstep-panel"), dir.join("../panel/domstep_panel.py")] {
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    let repo_cand = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("panel/domstep_panel.py");
+    repo_cand.is_file().then_some(repo_cand)
+}
+
+fn exchange(path: &Path, req: &Value) -> Result<Value, String> {
+    let mut stream = UnixStream::connect(path).map_err(|e| e.to_string())?;
+    let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+    let mut line = serde_json::to_string(req).map_err(|e| e.to_string())?;
+    line.push('\n');
+    stream.write_all(line.as_bytes()).map_err(|e| e.to_string())?;
+    let mut reader = BufReader::new(stream);
+    let mut resp = String::new();
+    let n = reader.read_line(&mut resp).map_err(|e| e.to_string())?;
+    if n == 0 {
+        return Err("panel closed connection".into());
+    }
+    serde_json::from_str(&resp).map_err(|e| e.to_string())
+}
+
+pub fn ensure_running() -> Option<PathBuf> {
+    let path = sock_path()?;
+    if UnixStream::connect(&path).is_ok() {
+        return Some(path);
+    }
+    let bin = find_panel_bin()?;
+    let mut cmd = if bin.extension().is_some_and(|e| e == "py") {
+        let mut c = Command::new("python3");
+        c.arg(&bin);
+        c
+    } else {
+        Command::new(&bin)
+    };
+    cmd.env("GDK_BACKEND", "x11")
+        .env("DOMSTEP_PANEL_SOCK", &path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    unsafe {
+        use std::os::unix::process::CommandExt;
+        cmd.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    if cmd.spawn().is_err() {
+        return None;
+    }
+    let deadline = Instant::now() + Duration::from_millis(CONNECT_WAIT_MS);
+    while Instant::now() < deadline {
+        if UnixStream::connect(&path).is_ok() {
+            return Some(path);
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    None
+}
+
+pub fn send_state_to(path: &Path, state: &OverlayState) -> Result<(), String> {
+    let r = exchange(path, &json!({"cmd": "state", "state": state}))?;
+    if r["ok"].as_bool() == Some(true) { Ok(()) } else { Err(r["error"].as_str().unwrap_or("panel rejected state").into()) }
+}
+
+pub fn send_status_to(path: &Path, status: &str, text: Option<&str>, active_step: Option<&str>) -> Result<(), String> {
+    let r = exchange(
+        path,
+        &json!({"cmd": "status", "status": status, "llm_text": text, "active_step": active_step}),
+    )?;
+    if r["ok"].as_bool() == Some(true) { Ok(()) } else { Err(r["error"].as_str().unwrap_or("panel rejected status").into()) }
+}
+
+pub fn poll_from(path: &Path) -> Result<ControlPoll, String> {
+    let r = exchange(path, &json!({"cmd": "poll"}))?;
+    Ok(ControlPoll {
+        paused: r["paused"].as_bool().unwrap_or(false),
+        auto_paused: r["auto_paused"].as_bool().unwrap_or(false),
+        stopped: r["stopped"].as_bool().unwrap_or(false),
+        steer: r["steer"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from),
+        human_actions: Vec::new(),
+        idle_ms: None,
+    })
+}
+
+pub fn read_prior_trail_from(path: &Path) -> Vec<String> {
+    exchange(path, &json!({"cmd": "prior_trail"}))
+        .ok()
+        .and_then(|r| r["labels"].as_array().cloned())
+        .map(|arr| arr.into_iter().filter_map(|v| v.as_str().map(String::from)).collect())
+        .unwrap_or_default()
+}
+
+pub fn set_prior_trail_to(path: &Path, labels: &[String]) {
+    let _ = exchange(path, &json!({"cmd": "set_prior_trail", "labels": labels}));
+}
+
+pub fn clear_ctrl_on(path: &Path, reset_trail: bool) {
+    let _ = exchange(path, &json!({"cmd": "clear_ctrl", "reset_trail": reset_trail}));
+}
+
+pub fn close_on(path: &Path) -> Result<(), String> {
+    let _ = exchange(path, &json!({"cmd": "close"}))?;
+    Ok(())
+}
+
+pub fn send_state(state: &OverlayState) -> bool {
+    if !enabled() {
+        return false;
+    }
+    let Some(path) = ensure_running() else { return false };
+    send_state_to(&path, state).is_ok()
+}
+
+pub fn send_status(status: &str, text: Option<&str>, active_step: Option<&str>) -> bool {
+    if !enabled() {
+        return false;
+    }
+    if status == "clear" {
+        return close();
+    }
+    let Some(path) = ensure_running() else { return false };
+    send_status_to(&path, status, text, active_step).is_ok()
+}
+
+pub fn poll() -> Option<ControlPoll> {
+    if !enabled() {
+        return None;
+    }
+    let path = sock_path()?;
+    poll_from(&path).ok()
+}
+
+pub fn read_prior_trail() -> Option<Vec<String>> {
+    if !enabled() {
+        return None;
+    }
+    let path = sock_path()?;
+    if !path.exists() {
+        return None;
+    }
+    Some(read_prior_trail_from(&path))
+}
+
+pub fn write_prior_trail(labels: &[String]) -> bool {
+    if !enabled() {
+        return false;
+    }
+    let Some(path) = ensure_running() else { return false };
+    set_prior_trail_to(&path, labels);
+    true
+}
+
+pub fn clear_ctrl(reset_trail: bool) -> bool {
+    if !enabled() {
+        return false;
+    }
+    let Some(path) = sock_path() else { return false };
+    if !path.exists() {
+        return false;
+    }
+    clear_ctrl_on(&path, reset_trail);
+    true
+}
+
+pub fn close() -> bool {
+    if !enabled() {
+        return false;
+    }
+    let Some(path) = sock_path() else { return false };
+    if !path.exists() {
+        return true;
+    }
+    close_on(&path).is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::browse::overlay::{TrailState, TrailStep};
+    use std::os::unix::net::UnixListener;
+
+    #[test]
+    fn panel_ipc_round_trips_state_status_poll_trail_and_close() {
+        let dir = std::env::temp_dir().join(format!("domstep-panel-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("panel.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+
+        let srv = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for _ in 0..6 {
+                let (mut s, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(&s).read_line(&mut line).unwrap();
+                let req: Value = serde_json::from_str(&line).unwrap();
+                let cmd = req["cmd"].as_str().unwrap().to_string();
+                let resp = match cmd.as_str() {
+                    "poll" => json!({"ok": true, "paused": true, "auto_paused": false, "stopped": false, "steer": "try issues"}),
+                    "prior_trail" => json!({"ok": true, "labels": ["Click \"Docs\""]}),
+                    _ => json!({"ok": true}),
+                };
+                seen.push(cmd);
+                let mut out = serde_json::to_string(&resp).unwrap();
+                out.push('\n');
+                s.write_all(out.as_bytes()).unwrap();
+            }
+            seen
+        });
+
+        let state = OverlayState {
+            steps: vec![TrailStep { label: "Fill Search".into(), state: TrailState::Pending }],
+            active_index: 0,
+            status: "planning".into(),
+            llm_text: Some("checking".into()),
+            steer_error: None,
+            target_rect: None,
+            target_ref: None,
+            target_prob: None,
+        };
+        send_state_to(&sock, &state).unwrap();
+        send_status_to(&sock, "thinking", Some("low margin"), Some("Click Docs")).unwrap();
+        let p = poll_from(&sock).unwrap();
+        assert!(p.paused && !p.stopped && p.steer.as_deref() == Some("try issues"));
+        set_prior_trail_to(&sock, &["Click \"Docs\"".into()]);
+        assert_eq!(read_prior_trail_from(&sock), vec!["Click \"Docs\"".to_string()]);
+        close_on(&sock).unwrap();
+
+        assert_eq!(srv.join().unwrap(), vec!["state", "status", "poll", "set_prior_trail", "prior_trail", "close"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

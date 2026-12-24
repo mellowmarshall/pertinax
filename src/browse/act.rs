@@ -149,11 +149,21 @@ pub fn field_value(d: &mut dyn Driver, tab: &str, ref_id: &str) -> Option<String
     out.structured?.get("value")?.as_str().map(String::from)
 }
 
-pub fn type_text(d: &mut dyn Driver, tab: &str, text: &str, delay_ms: u64, timeout_ms: u64, before_url: Option<&str>) -> Readback {
-    let mut rb = readback(
-        d.call("type", json!({"tab": tab, "text": text, "delay": delay_ms, "timeout": timeout_ms}), timeout_ms),
-        before_url,
-    );
+pub fn active_field_value(d: &mut dyn Driver, tab: &str) -> Option<String> {
+    let expr = "(()=>{const e=document.activeElement;return e&&'value' in e?String(e.value||''):'';})()";
+    let out = d.call("eval", json!({"tab": tab, "expression": expr}), 2_000).ok()?;
+    if out.is_error {
+        return None;
+    }
+    out.structured?.get("value")?.as_str().map(String::from)
+}
+
+pub fn type_text(d: &mut dyn Driver, tab: &str, text: &str, delay_ms: Option<u64>, timeout_ms: u64, before_url: Option<&str>) -> Readback {
+    let mut args = json!({"tab": tab, "text": text, "timeout": timeout_ms});
+    if let Some(ms) = delay_ms.filter(|&m| m > 0) {
+        args["delay"] = json!(ms);
+    }
+    let mut rb = readback(d.call("type", args, timeout_ms), before_url);
     rb.filled = rb.ok;
     rb
 }

@@ -39,10 +39,16 @@ pub struct ControlPoll {
 }
 
 pub fn set_acting(d: &mut dyn Driver, tab: &str, acting: bool) {
+    if super::panel::enabled() {
+        return;
+    }
     let _ = d.call("eval", json!({"tab": tab, "arg": acting, "expression": ACTING_JS}), 2_000);
 }
 
 pub fn poll_control(d: &mut dyn Driver, tab: &str) -> Result<ControlPoll, String> {
+    if let Some(p) = super::panel::poll() {
+        return Ok(p);
+    }
     let out = d
         .call("eval", json!({"tab": tab, "expression": POLL_JS}), 2_000)
         .map_err(|e| e.to_string())?;
@@ -89,6 +95,9 @@ pub fn poll_control(d: &mut dyn Driver, tab: &str) -> Result<ControlPoll, String
 }
 
 pub fn read_prior_trail(d: &mut dyn Driver, tab: &str) -> Vec<String> {
+    if let Some(labels) = super::panel::read_prior_trail() {
+        return labels;
+    }
     let Ok(out) = d.call("eval", json!({"tab": tab, "expression": TRAIL_READ_JS}), 2_000) else {
         return Vec::new();
     };
@@ -110,11 +119,17 @@ pub fn read_prior_trail(d: &mut dyn Driver, tab: &str) -> Vec<String> {
 }
 
 pub fn write_prior_trail(d: &mut dyn Driver, tab: &str, labels: &[String]) {
-    let capped: Vec<&str> = labels.iter().rev().take(30).collect::<Vec<_>>().into_iter().rev().map(String::as_str).collect();
+    let capped: Vec<String> = labels.iter().rev().take(30).collect::<Vec<_>>().into_iter().rev().cloned().collect();
+    if super::panel::write_prior_trail(&capped) {
+        return;
+    }
     let _ = d.call("eval", json!({"tab": tab, "arg": capped, "expression": TRAIL_WRITE_JS}), 2_000);
 }
 
 pub fn clear_prior_trail(d: &mut dyn Driver, tab: &str) {
+    if super::panel::clear_ctrl(true) {
+        return;
+    }
     let _ = d.call("eval", json!({"tab": tab, "expression": TRAIL_CLEAR_JS}), 2_000);
 }
 
@@ -125,6 +140,13 @@ pub fn set_status(
     text: Option<&str>,
     active_step: Option<&str>,
 ) -> Result<(), String> {
+    if super::panel::enabled() {
+        let clean_text = text.map(|t| scrub_text(t, None, 280));
+        let clean_step = active_step.map(|s| scrub_text(s, None, 64));
+        if super::panel::send_status(status, clean_text.as_deref(), clean_step.as_deref()) {
+            return Ok(());
+        }
+    }
     if status == "clear" {
         let out = d.call("eval", json!({"tab": tab, "expression": CLEAR_JS}), 2_000).map_err(|e| e.to_string())?;
         if out.is_error {
