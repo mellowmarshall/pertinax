@@ -12,13 +12,13 @@ import torch
 from transformers import AutoModel, AutoTokenizer, ModernBertConfig
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from bundle_integrity import file_sha256
 from candidate_norm import default_model_dir, default_train_dir
 from listwise_model import (
     HYBRID_MODEL_NAME,
     ListwiseConfig,
     ListwiseModernBertPicker,
     apply_global_attn_override,
-    file_sha256,
     pack_batch,
     save_listwise_bundle,
 )

@@ -347,20 +347,6 @@ class TaskTree:
         idx = next((i for i, t in enumerate(items) if t["state"] in ACTIVE_STATES), None)
         return (idx + 1 if idx is not None else min(total, done_cnt + 1), total)
 
-    def active_subtask_label(self) -> str:
-        if not self.tasks or not (0 <= self.active_task_idx < len(self.tasks)):
-            return ""
-        for s in self.tasks[self.active_task_idx]["subtasks"]:
-            if s.get("state") in ACTIVE_STATES:
-                return str(s.get("label") or "")
-        return ""
-
-    def active_subtask_count(self) -> int:
-        if not self.tasks or not (0 <= self.active_task_idx < len(self.tasks)):
-            return 0
-        t = self.tasks[self.active_task_idx]
-        return len(t["subtasks"]) if t["state"] != "done" else 0
-
     def snapshot(self) -> dict[str, Any]:
         cur, total = self.progress()
         return {

@@ -21,8 +21,9 @@ from qwen_list_model import (
     FORMAT, Encoded, QwenListPicker, candidates_for, encode_prompt, is_imdb, load_qwen_list_bundle,
     merge_and_detach_lora, read_rows, row_query, save_qwen_list_bundle,
 )
+from bundle_integrity import file_sha256
 from v5_ckpt import (
-    append_metric, file_sha256, load_checkpoint, save_best_checkpoint, save_checkpoint,
+    append_metric, load_checkpoint, save_best_checkpoint, save_checkpoint,
     write_done_marker, write_pid_file, write_run_manifest,
 )
 from v5_format import compute_auroc

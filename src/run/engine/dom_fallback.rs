@@ -7,6 +7,7 @@ use crate::browse::snapshot::Snapshot;
 use crate::dom::diff::{self, Outcome, SnapshotDiff};
 use crate::grammar::step::{Expect, Step, Verb};
 use crate::ledger::redact::{origin, strip_url};
+use crate::run::deliver::sleep_interruptible_ms;
 use crate::run::escalate::Reason;
 use crate::run::report::StepCtx;
 use crate::safety::confirm;
@@ -106,22 +107,6 @@ impl DomFallbackHit {
             &self.tag
         }
     }
-}
-
-fn sleep_interruptible_ms(ms: u64) -> bool {
-    if overlay::panel::is_stopped() {
-        return true;
-    }
-    let mut left = ms;
-    while left > 0 {
-        let slice = left.min(50);
-        std::thread::sleep(std::time::Duration::from_millis(slice));
-        if overlay::panel::is_stopped() {
-            return true;
-        }
-        left -= slice;
-    }
-    false
 }
 
 fn clear_fallback_el(driver: &mut dyn act::Driver, tab: &str) {

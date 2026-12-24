@@ -7,7 +7,7 @@ use crate::desktop::gnome::DesktopWindow;
 use crate::dom::diff::{self, Outcome, SnapshotDiff};
 use crate::grammar::step::{Step, Verb};
 use crate::ledger::redact::{origin, strip_url};
-use crate::run::deliver::{self, Delivery};
+use crate::run::deliver::{self, Delivery, sleep_interruptible_ms};
 use crate::run::escalate::Reason;
 
 pub fn screen_point_for(win: &DesktopWindow, pos: ElementViewportPos) -> Option<(i64, i64)> {
@@ -44,22 +44,6 @@ pub fn pick_web_window(wins: &[DesktopWindow], web_window_id: Option<u64>) -> Op
                     || w.wm_class.to_ascii_lowercase().contains("chrome"))
         })
         .cloned()
-}
-
-fn sleep_interruptible_ms(ms: u64) -> bool {
-    if overlay::panel::is_stopped() {
-        return true;
-    }
-    let mut left = ms;
-    while left > 0 {
-        let slice = left.min(50);
-        std::thread::sleep(std::time::Duration::from_millis(slice));
-        if overlay::panel::is_stopped() {
-            return true;
-        }
-        left -= slice;
-    }
-    false
 }
 
 impl Engine<'_> {

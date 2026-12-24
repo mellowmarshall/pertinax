@@ -19,7 +19,7 @@ from candidate_norm import atomic_write_jsonl, clean_text, default_train_dir, lo
 from mind2web_dom import accessible_name, live_context, live_role, live_state_value, parse_page, rendered, serialize, text_of
 from prep_mind2web import _cand_str, _DomExtractor, _prev_hint
 from prep_mind2web_atomic import _CLICKABLE, _FILLABLE, _SELECTABLE, _atomic_query, _role_allowed
-from prep_v5_mix import _sha256_file
+from bundle_integrity import file_sha256
 from prep_v6_data import (
     ROW_KEYS, absent_audit, load_rows, norm_name, row_cands, same_when_squashed, sealed_web_hosts, similarity, web_host_unknown, words, zero_leak_audit,
 )
@@ -472,13 +472,13 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
         raise RuntimeError(f"Tier B audit failed: decoded {stats['tasks_decoded']} of {len(allow)} tasks, {audits}")
     atomic_write_jsonl(out / "v6b_tierb_train.jsonl", rows)
     atomic_write_jsonl(out / "v6b_actions_train.jsonl", actions)
-    folds = {**build_folds(source, 5, args.seed), "source": SOURCE, "source_sha256": _sha256_file(norm / SOURCE)}
+    folds = {**build_folds(source, 5, args.seed), "source": SOURCE, "source_sha256": file_sha256(norm / SOURCE)}
     (out / "v6a_folds.json").write_text(json.dumps(folds) + "\n", encoding="utf-8")
     manifest = {
         "version": "v6b", "seed": args.seed, "row_keys": list(TIERB_KEYS), "source": SOURCE, "source_sha256": folds["source_sha256"], "raw_files": {f.name: f.stat().st_size for f in files},
         "allowed_tasks": len(allow), "raw_scan": dict(stats), "distinct_targets_found": len({t[:3] for t in found}), "tierb": summarize(rows), "tierb_absent_audit": absent_audit(rows),
         "actions": summarize(actions), "teacher_out_of_sample": {"v6b_tierb_train.jsonl": True, "v6b_actions_train.jsonl": False}, "audit": audits,
-        "sha256": {n: _sha256_file(out / n) for n in ("v6b_tierb_train.jsonl", "v6b_actions_train.jsonl", "v6a_folds.json")},
+        "sha256": {n: file_sha256(out / n) for n in ("v6b_tierb_train.jsonl", "v6b_actions_train.jsonl", "v6a_folds.json")},
     }
     (out / "v6b_manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     return manifest

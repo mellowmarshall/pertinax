@@ -35,6 +35,28 @@ pub struct StepReport {
     pub attempts: Option<usize>,
 }
 
+impl StepReport {
+    pub fn empty(index: usize, step: &Step) -> Self {
+        Self {
+            index,
+            verb: step.verb.as_str(),
+            outcome: None,
+            accepted_ref: None,
+            picker: None,
+            top_p: None,
+            margin: None,
+            pick_timing: None,
+            readback: None,
+            diff: None,
+            escalation: None,
+            latency_ms: 0,
+            ledger_error: None,
+            visual: None,
+            attempts: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct RunReport {
     pub run_id: String,

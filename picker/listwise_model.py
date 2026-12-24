@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
@@ -16,14 +15,14 @@ import torch
 import torch.nn as nn
 from transformers import AutoModel, AutoTokenizer
 
+from bundle_integrity import file_sha256, valid_bundle_id
+from gpu_backend import cast_module_dtype
 from rocm_guard import preserve_rope_fp32
 
 SERIALIZER_VERSION = 1
 LISTWISE_MODEL_NAME = "ettin-400m-listwise"
 HYBRID_MODEL_NAME = "ettin-400m-hybrid"
 _HEX64_RE = re.compile(r"^[0-9a-fA-F]{64}$")
-_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
-_RESERVED_IDS = {"current", "previous", "promotions_frozen"}
 
 
 @dataclass
@@ -63,18 +62,6 @@ def apply_global_attn_override(encoder: nn.Module, every_n: int | None) -> None:
                 layer.attn.local_attention = (-1, -1) if is_full else (half_win, half_win)
 
 
-def valid_bundle_id(bundle_id: str) -> bool:
-    return bool(_ID_RE.match(bundle_id)) and bundle_id not in _RESERVED_IDS
-
-
-def file_sha256(path: Path) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
 def strip_specials(text: str, specials: tuple[str, ...]) -> str:
     out = text
     for tok in specials:
@@ -99,20 +86,7 @@ def _head_modules(model: "ListwiseModernBertPicker") -> tuple[nn.Module, ...]:
 
 
 def cast_listwise_dtype(model: "ListwiseModernBertPicker", dtype: torch.dtype) -> None:
-    head_ids = {id(p) for m in _head_modules(model) for p in m.parameters()}
-    for p in model.parameters():
-        if id(p) in head_ids:
-            if p.is_floating_point() and p.dtype != torch.float32:
-                p.data = p.data.to(torch.float32)
-        elif p.is_floating_point() and p.dtype != dtype:
-            p.data = p.data.to(dtype)
-    for name, b in model.named_buffers():
-        if name.endswith("inv_freq"):
-            if b.is_floating_point() and b.dtype != torch.float32:
-                b.data = b.data.to(torch.float32)
-            continue
-        if b.is_floating_point() and b.dtype != dtype:
-            b.data = b.data.to(dtype)
+    cast_module_dtype(model, dtype, keep_fp32_modules=_head_modules(model))
 
 
 def cast_listwise_fp16(model: "ListwiseModernBertPicker") -> None:

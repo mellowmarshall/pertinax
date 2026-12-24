@@ -87,8 +87,12 @@ pub fn poll_control(d: &mut dyn Driver, tab: &str) -> Result<ControlPoll, String
         let text = s.as_str().or_else(|| s["text"].as_str())?.trim().to_string();
         (!text.is_empty()).then_some(text)
     });
-    let human_actions = v
-        .get("human_actions")
+    let human_actions = parse_human_actions(v);
+    Ok(ControlPoll { paused, auto_paused, stopped, steer, human_actions, idle_ms, ..ControlPoll::default() })
+}
+
+pub(super) fn parse_human_actions(v: &Value) -> Vec<HumanAction> {
+    v.get("human_actions")
         .and_then(Value::as_array)
         .map(|arr| {
             arr.iter()
@@ -108,8 +112,7 @@ pub fn poll_control(d: &mut dyn Driver, tab: &str) -> Result<ControlPoll, String
                 .take(20)
                 .collect()
         })
-        .unwrap_or_default();
-    Ok(ControlPoll { paused, auto_paused, stopped, steer, human_actions, idle_ms, ..ControlPoll::default() })
+        .unwrap_or_default()
 }
 
 pub fn read_prior_trail(d: &mut dyn Driver, tab: &str) -> Vec<String> {
