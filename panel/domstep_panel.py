@@ -14,7 +14,10 @@ if __name__ == "__main__":
     os.environ.setdefault("GDK_BACKEND", "x11")
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from panel_ctrl import apply_state_cmd, clear_glib_source, handle_query_cmd, present_and_focus_entry, write_dismiss, write_stop
+from panel_ctrl import (
+    apply_state_cmd, bind_instant_button, check_all_tasks_visible, clear_glib_source,
+    handle_query_cmd, measure_panel_height, present_and_focus_entry, write_dismiss, write_stop,
+)
 from panel_ipc import PanelServer
 from panel_steps import StepListView
 from panel_layout import detail_display_text, ease_out_cubic
@@ -72,7 +75,7 @@ def run_panel(sock_path: Path) -> None:
             self.geom = (wx, wy, PANEL_WIDTH, init_h)
             self.cur_h = init_h
             self.target_h = init_h
-            self.resize_anim_id = 0
+            self.resize_anim_id = self._height_idle_id = 0
             self.anchor_xy = (wx, wy)
             self.max_panel_h = wh
 
@@ -128,6 +131,7 @@ def run_panel(sock_path: Path) -> None:
             root = self.card
 
             header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            self.header_box = header
             header.get_style_context().add_class("ds-header")
             self.pill_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
             self.pill_box.get_style_context().add_class("ds-pill")
@@ -142,9 +146,7 @@ def run_panel(sock_path: Path) -> None:
             close_btn = Gtk.Button(label="×")
             close_btn.set_tooltip_text("Close overlay")
             close_btn.get_style_context().add_class("ds-close")
-            close_btn.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
-            close_btn.connect("button-press-event", lambda _w, ev: (self.close_now(), True)[1] if ev.button == 1 else False)
-            close_btn.connect("clicked", lambda *_: self.close_now())
+            bind_instant_button(close_btn, Gdk, lambda _t: self.close_now())
             header.pack_start(self.pill_box, False, False, 0)
             header.pack_end(close_btn, False, False, 0)
             header.pack_end(self.prog_lbl, False, False, 0)
@@ -170,8 +172,8 @@ def run_panel(sock_path: Path) -> None:
             self.detail_wrap.get_style_context().add_class("ds-detail-wrap")
             detail_scroll = Gtk.ScrolledWindow()
             detail_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-            detail_scroll.set_min_content_height(46)
-            detail_scroll.set_max_content_height(46)
+            detail_scroll.set_min_content_height(68)
+            detail_scroll.set_max_content_height(68)
             detail_scroll.set_propagate_natural_height(False)
             detail_scroll.get_style_context().add_class("ds-detail-scroll")
             self.detail_lbl = Gtk.Label(label=self.tree.llm_text)
@@ -206,14 +208,10 @@ def run_panel(sock_path: Path) -> None:
             )
             send_btn = Gtk.Button(label="Send")
             send_btn.get_style_context().add_class("ds-btn-send")
-            send_btn.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
-            send_btn.connect("button-press-event", lambda _w, ev: (self.submit_steer(), True)[1] if ev.button == 1 else False)
-            send_btn.connect("clicked", lambda *_: self.submit_steer())
+            bind_instant_button(send_btn, Gdk, lambda _t: self.submit_steer())
             cancel_btn = Gtk.Button(label="Cancel")
             cancel_btn.get_style_context().add_class("ds-btn")
-            cancel_btn.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
-            cancel_btn.connect("button-press-event", lambda _w, ev: (self.close_drawer(True), True)[1] if ev.button == 1 else False)
-            cancel_btn.connect("clicked", lambda *_: self.close_drawer(True))
+            bind_instant_button(cancel_btn, Gdk, lambda _t: self.close_drawer(True))
             erow.pack_start(self.steer_entry, True, True, 0)
             erow.pack_start(send_btn, False, False, 0)
             erow.pack_start(cancel_btn, False, False, 0)
@@ -221,23 +219,18 @@ def run_panel(sock_path: Path) -> None:
             root.pack_start(self.drawer, False, False, 0)
 
             ctrls = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            self.ctrls_box = ctrls
             ctrls.get_style_context().add_class("ds-controls")
             self.steer_btn = Gtk.Button(label="Steer")
             self.steer_btn.get_style_context().add_class("ds-btn")
-            self.steer_btn.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
-            self.steer_btn.connect("button-press-event", lambda _w, ev: (self.toggle_steer(int(ev.time)), True)[1] if ev.button == 1 else False)
-            self.steer_btn.connect("clicked", lambda *_: self.toggle_steer())
+            bind_instant_button(self.steer_btn, Gdk, self.toggle_steer)
             self.pause_btn = Gtk.Button(label="Pause")
             self.pause_btn.get_style_context().add_class("ds-btn")
-            self.pause_btn.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
-            self.pause_btn.connect("button-press-event", lambda _w, ev: (self.toggle_pause(), True)[1] if ev.button == 1 else False)
-            self.pause_btn.connect("clicked", lambda *_: self.toggle_pause())
+            bind_instant_button(self.pause_btn, Gdk, lambda _t: self.toggle_pause())
             self.stop_btn = Gtk.Button(label="Stop")
             self.stop_btn.get_style_context().add_class("ds-btn")
             self.stop_btn.get_style_context().add_class("ds-btn-stop")
-            self.stop_btn.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
-            self.stop_btn.connect("button-press-event", lambda _w, ev: (self.do_stop(), True)[1] if ev.button == 1 else False)
-            self.stop_btn.connect("clicked", lambda *_: self.do_stop())
+            bind_instant_button(self.stop_btn, Gdk, lambda _t: self.do_stop())
             ctrls.pack_start(self.steer_btn, True, True, 0)
             ctrls.pack_start(self.pause_btn, True, True, 0)
             ctrls.pack_start(self.stop_btn, True, True, 0)
@@ -278,25 +271,35 @@ def run_panel(sock_path: Path) -> None:
 
             def tick() -> bool:
                 if self.quitting or self.stopped:
-                    self.resize_anim_id = 0
+                    self.resize_anim_id = self._height_idle_id = 0
                     return False
                 u = (time.monotonic() - t0) / 0.22
                 h = ease_out_cubic(start_h, self.target_h, u)
                 self.apply_fixed_size(self.anchor_xy[0], self.anchor_xy[1], h)
                 if u >= 1.0:
-                    self.resize_anim_id = 0
+                    self.resize_anim_id = self._height_idle_id = 0
                     return False
                 return True
 
             self.resize_anim_id = GLib.timeout_add(16, tick)
 
         def refresh_height(self) -> None:
-            tasks = self.tree.display_tasks()
-            h = compute_panel_height(
-                len(tasks), bool(self.tree.goal), self.steer_open,
-                self.max_panel_h, True, self.tree.active_subtask_count(),
+            h = measure_panel_height(
+                [self.header_box, self.goal_box, self.detail_wrap, self.drawer, self.ctrls_box],
+                self.step_view.task_blocks,
+                PANEL_INSET[0] + PANEL_INSET[3],
+                PANEL_WIDTH - PANEL_INSET[1] - PANEL_INSET[2],
+                self.max_panel_h,
             )
             self.animate_height_to(h)
+
+        def schedule_height_refresh(self) -> None:
+            if self._height_idle_id or self.quitting or self.stopped:
+                return
+            self._height_idle_id = GLib.idle_add(lambda: (setattr(self, "_height_idle_id", 0), self.refresh_height(), False)[2])
+
+        def all_tasks_visible(self) -> bool:
+            return check_all_tasks_visible(self.step_view.task_blocks, self.step_view.scroll, self.target_h, self.max_panel_h)
 
         def sync_goal_ui(self) -> None:
             if self.tree.goal:
@@ -319,19 +322,19 @@ def run_panel(sock_path: Path) -> None:
             detail_txt, muted = detail_display_text(self.tree)
             self.detail_lbl.set_text(detail_txt)
             dsc.add_class("ds-detail-muted") if muted else dsc.remove_class("ds-detail-muted")
-            self.detail_wrap.show_all()
             self.pause_btn.set_label("Resume" if self.paused else "Pause")
             bsc = self.pause_btn.get_style_context()
             bsc.add_class("ds-btn-paused") if self.paused else bsc.remove_class("ds-btn-paused")
             self.sync_goal_ui()
-            self.refresh_height()
+            self.schedule_height_refresh()
 
         def tick_ellipsis(self) -> bool:
             if self.quitting or self.stopped:
                 return False
             if self.tree.status in ("planning", "thinking", "visual") and not self.paused:
                 self.ell_step = (self.ell_step + 1) % 3
-                self.apply_header()
+                _st, pill, _prog = format_status_badge_from_progress(self.tree.status, *self.tree.progress(), self.ell_step)
+                self.status_lbl.set_text(pill)
             return True
 
         def track_target_window(self) -> bool:
@@ -353,10 +356,13 @@ def run_panel(sock_path: Path) -> None:
                     (int(match.get("x", 0)), int(match.get("y", 0)), int(match.get("w", 2560)), int(match.get("h", 1392))),
                     self.workarea,
                 )
+                moved = (nx, ny) != self.anchor_xy or max_h != self.max_panel_h
+                was_hidden = not self.win.get_visible()
                 self.anchor_xy, self.max_panel_h = (nx, ny), max_h
-                if not self.win.get_visible():
+                if was_hidden:
                     self.win.show()
-                self.refresh_height()
+                if moved or was_hidden:
+                    self.schedule_height_refresh()
             elif self.win.get_visible():
                 self.win.hide()
             return True
@@ -372,7 +378,7 @@ def run_panel(sock_path: Path) -> None:
         def render_steps(self) -> None:
             self.step_view.render(self.tree.display_tasks(), self.tree.active_task_idx)
             self.sync_goal_ui()
-            self.refresh_height()
+            self.schedule_height_refresh()
 
         def toggle_steer(self, ev_time: int = 0) -> None:
             if self.steer_open:
@@ -381,7 +387,7 @@ def run_panel(sock_path: Path) -> None:
             self.prev_paused, self.paused, self.auto_paused, self.steer_open = self.paused, True, False, True
             self.drawer.show_all()
             present_and_focus_entry(self.win, self.steer_entry, Gdk, GLib, ev_time)
-            self.refresh_height()
+            self.schedule_height_refresh()
             self.apply_header()
 
         def close_drawer(self, restore_pause: bool) -> None:
@@ -390,7 +396,7 @@ def run_panel(sock_path: Path) -> None:
             self.win.set_accept_focus(False)
             if restore_pause:
                 self.paused = self.prev_paused
-            self.refresh_height()
+            self.schedule_height_refresh()
             self.apply_header()
 
         def submit_steer(self) -> None:
@@ -439,6 +445,7 @@ def run_panel(sock_path: Path) -> None:
             if self.quitting:
                 return
             self.resize_anim_id = clear_glib_source(GLib, self.resize_anim_id)
+            self._height_idle_id = clear_glib_source(GLib, self._height_idle_id)
             self.stop_quit_id = clear_glib_source(GLib, self.stop_quit_id)
             write_dismiss(self.sock_path, self.session_id, self.owner_pid, self.target_window_id)
             if self.paused and (time.monotonic() - self.last_poll_ts) < 5.0:
@@ -465,6 +472,7 @@ def run_panel(sock_path: Path) -> None:
                 return False
             self.quitting = True
             self.resize_anim_id = clear_glib_source(GLib, self.resize_anim_id)
+            self._height_idle_id = clear_glib_source(GLib, self._height_idle_id)
             self.stop_quit_id = clear_glib_source(GLib, self.stop_quit_id)
             self.ell_id = clear_glib_source(GLib, self.ell_id)
             self.track_id = clear_glib_source(GLib, self.track_id)
