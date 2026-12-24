@@ -94,6 +94,10 @@ pub fn parse_windows(v: &Value) -> Vec<DesktopWindow> {
     root["windows"].as_array().map(|arr| arr.iter().filter_map(parse_window).collect()).unwrap_or_default()
 }
 
+pub fn is_chrome_window(w: &DesktopWindow) -> bool {
+    w.app_name.to_ascii_lowercase().contains("chrome") || w.wm_class.to_ascii_lowercase().contains("chrome")
+}
+
 fn match_window(wins: &[DesktopWindow], query: &str) -> Option<DesktopWindow> {
     let q = norm_app_key(query);
     if q.is_empty() {
@@ -177,21 +181,60 @@ impl GnomeDesktop {
         esc_ok || focus_ok
     }
 
-    pub fn maximize_window(&self, window_id: u64) {
-        let _ = self.activate_window(window_id);
-        std::thread::sleep(Duration::from_millis(100));
+    pub fn maximize_window(&self, window_id: u64) -> Option<DesktopWindow> {
+        if !self.activate_window(window_id).unwrap_or(false) {
+            std::thread::sleep(Duration::from_millis(80));
+            let _ = self.activate_window(window_id);
+        }
+        std::thread::sleep(Duration::from_millis(80));
         let (sw, sh) = self
             .call("get_screen_size", json!({}), CALL_TIMEOUT)
             .map(|v| (v["width"].as_i64().unwrap_or(2560), v["height"].as_i64().unwrap_or(1440)))
             .unwrap_or((2560, 1440));
-        let needs_max = self
-            .list_windows()
-            .ok()
-            .and_then(|ws| ws.into_iter().find(|w| w.window_id == window_id))
-            .is_none_or(|w| w.w < sw - 40 || w.h < sh - 120);
-        if needs_max {
+        let cur = self.list_windows().ok().and_then(|ws| ws.into_iter().find(|w| w.window_id == window_id));
+        if cur.as_ref().is_none_or(|w| w.w < sw - 40 || w.h < sh - 120) {
             let _ = self.call("press_key", json!({"window_id": window_id, "keys": "alt+f10"}), CALL_TIMEOUT);
-            std::thread::sleep(Duration::from_millis(180));
+            std::thread::sleep(Duration::from_millis(160));
+            let _ = self.activate_window(window_id);
+            return self.list_windows().ok().and_then(|ws| ws.into_iter().find(|w| w.window_id == window_id)).or(cur);
+        }
+        cur
+    }
+
+    pub fn focus_window_if_unfocused(&self, window_id: u64) -> Option<DesktopWindow> {
+        let win = self.list_windows().ok()?.into_iter().find(|w| w.window_id == window_id)?;
+        if !win.focused || win.minimized {
+            if !self.activate_window(window_id).unwrap_or(false) {
+                std::thread::sleep(Duration::from_millis(60));
+                let _ = self.activate_window(window_id);
+            }
+            return self.list_windows().ok().and_then(|ws| ws.into_iter().find(|w| w.window_id == window_id)).or(Some(win));
+        }
+        Some(win)
+    }
+
+    pub fn find_web_window(
+        &self,
+        before_chrome: &HashSet<u64>,
+        known_wid: Option<u64>,
+        tab_title: Option<&str>,
+        wait_for_new: bool,
+    ) -> Option<DesktopWindow> {
+        let title_lc = tab_title.map(str::trim).filter(|s| s.len() >= 4).map(str::to_ascii_lowercase);
+        let deadline = Instant::now() + Duration::from_millis(if wait_for_new { 1_800 } else { 120 });
+        loop {
+            if let Ok(ws) = self.list_windows() {
+                let pick = ws.iter().find(|w| is_chrome_window(w) && !before_chrome.contains(&w.window_id))
+                    .or_else(|| known_wid.and_then(|id| ws.iter().find(|w| w.window_id == id)))
+                    .or_else(|| title_lc.as_deref().and_then(|t| ws.iter().find(|w| is_chrome_window(w) && w.title.to_ascii_lowercase().contains(t))));
+                if let Some(w) = pick {
+                    return Some(w.clone());
+                }
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(if wait_for_new { 40 } else { 120 }));
         }
     }
 

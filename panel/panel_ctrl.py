@@ -208,7 +208,7 @@ def handle_query_cmd(
         ):
             panel.last_win_geom = (int(geom[0]), int(geom[1]), int(geom[2]), int(geom[3]))
             panel.schedule_height_refresh()
-        glib.idle_add(panel.track_target_window)
+        glib.idle_add(lambda: (panel.track_target_window(), False)[1])
         return {"ok": True}
     if cmd == "snapshot":
         eff = effective_state(panel)

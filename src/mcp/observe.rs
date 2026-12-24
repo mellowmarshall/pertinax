@@ -5,7 +5,6 @@ use crate::desktop::session_env;
 use crate::ledger::redact::parse_origin;
 use serde_json::{Value, json};
 use std::collections::HashSet;
-use std::time::{Duration, Instant};
 
 impl Server {
     pub(super) fn computer_observe(&mut self, args: &Value) -> Result<Value, String> {
@@ -42,7 +41,7 @@ impl Server {
 
     fn web_observe(&mut self, args: &Value, tab_arg: Option<&str>, url_arg: Option<&str>) -> Result<Value, String> {
         self.ensure_client()?;
-        let fg = args["foreground"].as_bool().unwrap_or_else(|| std::env::var("DOMSTEP_FOREGROUND").ok().as_deref() == Some("1"));
+        let fg = crate::browse::overlay::prefs::effective_foreground(args["foreground"].as_bool());
         let desktop_opt = fg.then(|| self.desktop.clone().or_else(GnomeDesktop::from_env)).flatten();
         let track_desktop = (fg && tab_arg.is_none()).then(|| desktop_opt.clone()).flatten();
         let before_chrome: HashSet<u64> = track_desktop
@@ -50,35 +49,31 @@ impl Server {
             .and_then(|d| d.list_windows().ok())
             .map(|ws| {
                 ws.into_iter()
-                    .filter(|w| w.app_name.to_ascii_lowercase().contains("chrome") || w.wm_class.to_ascii_lowercase().contains("chrome"))
+                    .filter(crate::desktop::gnome::is_chrome_window)
                     .map(|w| w.window_id)
                     .collect()
             })
             .unwrap_or_default();
         let client = self.browse.as_mut().ok_or("browse unavailable")?;
         let tab = if let Some(t) = tab_arg {
-            t.to_string()
+            let t = t.to_string();
+            if fg {
+                self.focus_web_tab(&t, fg, desktop_opt.as_ref());
+            }
+            t
         } else {
             let url = url_arg.ok_or("tab or url required")?;
             let allow = self.policy.clone().unwrap_or_default();
+            let had_group = fg && act::has_group_tab(client, "domstep");
             let (t, _u) = act::open_tab_opts(client, url, &allow, fg)?;
             if let Some(d) = track_desktop {
-                let deadline = Instant::now() + Duration::from_millis(2_000);
-                while Instant::now() < deadline {
-                    if let Ok(ws) = d.list_windows()
-                        && let Some(w) = ws.into_iter().find(|w| {
-                            !before_chrome.contains(&w.window_id)
-                                && (w.app_name.to_ascii_lowercase().contains("chrome") || w.wm_class.to_ascii_lowercase().contains("chrome"))
-                        })
-                    {
-                        self.last_web_window_id = Some(w.window_id);
-                        d.maximize_window(w.window_id);
-                        if crate::browse::overlay::panel::enabled() {
-                            crate::browse::overlay::panel::set_target_window(w.window_id, Some([w.x, w.y, w.w, w.h]));
-                        }
-                        break;
+                let title = act::tab_title(client, &t);
+                if let Some(found) = d.find_web_window(&before_chrome, self.last_web_window_id, title.as_deref(), !had_group) {
+                    let w = d.maximize_window(found.window_id).unwrap_or(found);
+                    self.last_web_window_id = Some(w.window_id);
+                    if crate::browse::overlay::panel::enabled() {
+                        crate::browse::overlay::panel::set_target_window(w.window_id, Some([w.x, w.y, w.w, w.h]));
                     }
-                    std::thread::sleep(Duration::from_millis(40));
                 }
             }
             t

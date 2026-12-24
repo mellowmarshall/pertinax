@@ -55,6 +55,19 @@ pub fn prefs_path() -> Option<PathBuf> {
         .map(|h| PathBuf::from(h.trim()).join(".config").join("domstep").join("prefs.json"))
 }
 
+pub fn effective_foreground(explicit: Option<bool>) -> bool {
+    if let Some(v) = explicit {
+        return v;
+    }
+    match load().focus_mode {
+        FocusMode::Background => false,
+        FocusMode::Focus => {
+            std::env::var("DOMSTEP_FOREGROUND").ok().as_deref() == Some("1")
+                || prefs_path().is_some()
+        }
+    }
+}
+
 pub fn load() -> UserPrefs {
     let Some(path) = prefs_path() else {
         return UserPrefs::default();
@@ -110,6 +123,11 @@ mod tests {
         std::fs::write(&path, r#"{"full_auto":false,"dock_side":"bogus"}"#).unwrap();
         let norm = load();
         assert!(!norm.full_auto && norm.dock_side == "left");
+        assert!(!effective_foreground(Some(false)));
+        assert!(effective_foreground(Some(true)));
+        assert!(effective_foreground(None));
+        save(&UserPrefs { focus_mode: FocusMode::Background, ..want }).unwrap();
+        assert!(!effective_foreground(None));
         unsafe { std::env::remove_var("DOMSTEP_PREFS_PATH"); }
         let _ = std::fs::remove_dir_all(&dir);
     }

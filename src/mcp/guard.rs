@@ -47,8 +47,40 @@ impl Server {
         panel::rotate_session();
         if clear_window {
             self.last_web_window_id = None;
+        } else {
+            crate::browse::overlay::latch::set_window_id(self.last_web_window_id);
         }
         self.last_goal = goal.map(String::from);
+    }
+
+    pub(super) fn focus_web_tab(
+        &mut self,
+        tab: &str,
+        fg: bool,
+        desktop_opt: Option<&crate::desktop::gnome::GnomeDesktop>,
+    ) {
+        if !fg {
+            return;
+        }
+        let Some(d) = desktop_opt
+            .cloned()
+            .or_else(|| self.desktop.clone())
+            .or_else(crate::desktop::gnome::GnomeDesktop::from_env)
+        else {
+            return;
+        };
+        let wid = self.last_web_window_id.or_else(|| {
+            let title = self.browse.as_mut().and_then(|c| act::tab_title(c, tab));
+            d.find_web_window(&std::collections::HashSet::new(), None, title.as_deref(), false)
+                .map(|w| w.window_id)
+        });
+        if let Some(wid) = wid {
+            let w = d.focus_window_if_unfocused(wid);
+            self.last_web_window_id = Some(wid);
+            if panel::enabled() {
+                panel::set_target_window(wid, w.map(|win| [win.x, win.y, win.w, win.h]));
+            }
+        }
     }
 
     pub(super) fn wait_for_panel_resume(&mut self, tab: Option<&str>, timeout_ms: u64, clear_on_timeout: bool) -> Result<Value, String> {

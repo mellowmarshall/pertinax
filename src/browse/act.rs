@@ -61,7 +61,7 @@ pub fn open_tab(d: &mut dyn Driver, url: &str, allow: &[String]) -> Result<(Stri
     open_tab_opts(d, url, allow, false)
 }
 
-fn has_group_tab(d: &mut dyn Driver, group: &str) -> bool {
+pub fn has_group_tab(d: &mut dyn Driver, group: &str) -> bool {
     let Ok(out) = d.call("tabs", json!({"action": "list", "group": group}), 3_000) else {
         return false;
     };
@@ -72,6 +72,23 @@ fn has_group_tab(d: &mut dyn Driver, group: &str) -> bool {
             .and_then(|s| s.get("tabs"))
             .and_then(Value::as_array)
             .is_some_and(|a| !a.is_empty())
+}
+
+pub fn tab_title(d: &mut dyn Driver, tab: &str) -> Option<String> {
+    let out = d.call("tabs", json!({"action": "list"}), 3_000).ok()?;
+    if out.is_error {
+        return None;
+    }
+    out.structured
+        .as_ref()?
+        .get("tabs")?
+        .as_array()?
+        .iter()
+        .find(|t| tab_id_str(&t["tab"]).as_deref() == Some(tab))
+        .and_then(|t| t["title"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
 }
 
 pub fn open_tab_opts(d: &mut dyn Driver, url: &str, allow: &[String], keep_visible: bool) -> Result<(String, String), String> {
