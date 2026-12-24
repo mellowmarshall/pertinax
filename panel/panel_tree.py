@@ -28,6 +28,11 @@ def _freeze_task(task: dict[str, Any], now: float) -> None:
     if st_ts is not None:
         task["elapsed_s"] = round(max(0.0, now - float(st_ts)), 1)
         task["started_ts"] = None
+    state = task.get("state")
+    if state in TERMINAL_STATES:
+        for sub in task.get("subtasks") or []:
+            if sub.get("state") in ACTIVE_STATES and sub.get("state") not in (*TERMINAL_STATES, "stopped"):
+                sub["state"] = state
 
 
 def _ensure_task_started(task: dict[str, Any], now: float) -> None:
@@ -183,6 +188,9 @@ class TaskTree:
         if matches:
             subs[matches[0]:matches[-1] + 1] = rows
         else:
+            for sub in subs:
+                if sub.get("state") in ACTIVE_STATES and sub.get("state") not in (*TERMINAL_STATES, "stopped"):
+                    sub["state"] = "failed"
             subs.extend(rows)
 
     def apply_run_state(

@@ -512,6 +512,39 @@ class TestDomstepPanel(unittest.TestCase):
             self.assertEqual((p.hovering, p.hover_expanded, p._leave_timer_id), (False, False, 0))
             self.assertEqual(sync_mock.call_count, 2)
 
+    def test_stale_active_subtasks_settle_on_retry_and_completion(self):
+        from panel_tree import ACTIVE_STATES, TERMINAL_STATES
+
+        tree = TaskTree()
+        tree.apply_plan("USPS quote", ["Select service", "Verify"])
+        tree.apply_plan(None, None, active_task="Select service")
+        tree.apply_run_state(
+            "r1",
+            [{"label": 'Click "Normal Delivery Time"', "state": "thinking"}],
+            0,
+            "thinking",
+            "low score",
+            task="Select service",
+        )
+        tree.apply_run_state(
+            "r2",
+            [{"label": 'Click "Normal Delivery Time"', "state": "done"}],
+            0,
+            "done",
+            "",
+            task="Select service",
+        )
+        self.assertEqual(tree.tasks[0]["subtasks"][0]["state"], "failed")
+        self.assertEqual(tree.tasks[0]["subtasks"][1]["state"], "done")
+
+        # Directly verify _freeze_task settles lingering active subtask on completion
+        tree.tasks[0]["subtasks"].append({"run_id": "r3", "label": "Confirm option", "state": "thinking"})
+        tree.apply_status("done", "")
+        in_flight = tuple(st for st in ACTIVE_STATES if st not in (*TERMINAL_STATES, "stopped"))
+        self.assertFalse(any(s["state"] in in_flight for s in tree.tasks[0]["subtasks"]))
+        self.assertEqual(tree.tasks[0]["subtasks"][0]["state"], "failed")
+        self.assertEqual(tree.tasks[0]["subtasks"][2]["state"], "done")
+
 
 if __name__ == "__main__":
     unittest.main()
