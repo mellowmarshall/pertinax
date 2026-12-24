@@ -9,7 +9,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-PANEL_WIDTH = 320
+PANEL_WIDTH = 288
 MAX_PRIOR_TRAIL = 30
 STATE_META = {
     "planning": ("#7DD3FC", "Planning", True),
@@ -294,6 +294,20 @@ def should_auto_quit(
     if not paused and idle_sec >= 60.0:
         return True
     return False
+
+
+def merge_live_and_upcoming(
+    live_steps: list[dict[str, Any]],
+    upcoming: list[str],
+) -> list[dict[str, Any]]:
+    merged = [dict(s) for s in live_steps]
+    seen = {str(s.get("label") or "").strip().lower() for s in merged}
+    for lbl in upcoming:
+        clean = str(lbl).strip()
+        if clean and clean.lower() not in seen:
+            merged.append({"label": clean, "state": "pending"})
+            seen.add(clean.lower())
+    return merged
 
 
 def list_windows_dbus(proxy: Any = None) -> tuple[Any, list[dict[str, Any]] | None]:

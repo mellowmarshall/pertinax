@@ -41,6 +41,8 @@ const HITS: &str = "(e)=>(e.ownerDocument.defaultView||window).__domstepHits||0"
 
 const ACTIVATE: &str = concat!("(e)=>{if(!e.isConnected)return 'not_actionable';", actionable_js!(), "if(!(visible&&enabled&&uncovered))return 'not_actionable';e.click();return 'done'}");
 
+const ACTIVE_FILL_MATCH: &str = "(_,v)=>{const e=document.activeElement;if(!e||!(e instanceof HTMLInputElement||e instanceof HTMLTextAreaElement))return false;const n=s=>String(s).toLowerCase().replace(/[^\\p{L}\\p{N}]/gu,'');return e.value===v||n(e.value)===n(v);}";
+
 const FILL_CHECK: &str = "(e,v)=>{const W=e.ownerDocument.defaultView||window,inp=e instanceof W.HTMLInputElement,ta=e instanceof W.HTMLTextAreaElement;if(!inp&&!ta)return 'ok';const n=s=>String(s).toLowerCase().replace(/[^\\p{L}\\p{N}]/gu,'');if(e.value===v||n(e.value)===n(v))return 'ok';const ae=W.document.activeElement;if(ae&&(ae instanceof W.HTMLInputElement||ae instanceof W.HTMLTextAreaElement)&&(ae.value===v||n(ae.value)===n(v)))return 'ok';const d=Object.getOwnPropertyDescriptor(inp?W.HTMLInputElement.prototype:W.HTMLTextAreaElement.prototype,'value');if(!d||!d.set||e.disabled||e.readOnly||!e.isConnected)return 'fail';e.focus();d.set.call(e,v);e.dispatchEvent(new Event('input',{bubbles:true,composed:true}));e.dispatchEvent(new Event('change',{bubbles:true}));return e.value===v?'set':'fail'}";
 
 const FILLABLE: &[&str] = &["textbox", "searchbox", "spinbutton"];
@@ -64,7 +66,7 @@ impl ClickProbe {
 }
 
 fn eval(d: &mut dyn Driver, tab: &str, ref_id: Option<&str>, expr: &str, arg: Option<&str>) -> Option<Value> {
-    let mut args = json!({"tab": tab, "expression": expr});
+    let mut args = json!({"tab": tab, "expression": expr, "timeout": 1_500});
     if let Some(r) = ref_id {
         args["ref"] = json!(r);
     }
@@ -139,6 +141,9 @@ pub enum FillCheck {
 
 pub fn verify_fill(d: &mut dyn Driver, tab: &str, ref_id: &str, role: &str, value: &str) -> FillCheck {
     if !fillable(role) {
+        return FillCheck::Held;
+    }
+    if eval(d, tab, None, ACTIVE_FILL_MATCH, Some(value)).as_ref().and_then(Value::as_bool) == Some(true) {
         return FillCheck::Held;
     }
     match eval(d, tab, Some(ref_id), FILL_CHECK, Some(value)).as_ref().and_then(Value::as_str) {
