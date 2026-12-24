@@ -122,29 +122,97 @@ impl Engine<'_> {
         }
     }
 
+    fn is_blank_url(url: Option<&str>) -> bool {
+        matches!(url.map(str::trim), None | Some("") | Some("about:blank"))
+    }
+
+    fn resolve_new_tab(&mut self, job: &Delivery<'_>, before_url: Option<&str>, rb: &mut Readback) {
+        if !rb.ok || rb.new_tabs == 0 || rb.user_stopped || rb.dialog.is_some() || rb.challenge.is_some() {
+            return;
+        }
+        let children = act::list_child_tabs(self.driver, &self.tab);
+        if rb.opened_tabs.is_empty() && !children.is_empty() {
+            let skip = children.len().saturating_sub(rb.new_tabs);
+            rb.opened_tabs = children.into_iter().skip(skip).collect();
+        } else if !children.is_empty() {
+            for opened in &mut rb.opened_tabs {
+                if Self::is_blank_url(opened.url.as_deref())
+                    && let Some(matched) = children.iter().find(|c| c.tab == opened.tab)
+                    && !Self::is_blank_url(matched.url.as_deref())
+                {
+                    opened.url = matched.url.clone();
+                }
+            }
+        }
+        if rb.opened_tabs.len() == 1 && Self::is_blank_url(rb.opened_tabs[0].url.as_deref()) {
+            let tid = rb.opened_tabs[0].tab.clone();
+            act::wait_load(self.driver, &tid, 3_000);
+            if let Some(u) = act::current_url(self.driver, &tid) {
+                rb.opened_tabs[0].url = Some(u);
+            }
+        }
+        if job.verb == Verb::Click
+            && self.mode() == crate::pick::gate::Mode::AutoAccept
+            && rb.new_tabs == 1
+            && rb.opened_tabs.len() == 1
+        {
+            let child = rb.opened_tabs[0].clone();
+            if !Self::is_blank_url(child.url.as_deref())
+                && self.click_nav_allowed(job.verb, before_url, child.url.as_deref())
+            {
+                self.tab = child.tab;
+                self.url = child.url.clone();
+                rb.new_tabs = 0;
+                rb.url = child.url;
+                rb.url_changed = true;
+                rb.navigated = true;
+                rb.activation = Some("follow_new_tab");
+                return;
+            }
+        }
+        if !rb.opened_tabs.is_empty() {
+            let summary = rb
+                .opened_tabs
+                .iter()
+                .map(|t| match t.url.as_deref() {
+                    Some(u) if !u.is_empty() => format!("{} ({})", t.tab, strip_url(u)),
+                    _ => t.tab.clone(),
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            rb.error = Some(format!("opened tabs: {summary}"));
+        }
+    }
+
     pub(super) fn deliver_with_popup_retry(&mut self, job: &Delivery<'_>, before_url: Option<&str>) -> Readback {
-        if let Some(rb) = self.try_label_click(job, false) {
+        if let Some(mut rb) = self.try_label_click(job, false) {
+            self.resolve_new_tab(job, before_url, &mut rb);
             return rb;
         }
-        let rb = deliver::send(self.driver, &self.tab, job, before_url);
+        let mut rb = deliver::send(self.driver, &self.tab, job, before_url);
         if !rb.ok
             && rb.error.as_deref().is_some_and(session_env::is_extension_popup_err)
             && self.try_dismiss_extension_popup()
         {
-            let rb2 = deliver::send(self.driver, &self.tab, job, before_url);
+            let mut rb2 = deliver::send(self.driver, &self.tab, job, before_url);
             if rb2.ok || rb2.user_stopped || rb2.dialog.is_some() || rb2.challenge.is_some() {
+                self.resolve_new_tab(job, before_url, &mut rb2);
                 return rb2;
             }
-            return self.try_label_click(job, true).unwrap_or(rb2);
+            let mut final_rb = self.try_label_click(job, true).unwrap_or(rb2);
+            self.resolve_new_tab(job, before_url, &mut final_rb);
+            return final_rb;
         }
         if !rb.ok
             && !rb.user_stopped
             && rb.dialog.is_none()
             && rb.challenge.is_none()
-            && let Some(lrb) = self.try_label_click(job, true)
+            && let Some(mut lrb) = self.try_label_click(job, true)
         {
+            self.resolve_new_tab(job, before_url, &mut lrb);
             return lrb;
         }
+        self.resolve_new_tab(job, before_url, &mut rb);
         rb
     }
 

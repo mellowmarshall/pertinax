@@ -15,6 +15,13 @@ impl Driver for BrowseClient {
     }
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct OpenedTab {
+    pub tab: String,
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "stripped_url")]
+    pub url: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Readback {
@@ -26,6 +33,8 @@ pub struct Readback {
     #[serde(serialize_with = "untrusted_opt")]
     pub dialog: Option<String>,
     pub new_tabs: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub opened_tabs: Vec<OpenedTab>,
     #[serde(serialize_with = "untrusted_opt")]
     pub challenge: Option<String>,
     pub filled: bool,
@@ -96,6 +105,59 @@ pub fn navigate_tab(d: &mut dyn Driver, tab: &str, url: &str) -> Result<String, 
 
 pub fn close_tab(d: &mut dyn Driver, tab: &str) {
     let _ = d.call("tabs", json!({"action": "close", "tab": tab}), 5_000);
+}
+
+fn tab_id_str(v: &Value) -> Option<String> {
+    match v {
+        Value::Number(n) => Some(n.to_string()),
+        Value::String(s) if !s.trim().is_empty() => Some(s.clone()),
+        _ => None,
+    }
+}
+
+fn parse_opened_tabs(v: &Value) -> (usize, Vec<OpenedTab>) {
+    match v {
+        Value::Array(a) => {
+            let tabs = a
+                .iter()
+                .filter_map(|item| match item {
+                    Value::Number(_) | Value::String(_) => tab_id_str(item).map(|tab| OpenedTab { tab, url: None }),
+                    Value::Object(o) => {
+                        let tab = o.get("tab").and_then(tab_id_str)?;
+                        let url = o.get("url").and_then(Value::as_str).map(String::from);
+                        Some(OpenedTab { tab, url })
+                    }
+                    _ => None,
+                })
+                .collect();
+            (a.len(), tabs)
+        }
+        Value::Number(n) => (n.as_u64().unwrap_or(0) as usize, Vec::new()),
+        _ => (0, Vec::new()),
+    }
+}
+
+pub fn list_child_tabs(d: &mut dyn Driver, opener_tab: &str) -> Vec<OpenedTab> {
+    let Ok(out) = d.call("tabs", json!({"action": "list", "group": "domstep"}), 5_000) else {
+        return Vec::new();
+    };
+    if out.is_error {
+        return Vec::new();
+    }
+    let Some(arr) = out.structured.as_ref().and_then(|s| s.get("tabs")).and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|item| {
+            let opener = item.get("opener").and_then(tab_id_str)?;
+            if opener != opener_tab {
+                return None;
+            }
+            let tab = item.get("tab").and_then(tab_id_str)?;
+            let url = item.get("url").and_then(Value::as_str).map(String::from);
+            Some(OpenedTab { tab, url })
+        })
+        .collect()
 }
 
 pub fn snapshot(d: &mut dyn Driver, tab: &str) -> Result<(Snapshot, String), String> {
@@ -317,17 +379,15 @@ pub fn readback(res: Result<ToolOutput, ClientError>, before_url: Option<&str>) 
     let url = s["url"].as_str().map(String::from);
     let url_changed = s["urlChanged"].as_bool().unwrap_or(false)
         || matches!((before_url, url.as_deref()), (Some(b), Some(a)) if b != a);
+    let (new_tabs, opened_tabs) = parse_opened_tabs(&s["newTabs"]);
     Readback {
         ok: true,
         url,
         url_changed,
         navigated: s["navigated"].as_bool().unwrap_or(false),
         dialog: flag_text(&s["dialog"]),
-        new_tabs: match &s["newTabs"] {
-            Value::Array(a) => a.len(),
-            Value::Number(n) => n.as_u64().unwrap_or(0) as usize,
-            _ => 0,
-        },
+        new_tabs,
+        opened_tabs,
         challenge: flag_text(&s["challenge"]),
         filled: s["filled"].as_array().is_some_and(|a| !a.is_empty()),
         selected: s["selected"]
@@ -393,73 +453,4 @@ pub fn active_field_meta(d: &mut dyn Driver, tab: &str) -> Option<FieldMeta> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn ok(s: Value) -> Result<ToolOutput, ClientError> {
-        Ok(ToolOutput { text: String::new(), structured: Some(s), is_error: false })
-    }
-
-    #[test]
-    fn readback_from_real_fill_shape_hides_nothing_but_flags_fill() {
-        let rb = readback(ok(json!({"filled": [{"target": "textbox \"Card holder\" (e3)", "value": "Ada"}], "url": "http://h/x?token=t0k"})), Some("http://h/x?token=t0k"));
-        assert!(rb.ok && rb.filled && !rb.url_changed);
-        let out = serde_json::to_string(&rb).unwrap();
-        assert!(!out.contains("Ada") && !out.contains("t0k"), "{out}");
-        let rb = readback(Ok(ToolOutput { text: "Navigation to https://h/p?sid=zz9 failed".into(), structured: None, is_error: true }), None);
-        let out = serde_json::to_string(&rb).unwrap();
-        assert!(out.contains(r#""error":{"untrusted":"Navigation to https://h/p failed"}"#), "{out}");
-        let rb = readback(ok(json!({"url": "http://h/x", "dialog": {"type": "confirm"}})), None);
-        assert!(serde_json::to_string(&rb).unwrap().contains(r#""dialog":{"untrusted":"confirm"}"#));
-    }
-
-    #[test]
-    fn readback_detects_dialog_newtab_challenge_and_nav() {
-        let rb = readback(ok(json!({"url": "http://h/y", "dialog": {"type": "confirm", "message": "x"}, "newTabs": [1], "challenge": "captcha"})), Some("http://h/x"));
-        assert_eq!(rb.dialog.as_deref(), Some("confirm"));
-        assert_eq!(rb.new_tabs, 1);
-        assert_eq!(rb.challenge.as_deref(), Some("captcha"));
-        assert!(rb.url_changed);
-    }
-
-    #[test]
-    fn readback_classifies_tool_errors() {
-        let rb = readback(Ok(ToolOutput { text: "Timeout 3000ms exceeded".into(), structured: None, is_error: true }), None);
-        assert!(rb.timed_out && !rb.ok);
-        let rb = readback(Err(ClientError::Timeout), None);
-        assert!(rb.timed_out);
-    }
-
-    struct CaptureDriver(Option<Value>);
-    impl Driver for CaptureDriver {
-        fn call(&mut self, _tool: &str, args: Value, _timeout_ms: u64) -> Result<ToolOutput, ClientError> {
-            self.0 = Some(args);
-            Ok(ToolOutput { text: String::new(), structured: Some(json!({"tab": "7", "url": "https://httpbin.org/"})), is_error: false })
-        }
-    }
-
-    #[test]
-    fn open_tab_filters_desktop_and_star_origins() {
-        let mut d = CaptureDriver(None);
-        open_tab_opts(&mut d, "https://httpbin.org/", &["https://httpbin.org".into(), "app://org.gnome.calculator".into()], false).unwrap();
-        assert_eq!(d.0.unwrap()["allowedOrigins"], json!(["https://httpbin.org"]));
-        let mut d2 = CaptureDriver(None);
-        open_tab_opts(&mut d2, "https://httpbin.org/", &["*".into(), "app://gnome-calculator".into()], true).unwrap();
-        let captured = d2.0.unwrap();
-        assert!(captured.get("allowedOrigins").is_none());
-        assert_eq!(captured["keepVisible"], json!(true));
-        assert_eq!(captured["newWindow"], json!(true));
-    }
-
-    #[test]
-    fn navigate_tab_reuses_existing_tab_without_new_window() {
-        let mut d = CaptureDriver(None);
-        let final_url = navigate_tab(&mut d, "7", "https://docs.python.org/3/").unwrap();
-        assert_eq!(final_url, "https://httpbin.org/");
-        let captured = d.0.unwrap();
-        assert_eq!(captured["tab"], json!("7"));
-        assert_eq!(captured["url"], json!("https://docs.python.org/3/"));
-        assert_eq!(captured["waitUntil"], json!("settle"));
-        assert!(captured.get("newWindow").is_none());
-    }
-}
+mod tests;
