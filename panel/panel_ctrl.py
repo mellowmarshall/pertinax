@@ -244,6 +244,10 @@ def apply_state_cmd(panel: Any, cmd: Any, req: dict[str, Any]) -> dict[str, Any]
         panel.tree.apply_status(st_name, req.get("llm_text"), req.get("active_step"))
         if st_name == "paused" and not panel.stopped:
             panel.paused = True
+    elif cmd == "unpause":
+        if not panel.stopped and not panel.steer_open:
+            panel.paused = panel.auto_paused = False
+            panel.tree.clear_paused(req.get("llm_text"))
     elif cmd == "clear_ctrl":
         req_sid = str(req.get("session_id") or "").strip()
         if panel.stopped and (not req_sid or req_sid == panel.session_id):

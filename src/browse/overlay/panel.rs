@@ -252,6 +252,17 @@ pub fn write_prior_trail(labels: &[String]) -> bool {
     true
 }
 
+pub fn clear_pause(text: Option<&str>) -> bool {
+    if !enabled() || is_stopped() || is_dismissed() {
+        return false;
+    }
+    let Some(path) = sock_path() else { return false };
+    if !path.exists() {
+        return false;
+    }
+    exchange(&path, &json!({"cmd": "unpause", "llm_text": text})).is_ok()
+}
+
 pub fn clear_ctrl(reset_trail: bool) -> bool {
     if !enabled() {
         return false;

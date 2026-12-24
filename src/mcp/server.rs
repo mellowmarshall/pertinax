@@ -308,7 +308,7 @@ impl Server {
             return Err("tab required when native panel is unavailable".into());
         };
         if state == "paused" && args["wait_for_resume"].as_bool().unwrap_or(true) && crate::browse::overlay::panel::enabled() {
-            return self.wait_for_panel_resume(tab, args["timeout_ms"].as_u64().unwrap_or(super::guard::DEFAULT_PAUSE_WAIT_MS));
+            return self.wait_for_panel_resume(tab, args["timeout_ms"].as_u64().unwrap_or(super::guard::DEFAULT_PAUSE_WAIT_MS), true);
         }
         super::guard::attach_steer(&mut resp, steer);
         Ok(resp)

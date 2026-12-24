@@ -339,6 +339,27 @@ class TestDomstepPanel(unittest.TestCase):
         self.assertGreaterEqual(h, 740)
         self.assertLessEqual(h, int(1392 * 0.88))
 
+    def test_unpause_cmd_clears_pause_unless_steer_open_or_stopped(self):
+        import panel_ctrl
+
+        class P:
+            def __init__(self, paused, steer_open, stopped):
+                self.paused, self.auto_paused, self.steer_open, self.stopped = paused, paused, steer_open, stopped
+                self.tree = TaskTree()
+                self.tree.status = "paused"
+
+        p = P(True, False, False)
+        self.assertIsNone(panel_ctrl.apply_state_cmd(p, "unpause", {"llm_text": "Pause timed out — continuing"}))
+        self.assertEqual((p.paused, p.auto_paused, p.tree.status, p.tree.llm_text), (False, False, "thinking", "Pause timed out — continuing"))
+
+        p_steer = P(True, True, False)
+        self.assertIsNone(panel_ctrl.apply_state_cmd(p_steer, "unpause", {"llm_text": "x"}))
+        self.assertTrue(p_steer.paused)
+
+        p_stop = P(True, False, True)
+        self.assertIsNone(panel_ctrl.apply_state_cmd(p_stop, "unpause", {"llm_text": "x"}))
+        self.assertTrue(p_stop.paused)
+
 
 if __name__ == "__main__":
     unittest.main()

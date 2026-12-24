@@ -51,7 +51,7 @@ impl Server {
         self.last_goal = goal.map(String::from);
     }
 
-    pub(super) fn wait_for_panel_resume(&mut self, tab: Option<&str>, timeout_ms: u64) -> Result<Value, String> {
+    pub(super) fn wait_for_panel_resume(&mut self, tab: Option<&str>, timeout_ms: u64, clear_on_timeout: bool) -> Result<Value, String> {
         let start_url = tab.and_then(|t| self.browse.as_mut().and_then(|c| act::current_url(c, t)));
         let deadline = Instant::now() + Duration::from_millis(timeout_ms.clamp(1_000, MAX_PAUSE_WAIT_MS));
         while Instant::now() < deadline {
@@ -97,7 +97,16 @@ impl Server {
             }
             std::thread::sleep(PAUSE_POLL_INTERVAL);
         }
-        Ok(json!({"ok": true, "tab": tab, "state": "paused", "resumed": false, "timed_out": true}))
+        if clear_on_timeout {
+            panel::clear_pause(Some("Pause timed out — continuing"));
+        }
+        Ok(json!({
+            "ok": true,
+            "tab": tab,
+            "state": if clear_on_timeout { "thinking" } else { "paused" },
+            "resumed": false,
+            "timed_out": true,
+        }))
     }
 
     pub(super) fn check_panel_pause_or_steer(&mut self, tab: Option<&str>) -> Result<Option<String>, String> {
@@ -114,7 +123,7 @@ impl Server {
             return Ok(Some(text));
         }
         if poll.paused {
-            let r = self.wait_for_panel_resume(tab, DEFAULT_PAUSE_WAIT_MS)?;
+            let r = self.wait_for_panel_resume(tab, DEFAULT_PAUSE_WAIT_MS, false)?;
             return Ok(r["user_steer"].as_str().map(String::from));
         }
         Ok(None)
