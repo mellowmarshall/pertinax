@@ -72,15 +72,27 @@ fn activation_outcomes_are_distinct_and_dialog_text_is_scrubbed() {
 
 #[test]
 fn fill_value_travels_as_arg_never_in_source() {
-    let mut d = fake(vec![json!(true), json!(false), json!("set"), json!(false), json!("fail"), json!(false), json!("ok")]);
+    let mut d = fake(vec![
+        json!("ok"),
+        json!("set"),
+        json!("fail"),
+        json!({"err": "detached"}),
+        json!(true),
+        json!({"err": "detached"}),
+        json!(false),
+        json!("ok"),
+    ]);
     assert_eq!(verify_fill(&mut d, "1", "e5", "textbox", "s3cr3t\"x"), FillCheck::Held);
-    assert!(d.calls[0].get("ref").is_none(), "activeElement match skips stale ref");
+    assert_eq!(d.calls[0]["ref"], "e5", "target ref is checked before activeElement");
     assert_eq!(verify_fill(&mut d, "1", "e5", "textbox", "x"), FillCheck::Set);
     assert_eq!(verify_fill(&mut d, "1", "e5", "searchbox", "x"), FillCheck::Failed);
+    assert_eq!(verify_fill(&mut d, "1", "e5", "textbox", "x"), FillCheck::Held);
+    assert!(d.calls[4].get("ref").is_none(), "activeElement fallback runs only when ref eval fails");
+    assert_eq!(verify_fill(&mut d, "1", "e5", "textbox", "x"), FillCheck::Failed);
     assert_eq!(verify_fill(&mut d, "1", "e5", "textbox", "4111111111111111"), FillCheck::Held);
     assert_eq!(verify_fill(&mut d, "1", "e5", "combobox", "x"), FillCheck::Held);
     assert_eq!(d.calls[0]["arg"], "s3cr3t\"x");
-    assert_eq!(d.calls[1]["timeout"], json!(1_500));
+    assert_eq!(d.calls[0]["timeout"], json!(1_500));
     assert!(d.calls.iter().all(|c| !c["expression"].as_str().unwrap().contains("s3cr3t")));
     for needle in ["HTMLInputElement.prototype", "HTMLTextAreaElement.prototype", "return 'ok'"] {
         assert!(FILL_CHECK.contains(needle), "{needle}");

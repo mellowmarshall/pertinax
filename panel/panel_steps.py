@@ -100,8 +100,8 @@ class StepListView:
         lbl.set_xalign(0.0)
         lbl.set_line_wrap(True)
         lbl.set_line_wrap_mode(self.pango.WrapMode.WORD_CHAR)
-        lbl.set_width_chars(18)
-        lbl.set_max_width_chars(28)
+        lbl.set_width_chars(8)
+        lbl.set_max_width_chars(20)
         lbl.get_style_context().add_class("ds-row-text")
 
         meta = self.gtk.Label()
@@ -157,8 +157,8 @@ class StepListView:
         slbl.set_xalign(0.0)
         slbl.set_line_wrap(True)
         slbl.set_line_wrap_mode(self.pango.WrapMode.WORD_CHAR)
-        slbl.set_width_chars(20)
-        slbl.set_max_width_chars(30)
+        slbl.set_width_chars(10)
+        slbl.set_max_width_chars(24)
         slbl.get_style_context().add_class("ds-sub-text")
 
         srow.pack_start(glyph, False, False, 0)

@@ -88,10 +88,20 @@ fn natural_fill(d: &mut dyn Driver, tab: &str, job: &Delivery<'_>, before_url: O
     if sleep_interruptible(jitter_range(70, 130)) {
         return stopped_readback();
     }
-    if act::active_field_value(d, tab)
-        .or_else(|| act::field_value(d, tab, r))
-        .is_some_and(|v| !v.is_empty())
-    {
+    let existing_nonempty = match activate::focus_and_value(d, tab, r) {
+        Some((false, _)) => {
+            return if activate::dom_fill(d, tab, r, val) {
+                Readback { ok: true, filled: true, activation: Some("dom_fill_focus_guard"), url: click_rb.url, ..Readback::default() }
+            } else {
+                Readback { ok: false, filled: false, error: Some("focus stolen from target input".into()), url: click_rb.url, ..Readback::default() }
+            };
+        }
+        Some((true, existing)) => !existing.is_empty(),
+        None => act::active_field_value(d, tab)
+            .or_else(|| act::field_value(d, tab, r))
+            .is_some_and(|v| !v.is_empty()),
+    };
+    if existing_nonempty {
         let _ = act::press_key(d, tab, "Control+A", 3_000, before_url);
         let _ = act::press_key(d, tab, "Backspace", 3_000, before_url);
     }

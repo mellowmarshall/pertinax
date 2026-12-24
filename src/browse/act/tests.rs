@@ -98,6 +98,26 @@ fn open_tab_filters_desktop_and_star_origins() {
     assert!(captured.get("allowedOrigins").is_none());
     assert_eq!(captured["keepVisible"], json!(true));
     assert_eq!(captured["newWindow"], json!(true));
+
+    struct ExistingGroupDriver(Option<Value>);
+    impl Driver for ExistingGroupDriver {
+        fn call(&mut self, tool: &str, args: Value, _timeout_ms: u64) -> Result<ToolOutput, ClientError> {
+            if tool == "tabs" {
+                return Ok(ToolOutput {
+                    text: String::new(),
+                    structured: Some(json!({"tabs": [{"tab": 42, "group": "domstep"}]})),
+                    is_error: false,
+                });
+            }
+            self.0 = Some(args);
+            Ok(ToolOutput { text: String::new(), structured: Some(json!({"tab": "43", "url": "https://httpbin.org/"})), is_error: false })
+        }
+    }
+    let mut d3 = ExistingGroupDriver(None);
+    open_tab_opts(&mut d3, "https://httpbin.org/", &["*".into()], true).unwrap();
+    let reused = d3.0.unwrap();
+    assert_eq!(reused["keepVisible"], json!(true));
+    assert!(reused.get("newWindow").is_none());
 }
 
 #[test]

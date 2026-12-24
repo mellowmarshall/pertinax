@@ -740,6 +740,7 @@ fn unconfirmed_query_grounds_would_pick_and_confirmed_executes_safely() {
                 }
                 "eval" if expr.contains("autocomplete") => ok(json!({"type": "password", "autocomplete": "current-password", "name": "password", "id": "pw", "label": "Password", "role": "textbox", "form_method": "post", "form_action": "/login"})),
                 "eval" if expr.contains("requestAnimationFrame") => ok(json!({"connected": true, "visible": true, "enabled": true, "uncovered": true, "stable": true, "frames": true})),
+                "eval" if expr.contains("HTMLInputElement.prototype") => ok(json!("ok")),
                 "eval" if expr.contains("location.href") => ok(json!(self.url)),
                 _ => ok(json!(true)),
             }
@@ -827,6 +828,7 @@ fn allowed_cross_origin_click_succeeds_while_disallowed_halts() {
                     ok(json!({"clicked": "button", "url": self.url, "urlChanged": true}))
                 }
                 "eval" if expr.contains("requestAnimationFrame") => ok(json!({"connected": true, "visible": true, "enabled": true, "uncovered": true, "stable": true, "frames": true})),
+                "eval" if expr.contains("HTMLInputElement.prototype") => ok(json!("ok")),
                 "eval" if expr.contains("location.href") => ok(json!(self.url)),
                 _ => ok(json!(true)),
             }

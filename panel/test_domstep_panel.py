@@ -37,13 +37,21 @@ class TestDomstepPanel(unittest.TestCase):
         self.assertEqual(pt.overlay_bounds_for_window((0, 0, 2560, 1392), (64, 27, 2496, 1365)), (64, 27, pt.PANEL_WIDTH, 1365))
 
     def test_watchdog_auto_quit_rules(self):
+        # Browser-bound panel stays open until explicitly closed or browser window closes
+        self.assertTrue(pt.should_auto_quit("stopped", 1.2, True, False, True, has_target_window=True))
+        self.assertFalse(pt.should_auto_quit("done", 30.0, False, False, False, done_elapsed=30.0, hovering=False, has_target_window=True))
+        self.assertFalse(pt.should_auto_quit("running", 120.0, False, False, False, has_target_window=True))
+        self.assertFalse(pt.should_auto_quit("thinking", 900.0, True, False, False, has_target_window=True))
+
+        # Windowless panel keeps 8s done countdown, dead-owner exit, and 600s idle timeout
         self.assertTrue(pt.should_auto_quit("running", 0.1, False, False, False))
         self.assertTrue(pt.should_auto_quit("stopped", 1.2, True, False, True))
         self.assertFalse(pt.should_auto_quit("done", 2.0, False, False, False, done_elapsed=2.0, hovering=False))
         self.assertFalse(pt.should_auto_quit("done", 11.0, True, False, False, done_elapsed=11.0, hovering=True))
         self.assertTrue(pt.should_auto_quit("done", 11.0, True, False, False, done_elapsed=8.1, hovering=False))
-        self.assertFalse(pt.should_auto_quit("running", 5.0, True, False, False))
-        self.assertFalse(pt.should_auto_quit("paused", 120.0, True, True, False))
+        self.assertFalse(pt.should_auto_quit("running", 120.0, True, False, False))
+        self.assertTrue(pt.should_auto_quit("running", 600.0, True, False, False))
+        self.assertFalse(pt.should_auto_quit("paused", 900.0, True, True, False))
 
     def test_compute_panel_height_reserves_detail_slot_and_grows_with_subtasks(self):
         h0 = pt.compute_panel_height(0, False, False, 1392)

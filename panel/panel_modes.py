@@ -107,6 +107,11 @@ def tick_done_countdown(panel: Any) -> bool:
         panel._done_timer_id = 0
         panel.done_bar["box"].hide()
         return False
+    if getattr(panel, "target_window_id", None) is not None:
+        panel.done_bar["prog"].set_fraction(1.0)
+        panel.done_bar["lbl"].set_text("Complete · click × to close")
+        panel._done_timer_id = 0
+        return False
     now = time.monotonic()
     if not panel.hovering and panel.done_last_tick_ts is not None:
         panel.done_active_elapsed += max(0.0, now - panel.done_last_tick_ts)

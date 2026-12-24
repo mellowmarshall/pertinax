@@ -231,6 +231,8 @@ def run_panel(sock_path: Path) -> None:
             self.apply_header()
 
         def done_remaining_s(self) -> float:
+            if self.target_window_id is not None:
+                return 0.0
             return max(0.0, DONE_HOLD_SEC - self.done_active_elapsed) if self.tree.status == "done" else 0.0
 
         def sync_goal_ui(self) -> None:
@@ -301,10 +303,8 @@ def run_panel(sock_path: Path) -> None:
                 return True
             match = next((w for w in wins if w.get("id") == self.target_window_id), None)
             if match is None:
-                if self.tree.status != "done":
-                    self.quit()
-                    return False
-                return True
+                self.quit()
+                return False
             pid = match.get("pid")
             focused = bool(match.get("focused") or (pid and any(w.get("pid") == pid and w.get("focused") for w in wins)))
             if focused or self.steer_open or self.confirm_pending:
@@ -327,6 +327,7 @@ def run_panel(sock_path: Path) -> None:
             if should_auto_quit(
                 self.tree.status, time.monotonic() - self.last_activity_ts, pid_alive(self.owner_pid),
                 self.paused, self.stopped, done_elapsed=self.done_active_elapsed, hovering=self.hovering,
+                has_target_window=(self.target_window_id is not None),
             ):
                 self.quit()
                 return False

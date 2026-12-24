@@ -61,11 +61,26 @@ pub fn open_tab(d: &mut dyn Driver, url: &str, allow: &[String]) -> Result<(Stri
     open_tab_opts(d, url, allow, false)
 }
 
+fn has_group_tab(d: &mut dyn Driver, group: &str) -> bool {
+    let Ok(out) = d.call("tabs", json!({"action": "list", "group": group}), 3_000) else {
+        return false;
+    };
+    !out.is_error
+        && out
+            .structured
+            .as_ref()
+            .and_then(|s| s.get("tabs"))
+            .and_then(Value::as_array)
+            .is_some_and(|a| !a.is_empty())
+}
+
 pub fn open_tab_opts(d: &mut dyn Driver, url: &str, allow: &[String], keep_visible: bool) -> Result<(String, String), String> {
     let mut args = json!({"url": url, "group": "domstep", "waitUntil": "settle"});
     if keep_visible {
         args["keepVisible"] = json!(true);
-        args["newWindow"] = json!(true);
+        if !has_group_tab(d, "domstep") {
+            args["newWindow"] = json!(true);
+        }
     }
     let web_allow: Vec<&str> = if allow.iter().any(|s| s.trim() == "*") {
         Vec::new()
