@@ -202,14 +202,21 @@ pub fn decide(cands: &[Candidate], resp: &PickResponse, has_within: bool, policy
     let dups = duplicates(cands, &cands[top]);
     v.would_pick = Some(Pick { id: cands[top].id.clone(), p: p_top, margin: p_top - p_second, duplicates: dups });
     let abst = lw_absent.or(resp.abstention);
-    let (reason, detail) = if p_top < tau_none || abst.is_some_and(|a| a >= ABSTAIN_REFUSE) {
-        (Some(Reason::NoCandidate), format!("p_top={p_top:.3} abstention={abst:?}"))
+    let tied_present = cands.len() > 1
+        && abst.is_some_and(|a| a < ABSTAIN_REFUSE && 1.0 - a >= tau_none)
+        && (dups > 1 || p_top - p_second < tau_margin);
+    let (reason, detail) = if abst.is_some_and(|a| a >= ABSTAIN_REFUSE) || (p_top < tau_none && !tied_present) {
+        (Some(Reason::NoCandidate), format!("No matching element on page (top {:.0}%)", p_top * 100.0))
     } else if dups > 1 && !has_within {
-        (Some(Reason::LowMargin), format!("{dups} candidates share role+name; add `within`"))
+        (Some(Reason::LowMargin), format!("{dups} matching elements — asking assistant to choose"))
     } else if p_top < tau_abs || abst.is_some_and(|a| 1.0 - a < tau_abs) {
-        (Some(Reason::LowScore), format!("p_top={p_top:.3} abstention={abst:?} below {tau_abs}"))
+        if tied_present && p_top - p_second < tau_margin {
+            (Some(Reason::LowMargin), format!("Multiple close matches ({:.0}% vs {:.0}%) — asking assistant", p_top * 100.0, p_second * 100.0))
+        } else {
+            (Some(Reason::LowScore), format!("Uncertain match ({:.0}% confidence) — asking assistant", p_top * 100.0))
+        }
     } else if p_top - p_second < tau_margin {
-        (Some(Reason::LowMargin), format!("margin={:.3} < {tau_margin}", p_top - p_second))
+        (Some(Reason::LowMargin), format!("Multiple close matches ({:.0}% vs {:.0}%) — asking assistant", p_top * 100.0, p_second * 100.0))
     } else if family == Family::Lexical {
         (Some(Reason::ShadowHold), "lexical fallback never auto-accepts".to_string())
     } else {
@@ -314,6 +321,21 @@ mod tests {
         assert_eq!(decide(&cs, &resp("gte", vec![], vec![-2.0, -3.0], None), false).reason, Some(Reason::NoCandidate));
         assert_eq!(decide(&[], &resp("gte", vec![], vec![], None), false).reason, Some(Reason::NoCandidate));
         assert!(Platt::parse("nan,1").is_none());
+    }
+
+    #[test]
+    fn six_way_tie_with_low_abstention_is_low_margin_not_no_candidate() {
+        let cs: Vec<Candidate> = (0..6)
+            .map(|i| c(&format!("e{}", 117 + i), "Normal Delivery Time", "Priority Mail", i))
+            .collect();
+        let r = resp("laya-browser", vec![1.0 / 6.0; 6], vec![0.0; 6], Some(0.004));
+        for has_within in [true, false] {
+            let v = decide(&cs, &r, has_within);
+            assert!(!v.accept, "has_within={has_within}: {v:?}");
+            assert_eq!(v.reason, Some(Reason::LowMargin), "has_within={has_within}: {v:?}");
+            let detail = v.detail.as_deref().unwrap_or_default();
+            assert!(!detail.contains("Some("), "raw Debug text leaked: {detail}");
+        }
     }
 
     #[test]

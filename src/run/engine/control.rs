@@ -41,9 +41,7 @@ impl Engine<'_> {
             | Reason::Contradicted
             | Reason::Timeout
             | Reason::ToolError
-            | Reason::NoCandidate
             | Reason::UnexpectedNav
-            | Reason::NeedsValue
             | Reason::JsDialog
             | Reason::Challenge => (TrailState::Failed, "failed"),
             _ => (TrailState::Thinking, "thinking"),

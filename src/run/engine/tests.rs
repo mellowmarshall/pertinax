@@ -1133,6 +1133,16 @@ fn no_effect_paints_failed_state_while_low_score_paints_thinking() {
     let t2 = eng.trail.as_ref().unwrap();
     assert_eq!(t2.status, "thinking");
     assert_eq!(t2.steps[0].state, TrailState::Thinking);
+
+    eng.paint_escalation(0, Reason::LowMargin, Some("multiple close matches"), None, None, None);
+    let t3 = eng.trail.as_ref().unwrap();
+    assert_eq!(t3.status, "thinking");
+    assert_eq!(t3.steps[0].state, TrailState::Thinking);
+
+    eng.paint_escalation(0, Reason::NoCandidate, Some("no matching element"), None, None, None);
+    let t4 = eng.trail.as_ref().unwrap();
+    assert_eq!(t4.status, "thinking");
+    assert_eq!(t4.steps[0].state, TrailState::Thinking);
 }
 
 #[test]
