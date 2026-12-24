@@ -1140,11 +1140,11 @@ fn same_site_subdomain_click_nav_allowed_while_cross_site_blocked() {
     let mut tab = BackgroundTab::default();
     let mut pk = FakePicker;
     let mut eng = Engine::new(&mut tab, &mut pk, &NoHint, None, Policy::builtin());
-    eng.allow_origins = vec!["https://littlecaesars.com".into()];
-    assert!(eng.click_nav_allowed(Verb::Click, Some("https://auth.littlecaesars.com/login"), Some("https://littlecaesars.com/")));
-    assert!(eng.click_nav_allowed(Verb::Click, Some("https://littlecaesars.com/"), Some("https://order.littlecaesars.com/en-us/order/pickup/")));
-    assert!(!eng.click_nav_allowed(Verb::Click, Some("https://littlecaesars.com/"), Some("https://evil.test/phish")));
-    assert!(!eng.click_nav_allowed(Verb::Fill, Some("https://auth.littlecaesars.com/login"), Some("https://order.littlecaesars.com/")));
+    eng.allow_origins = vec!["https://shop.example.com".into()];
+    assert!(eng.click_nav_allowed(Verb::Click, Some("https://auth.shop.example.com/login"), Some("https://shop.example.com/")));
+    assert!(eng.click_nav_allowed(Verb::Click, Some("https://shop.example.com/"), Some("https://order.shop.example.com/en-us/pickup/")));
+    assert!(!eng.click_nav_allowed(Verb::Click, Some("https://shop.example.com/"), Some("https://evil.test/phish")));
+    assert!(!eng.click_nav_allowed(Verb::Fill, Some("https://auth.shop.example.com/login"), Some("https://order.shop.example.com/")));
 }
 
 #[test]
@@ -1228,13 +1228,13 @@ fn new_tab_auto_follows_same_site_and_escalates_cross_site_with_id() {
                 }),
                 "click" => Ok(ToolOutput {
                     text: String::new(),
-                    structured: Some(json!({"url": "https://georgiaaccess.gov/explore", "newTabs": [self.child_tab]})),
+                    structured: Some(json!({"url": "https://portal.example.gov/explore", "newTabs": [self.child_tab]})),
                     is_error: false,
                 }),
                 "tabs" => Ok(ToolOutput {
                     text: String::new(),
                     structured: Some(json!({"tabs": [
-                        {"tab": "1", "url": "https://georgiaaccess.gov/explore"},
+                        {"tab": "1", "url": "https://portal.example.gov/explore"},
                         {"tab": self.child_tab, "opener": "1", "url": self.child_url}
                     ]})),
                     is_error: false,
@@ -1247,7 +1247,7 @@ fn new_tab_auto_follows_same_site_and_escalates_cross_site_with_id() {
                     is_error: false,
                 }),
                 "eval" if expr.contains("location.href") => {
-                    let u = if tab == self.child_tab { self.child_url } else { "https://georgiaaccess.gov/explore" };
+                    let u = if tab == self.child_tab { self.child_url } else { "https://portal.example.gov/explore" };
                     Ok(ToolOutput { text: String::new(), structured: Some(json!({"value": u})), is_error: false })
                 }
                 _ => Ok(ToolOutput { text: String::new(), structured: Some(json!({"value": 0})), is_error: false }),
@@ -1256,11 +1256,11 @@ fn new_tab_auto_follows_same_site_and_escalates_cross_site_with_id() {
     }
 
     let plan: Plan = serde_json::from_value(json!({
-        "tab": "1", "auto_accept": true, "allow_origins": ["https://georgiaaccess.gov"],
+        "tab": "1", "auto_accept": true, "allow_origins": ["https://portal.example.gov"],
         "steps": [{"verb": "click", "target": "e5"}]
     })).unwrap();
 
-    let mut same_drv = NewTabDriver { child_tab: "42", child_url: "https://enroll.georgiaaccess.gov/hix/" };
+    let mut same_drv = NewTabDriver { child_tab: "42", child_url: "https://enroll.example.gov/hix/" };
     let mut pk = FakePicker;
     let r = Engine::new(&mut same_drv, &mut pk, &NoHint, None, Policy::builtin()).run(&plan);
     assert_eq!((r.completed, r.halted_at, r.tab.as_deref()), (1, None, Some("42")), "{r:?}");

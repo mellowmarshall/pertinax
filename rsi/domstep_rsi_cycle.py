@@ -43,8 +43,8 @@ from rsi.domstep_rsi_memory import (  # noqa: E402
 from rsi.domstep_rsi_train import run_training_stage  # noqa: E402
 
 _BUILD_HINT = (
-    "CARGO_TARGET_DIR=/data/Dev/domstep/cargo-target cargo build --release && "
-    "install -m 755 /data/Dev/domstep/cargo-target/release/domstep ~/.local/bin/domstep"
+    "cargo build --release && "
+    "install -m 755 target/release/domstep ~/.local/bin/domstep"
 )
 
 

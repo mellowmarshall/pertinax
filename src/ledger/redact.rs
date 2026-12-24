@@ -242,13 +242,13 @@ mod tests {
 
     #[test]
     fn same_site_allows_subdomains_and_blocks_lookalikes() {
-        assert!(same_site("https://auth.littlecaesars.com/oauth2", "https://littlecaesars.com/"));
-        assert!(same_site("https://littlecaesars.com/", "https://order.littlecaesars.com/en-us/"));
+        assert!(same_site("https://auth.shop.test/oauth2", "https://shop.test/"));
+        assert!(same_site("https://shop.test/", "https://order.shop.test/en-us/"));
         assert!(same_site("https://shop.a.co.uk/", "https://auth.a.co.uk/"));
         assert!(!same_site("https://a.co.uk/", "https://b.co.uk/"));
-        assert!(!same_site("https://littlecaesars.com/", "https://evil-littlecaesars.com/"));
-        assert!(!same_site("https://littlecaesars.com:443/", "https://order.littlecaesars.com:8443/"));
-        assert!(!same_site("http://littlecaesars.com/", "https://order.littlecaesars.com/"));
+        assert!(!same_site("https://shop.test/", "https://evil-shop.test/"));
+        assert!(!same_site("https://shop.test:443/", "https://order.shop.test:8443/"));
+        assert!(!same_site("http://shop.test/", "https://order.shop.test/"));
     }
 
     #[test]

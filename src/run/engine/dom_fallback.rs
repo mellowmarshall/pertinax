@@ -348,7 +348,7 @@ mod tests {
             let expr = args["expression"].as_str().unwrap_or_default();
             match tool {
                 "snapshot" => Ok(ToolOutput {
-                    text: if self.clicked { "- heading \"Find a Restaurant\" [level=1]\n".into() } else { "- heading \"Start your order\" [level=1]\n".into() },
+                    text: if self.clicked { "- heading \"Find a Location\" [level=1]\n".into() } else { "- heading \"Start your request\" [level=1]\n".into() },
                     structured: None,
                     is_error: false,
                 }),
@@ -358,7 +358,7 @@ mod tests {
                         "text": self.label,
                         "tag": "a",
                         "role": "",
-                        "ancestor": "Start your order",
+                        "ancestor": "Start your request",
                         "pos": {"vx": 1000.0, "vy": 550.0, "vw": 1600.0, "vh": 900.0, "w": 200.0, "h": 28.0, "outer_w": 1600.0}
                     }})),
                     is_error: false,
@@ -367,7 +367,7 @@ mod tests {
                     self.clicked = true;
                     Ok(ToolOutput { text: String::new(), structured: Some(json!({"value": true})), is_error: false })
                 }
-                "eval" if expr.contains("location.href") => Ok(ToolOutput { text: String::new(), structured: Some(json!({"value": "https://order.littlecaesars.com/en-us/order/pickup/"})), is_error: false }),
+                "eval" if expr.contains("location.href") => Ok(ToolOutput { text: String::new(), structured: Some(json!({"value": "https://order.shop.example.com/en-us/pickup/"})), is_error: false }),
                 _ => Ok(ToolOutput { text: String::new(), structured: Some(json!({"value": true})), is_error: false }),
             }
         }
@@ -375,11 +375,11 @@ mod tests {
 
     #[test]
     fn aria_omitted_anchor_clicks_via_dom_fallback() {
-        let mut drv = AriaOmittedTab { clicked: false, label: "Change Restaurant" };
+        let mut drv = AriaOmittedTab { clicked: false, label: "Change Location" };
         let mut pk = EmptyPicker;
         let p: Plan = serde_json::from_value(json!({
             "tab": "1", "auto_accept": true, "allow_origins": ["*"],
-            "steps": [{"verb": "click", "target": {"text": "Change Restaurant"}}]
+            "steps": [{"verb": "click", "target": {"text": "Change Location"}}]
         })).unwrap();
         let r = Engine::new(&mut drv, &mut pk, &NoHint, None, Policy::builtin()).run(&p);
         assert_eq!((r.completed, r.halted_at), (1, None), "{r:?}");

@@ -235,7 +235,7 @@ class TestDomstepPanel(unittest.TestCase):
         import panel_ctrl
 
         tree = TaskTree()
-        tree.apply_plan("Order pizza", ["Sign in", "Checkout"])
+        tree.apply_plan("Complete checkout", ["Sign in", "Checkout"])
         tree.apply_run_state("r1", [{"label": "Click Sign In", "state": "paused"}], 0, "paused", "Paused", "Sign in")
         self.assertEqual((tree.status, tree.tasks[0]["state"], tree.tasks[0]["subtasks"][0]["state"]), ("paused", "paused", "paused"))
         tree.clear_paused("Resuming…")

@@ -216,9 +216,9 @@ mod tests {
     fn scrub_redacts_strips_controls_and_truncates() {
         assert_eq!(scrub_text("tok=s3cr3t\nok\nnext", Some("s3cr3t"), 40), "tok=[redacted] ok next");
         assert_eq!(scrub_text("abcdefghij", None, 5), "abcd…");
-        assert_eq!(clean_aria_label("U.S. Citizen Select this radio button if citizen", 40), "U.S. Citizen");
-        assert_eq!(clean_aria_label("2027 Mazda3 Sedan Exterior Swatch – Soul Red Crystal Metallic", 48), "Exterior: Soul Red Crystal Metallic");
-        assert_eq!(clean_aria_label("2.5 S Preferred Unselected", 40), "2.5 S Preferred");
+        assert_eq!(clean_aria_label("Standard Plan Select this radio button if standard", 40), "Standard Plan");
+        assert_eq!(clean_aria_label("2026 Model A Exterior Swatch – Crimson Metallic", 48), "Exterior: Crimson Metallic");
+        assert_eq!(clean_aria_label("Trim B Standard Unselected", 40), "Trim B Standard");
     }
 
     #[test]
