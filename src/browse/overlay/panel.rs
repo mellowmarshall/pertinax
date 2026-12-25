@@ -292,8 +292,13 @@ pub fn send_status(status: &str, text: Option<&str>, active_step: Option<&str>) 
     if !enabled() || is_stopped() || is_dismissed() {
         return false;
     }
-    send_ensured(&json!({"cmd": "status", "status": status, "llm_text": text, "active_step": active_step}))
-        .is_ok_and(|r| r["ok"].as_bool() == Some(true))
+    let req = json!({"cmd": "status", "status": status, "llm_text": text, "active_step": active_step});
+    if matches!(status, "done" | "stopped") {
+        let Some(path) = sock_path() else { return false };
+        let _ = path.exists().then(|| exchange(&path, &req));
+        return true;
+    }
+    send_ensured(&req).is_ok_and(|r| r["ok"].as_bool() == Some(true))
 }
 
 pub fn poll() -> Option<ControlPoll> {
