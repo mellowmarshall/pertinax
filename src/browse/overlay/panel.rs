@@ -123,7 +123,8 @@ fn spawn_panel(path: &Path) -> Option<()> {
             Ok(())
         });
     }
-    cmd.spawn().ok()?;
+    let mut child = cmd.spawn().ok()?;
+    std::thread::spawn(move || { let _ = child.wait(); });
     let deadline = Instant::now() + Duration::from_millis(CONNECT_WAIT_MS);
     while Instant::now() < deadline {
         if UnixStream::connect(path).is_ok() {

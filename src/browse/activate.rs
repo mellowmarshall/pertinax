@@ -111,23 +111,57 @@ impl ClickProbe {
     }
 }
 
-fn eval(d: &mut dyn Driver, tab: &str, ref_id: Option<&str>, expr: &str, arg: Option<&str>) -> Option<Value> {
-    let mut args = json!({"tab": tab, "expression": expr, "timeout": 1_500});
+const FAST_EVAL_TIMEOUT_MS: u64 = 350;
+const SETTLE_EVAL_TIMEOUT_MS: u64 = 650;
+
+pub fn is_hidden_error(msg: &str) -> bool {
+    let low = msg.to_ascii_lowercase();
+    low.contains("is hidden") || low.contains("not visible")
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ProbeCheck {
+    Ready(ClickProbe),
+    Hidden(String),
+    None,
+}
+
+fn eval_t(d: &mut dyn Driver, tab: &str, ref_id: Option<&str>, expr: &str, arg: Option<&str>, timeout_ms: u64) -> Result<Value, String> {
+    let mut args = json!({"tab": tab, "expression": expr, "timeout": timeout_ms});
     if let Some(r) = ref_id {
         args["ref"] = json!(r);
     }
     if let Some(a) = arg {
         args["arg"] = json!(a);
     }
-    let out = d.call("eval", args, 3_000).ok()?;
+    let out = d.call("eval", args, timeout_ms.max(1_500)).map_err(|e| e.to_string())?;
     if out.is_error {
-        return None;
+        return Err(out.text);
     }
-    out.structured?.get("value").cloned()
+    out.structured.and_then(|s| s.get("value").cloned()).ok_or_else(|| "missing eval value".into())
+}
+
+fn eval(d: &mut dyn Driver, tab: &str, ref_id: Option<&str>, expr: &str, arg: Option<&str>) -> Option<Value> {
+    eval_t(d, tab, ref_id, expr, arg, FAST_EVAL_TIMEOUT_MS).ok()
+}
+
+pub fn probe_checked(d: &mut dyn Driver, tab: &str, ref_id: &str) -> ProbeCheck {
+    match eval_t(d, tab, Some(ref_id), PROBE, None, FAST_EVAL_TIMEOUT_MS) {
+        Ok(v) => match serde_json::from_value::<ClickProbe>(v) {
+            Ok(p) if !p.visible => ProbeCheck::Hidden("target is hidden".into()),
+            Ok(p) => ProbeCheck::Ready(p),
+            Err(_) => ProbeCheck::None,
+        },
+        Err(e) if is_hidden_error(&e) => ProbeCheck::Hidden(e),
+        Err(_) => ProbeCheck::None,
+    }
 }
 
 pub fn probe(d: &mut dyn Driver, tab: &str, ref_id: &str) -> Option<ClickProbe> {
-    serde_json::from_value(eval(d, tab, Some(ref_id), PROBE, None)?).ok()
+    match probe_checked(d, tab, ref_id) {
+        ProbeCheck::Ready(p) => Some(p),
+        ProbeCheck::Hidden(_) | ProbeCheck::None => None,
+    }
 }
 
 pub fn fillable(role: &str) -> bool {
@@ -143,7 +177,7 @@ pub fn dom_fill(d: &mut dyn Driver, tab: &str, ref_id: &str, value: &str) -> boo
 }
 
 pub fn await_change(d: &mut dyn Driver, tab: &str, before_url: &str) -> Option<bool> {
-    eval(d, tab, None, SETTLE, Some(before_url))?.as_bool()
+    eval_t(d, tab, None, SETTLE, Some(before_url), SETTLE_EVAL_TIMEOUT_MS).ok()?.as_bool()
 }
 
 pub fn delivered(d: &mut dyn Driver, tab: &str, ref_id: &str) -> Option<bool> {
@@ -163,7 +197,7 @@ pub enum Activation {
 }
 
 fn eval_activate(d: &mut dyn Driver, tab: &str, ref_id: &str, expr: &str) -> Activation {
-    let out = match d.call("eval", json!({"tab": tab, "ref": ref_id, "expression": expr}), 3_000) {
+    let out = match d.call("eval", json!({"tab": tab, "ref": ref_id, "expression": expr, "timeout": FAST_EVAL_TIMEOUT_MS}), 1_500) {
         Ok(o) => o,
         Err(e) => return Activation::Error(e.to_string()),
     };

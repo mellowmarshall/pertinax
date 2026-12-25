@@ -56,6 +56,7 @@ pub fn tab_location(d: &mut dyn Driver, tab: &str) -> Option<TabLocation> {
     })
 }
 
+#[cfg(test)]
 pub fn close_group(d: &mut dyn Driver, group: &str) {
     let _ = d.call("tabs", json!({"action": "close", "group": group}), 5_000);
 }

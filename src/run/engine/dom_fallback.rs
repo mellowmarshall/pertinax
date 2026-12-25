@@ -145,7 +145,86 @@ fn find_dom_clickable(driver: &mut dyn act::Driver, tab: &str, query: &str, with
     serde_json::from_value(val).ok()
 }
 
+const HIDDEN_DETAIL: &str = "Target is hidden inside a collapsed menu — expand it or navigate directly";
+
 impl Engine<'_> {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn probe_click_or_fallback(
+        &mut self,
+        step: &Step,
+        mode: crate::pick::gate::Mode,
+        ref_id: Option<&str>,
+        role: &str,
+        before: &Snapshot,
+        scoped: Option<&(Scope<'_>, Snapshot)>,
+        truncated: bool,
+        expect: &Expect,
+        ctx: &mut StepCtx,
+    ) -> Result<Option<crate::browse::activate::ClickProbe>, Result<StepOk, StepErr>> {
+        if step.verb == Verb::Click && let Some(r) = ref_id {
+            return match crate::browse::activate::probe_checked(self.driver, &self.tab, r) {
+                crate::browse::activate::ProbeCheck::Ready(p) => Ok(Some(p)),
+                crate::browse::activate::ProbeCheck::Hidden(msg) => {
+                    if let Some(res) = self.try_query_click_fallback(step, mode, before, scoped, truncated, expect, ctx) {
+                        return Err(res);
+                    }
+                    let h = Halt { page_text: Some(msg), ..Halt::new(Reason::ToolError, HIDDEN_DETAIL.to_string()) };
+                    Err(Err(Box::new((Box::new(h), None, None))))
+                }
+                crate::browse::activate::ProbeCheck::None => Ok(None),
+            };
+        }
+        Ok(crate::run::deliver::probe_for(self.driver, &self.tab, step.verb, ref_id, role))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn readback_err_or_fallback(
+        &mut self,
+        step: &Step,
+        mode: crate::pick::gate::Mode,
+        reason: Reason,
+        rb: Readback,
+        before: &Snapshot,
+        scoped: Option<&(Scope<'_>, Snapshot)>,
+        truncated: bool,
+        expect: &Expect,
+        ctx: &mut StepCtx,
+    ) -> Result<StepOk, StepErr> {
+        if reason == Reason::ToolError
+            && let Some(res) = self.try_query_click_fallback(step, mode, before, scoped, truncated, expect, ctx)
+        {
+            return res;
+        }
+        self.last_filled_search = false;
+        let page = rb.error.clone().or(rb.dialog.clone()).or(rb.challenge.clone());
+        let detail = if reason == Reason::ToolError && page.as_deref().is_some_and(crate::browse::activate::is_hidden_error) {
+            HIDDEN_DETAIL.to_string()
+        } else {
+            format!("browse readback: {}", reason.as_str())
+        };
+        Err(Box::new((Box::new(Halt { page_text: page, ..Halt::new(reason, detail) }), Some(rb), None)))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn try_query_click_fallback(
+        &mut self,
+        step: &Step,
+        mode: crate::pick::gate::Mode,
+        before: &Snapshot,
+        scoped: Option<&(Scope<'_>, Snapshot)>,
+        truncated: bool,
+        expect: &Expect,
+        ctx: &mut StepCtx,
+    ) -> Option<Result<StepOk, StepErr>> {
+        if step.verb != Verb::Click || mode != crate::pick::gate::Mode::AutoAccept {
+            return None;
+        }
+        let crate::grammar::step::TargetSpec::Query { text, within, .. } = step.target.as_ref()? else {
+            return None;
+        };
+        self.try_dom_click_fallback(step, text, within.as_deref(), before, scoped, truncated, expect, ctx)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn try_dom_click_fallback(
         &mut self,
@@ -306,83 +385,4 @@ impl Engine<'_> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::browse::client::{ClientError, ToolOutput};
-    use crate::dom::candidates::Candidate;
-    use crate::grammar::step::Plan;
-    use crate::handoff::packet::NoHint;
-    use crate::pick::policy::Policy;
-    use crate::pick::wire::{PickResponse, Picker};
-    use serde_json::Value;
-
-    struct EmptyPicker;
-    impl Picker for EmptyPicker {
-        fn pick(&mut self, _: &str, _: &[Candidate]) -> Result<PickResponse, String> {
-            Ok(PickResponse { scores: vec![0.01], logits: vec![-4.0], abstention: Some(0.9), model: "mock".into(), latency_ms: Some(1.0) })
-        }
-        fn name(&self) -> String { "mock".into() }
-    }
-
-    struct AriaOmittedTab {
-        clicked: bool,
-        label: &'static str,
-    }
-    impl act::Driver for AriaOmittedTab {
-        fn call(&mut self, tool: &str, args: Value, _: u64) -> Result<ToolOutput, ClientError> {
-            let expr = args["expression"].as_str().unwrap_or_default();
-            match tool {
-                "snapshot" => Ok(ToolOutput {
-                    text: if self.clicked { "- heading \"Find a Location\" [level=1]\n".into() } else { "- heading \"Start your request\" [level=1]\n".into() },
-                    structured: None,
-                    is_error: false,
-                }),
-                "eval" if expr.contains("FIND_DOM_CLICKABLE") || expr.contains("elementFromPoint") => Ok(ToolOutput {
-                    text: String::new(),
-                    structured: Some(json!({"value": {
-                        "text": self.label,
-                        "tag": "a",
-                        "role": "",
-                        "ancestor": "Start your request",
-                        "pos": {"vx": 1000.0, "vy": 550.0, "vw": 1600.0, "vh": 900.0, "w": 200.0, "h": 28.0, "outer_w": 1600.0}
-                    }})),
-                    is_error: false,
-                }),
-                "eval" if expr.contains("e.click()") => {
-                    self.clicked = true;
-                    Ok(ToolOutput { text: String::new(), structured: Some(json!({"value": true})), is_error: false })
-                }
-                "eval" if expr.contains("location.href") => Ok(ToolOutput { text: String::new(), structured: Some(json!({"value": "https://order.shop.example.com/en-us/pickup/"})), is_error: false }),
-                _ => Ok(ToolOutput { text: String::new(), structured: Some(json!({"value": true})), is_error: false }),
-            }
-        }
-    }
-
-    #[test]
-    fn aria_omitted_anchor_clicks_via_dom_fallback() {
-        let mut drv = AriaOmittedTab { clicked: false, label: "Change Location" };
-        let mut pk = EmptyPicker;
-        let p: Plan = serde_json::from_value(json!({
-            "tab": "1", "auto_accept": true, "allow_origins": ["*"],
-            "steps": [{"verb": "click", "target": {"text": "Change Location"}}]
-        })).unwrap();
-        let r = Engine::new(&mut drv, &mut pk, &NoHint, None, Policy::builtin()).run(&p);
-        assert_eq!((r.completed, r.halted_at), (1, None), "{r:?}");
-        assert_eq!(r.steps[0].outcome, Some(Outcome::Changed));
-        assert_eq!(r.steps[0].readback.as_ref().and_then(|rb| rb.activation), Some("dom_text_fallback"));
-    }
-
-    #[test]
-    fn confirm_gated_dom_fallback_still_halts_when_unconfirmed() {
-        let mut drv = AriaOmittedTab { clicked: false, label: "Place Order" };
-        let mut pk = EmptyPicker;
-        let p: Plan = serde_json::from_value(json!({
-            "tab": "1", "auto_accept": true, "allow_origins": ["*"],
-            "steps": [{"verb": "click", "target": {"text": "Place Order"}}]
-        })).unwrap();
-        let r = Engine::new(&mut drv, &mut pk, &NoHint, None, Policy::builtin()).run(&p);
-        assert_eq!(r.halted_at, Some(0));
-        assert!(!drv.clicked);
-        assert_eq!(r.steps[0].escalation.as_ref().map(|e| e.reason), Some(Reason::ConfirmRequired));
-    }
-}
+mod tests;
