@@ -29,7 +29,7 @@ pub fn paint_spotlight_ref(d: &mut dyn Driver, tab: &str, ref_id: &str, status: 
         return;
     }
     let arg = json!({"color": accent_color(status), "pulse": pulse, "dim": dim});
-    let _ = d.call("eval", json!({"tab": tab, "ref": ref_id, "arg": arg, "expression": SPOTLIGHT_JS}), 1_500);
+    let _ = d.call("eval", json!({"tab": tab, "ref": ref_id, "arg": arg, "expression": SPOTLIGHT_JS, "timeout": 350}), 1_500);
 }
 
 #[allow(dead_code)]
@@ -38,14 +38,14 @@ pub fn paint_spotlight(d: &mut dyn Driver, tab: &str, rect: &Rect, status: &str,
         return;
     }
     let arg = json!({"rect": rect, "color": accent_color(status), "pulse": pulse, "dim": status == "confirm"});
-    let _ = d.call("eval", json!({"tab": tab, "arg": arg, "expression": SPOTLIGHT_JS}), 1_500);
+    let _ = d.call("eval", json!({"tab": tab, "arg": arg, "expression": SPOTLIGHT_JS, "timeout": 350}), 1_500);
 }
 
 pub fn clear_spotlight(d: &mut dyn Driver, tab: &str) {
     if tab.is_empty() {
         return;
     }
-    let _ = d.call("eval", json!({"tab": tab, "expression": CLEAR_SPOTLIGHT_JS}), 1_500);
+    let _ = d.call("eval", json!({"tab": tab, "expression": CLEAR_SPOTLIGHT_JS, "timeout": 350}), 1_500);
 }
 
 pub fn sync_top_frame(d: &mut dyn Driver, tab: &str, clear_spot: bool) -> Option<f64> {
@@ -55,7 +55,7 @@ pub fn sync_top_frame(d: &mut dyn Driver, tab: &str, clear_spot: bool) -> Option
     let out = d
         .call(
             "eval",
-            json!({"tab": tab, "arg": {"clearSpotlight": clear_spot}, "expression": WATCH_HUMAN_JS}),
+            json!({"tab": tab, "arg": {"clearSpotlight": clear_spot}, "expression": WATCH_HUMAN_JS, "timeout": 500}),
             1_500,
         )
         .ok()?;
@@ -74,14 +74,14 @@ pub fn set_acting_flag(d: &mut dyn Driver, tab: &str, acting: bool) {
     if tab.is_empty() {
         return;
     }
-    let _ = d.call("eval", json!({"tab": tab, "arg": acting, "expression": SET_ACTING_JS}), 1_500);
+    let _ = d.call("eval", json!({"tab": tab, "arg": acting, "expression": SET_ACTING_JS, "timeout": 350}), 1_500);
 }
 
 pub fn clear_human_pause(d: &mut dyn Driver, tab: &str) {
     if tab.is_empty() {
         return;
     }
-    let _ = d.call("eval", json!({"tab": tab, "expression": CLEAR_HUMAN_PAUSE_JS}), 1_500);
+    let _ = d.call("eval", json!({"tab": tab, "expression": CLEAR_HUMAN_PAUSE_JS, "timeout": 350}), 1_500);
 }
 
 pub struct HumanPoll {
@@ -94,7 +94,7 @@ pub fn poll_human_input(d: &mut dyn Driver, tab: &str) -> Option<HumanPoll> {
     if tab.is_empty() {
         return None;
     }
-    let out = d.call("eval", json!({"tab": tab, "expression": POLL_HUMAN_JS}), 1_500).ok()?;
+    let out = d.call("eval", json!({"tab": tab, "expression": POLL_HUMAN_JS, "timeout": 350}), 1_500).ok()?;
     if out.is_error {
         return None;
     }

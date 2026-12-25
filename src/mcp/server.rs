@@ -189,11 +189,12 @@ impl Server {
         if clean_close && plan.tab.as_deref().is_some_and(|t| self.stopped_tabs.contains(t)) {
             if let (Some(t), Some(client)) = (plan.tab.as_deref(), self.browse.as_mut()) {
                 act::close_tab(client, t);
-                crate::browse::tabs::close_group(client, "pertinax");
+                if !act::has_group_tab(client, "pertinax") {
+                    self.last_web_window_id = None;
+                    self.last_goal = None;
+                    crate::browse::overlay::panel::close();
+                }
             }
-            self.last_web_window_id = None;
-            self.last_goal = None;
-            crate::browse::overlay::panel::close();
             return Ok(json!({"run_id": "", "tab": plan.tab, "mode": "shadow", "completed": 0, "halted_at": null, "steps": [], "stopped": true}));
         }
         if plan.tab.is_none() && plan.url.is_some() {
@@ -202,9 +203,6 @@ impl Server {
         let needs_web = plan_needs_web(&plan);
         if needs_web {
             self.ensure_client()?;
-            if plan.tab.is_none() && plan.url.is_some() && let Some(client) = self.browse.as_mut() {
-                crate::browse::tabs::close_group(client, "pertinax");
-            }
         }
         let policy = Policy::active();
         let mut picker = connect_picker(&policy.picker_mode);
@@ -236,13 +234,16 @@ impl Server {
             report.error = Some(super::guard::STOP_MSG.into());
         }
         if close && let Some(t) = report.tab.as_deref().or(plan.tab.as_deref()) {
+            let mut empty = true;
             if let Some(client) = self.browse.as_mut() {
                 act::close_tab(client, t);
-                crate::browse::tabs::close_group(client, "pertinax");
+                empty = !act::has_group_tab(client, "pertinax");
             }
-            self.last_web_window_id = None;
-            self.last_goal = None;
-            crate::browse::overlay::panel::close();
+            if empty {
+                self.last_web_window_id = None;
+                self.last_goal = None;
+                crate::browse::overlay::panel::close();
+            }
         }
         serde_json::to_value(report).map_err(|e| e.to_string())
     }

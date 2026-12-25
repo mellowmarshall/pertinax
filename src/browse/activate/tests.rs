@@ -92,7 +92,7 @@ fn fill_value_travels_as_arg_never_in_source() {
     assert_eq!(verify_fill(&mut d, "1", "e5", "textbox", "4111111111111111"), FillCheck::Held);
     assert_eq!(verify_fill(&mut d, "1", "e5", "combobox", "x"), FillCheck::Held);
     assert_eq!(d.calls[0]["arg"], "s3cr3t\"x");
-    assert_eq!(d.calls[0]["timeout"], json!(1_500));
+    assert_eq!(d.calls[0]["timeout"], json!(350));
     assert!(d.calls.iter().all(|c| !c["expression"].as_str().unwrap().contains("s3cr3t")));
     for needle in ["HTMLInputElement.prototype", "HTMLTextAreaElement.prototype", "return 'ok'"] {
         assert!(FILL_CHECK.contains(needle), "{needle}");

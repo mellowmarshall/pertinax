@@ -339,11 +339,8 @@ impl<'a> Engine<'a> {
                     match self.resolve_with_stale_ref_recovery(&full_uncollapsed, step, mode) {
                         Ok(r) => r,
                         Err(h2) => {
-                            if step.verb == Verb::Click
-                                && mode == Mode::AutoAccept
-                                && matches!(h2.reason, Reason::NoCandidate | Reason::LowScore)
-                                && let Some(TargetSpec::Query { text, within, .. }) = step.target.as_ref()
-                                && let Some(res) = self.try_dom_click_fallback(step, text, within.as_deref(), &before, scoped.as_ref(), truncated, &expect, ctx)
+                            if matches!(h2.reason, Reason::NoCandidate | Reason::LowScore)
+                                && let Some(res) = self.try_query_click_fallback(step, mode, &before, scoped.as_ref(), truncated, &expect, ctx)
                             {
                                 return res;
                             }
@@ -351,10 +348,8 @@ impl<'a> Engine<'a> {
                         }
                     }
                 } else {
-                    if step.verb == Verb::Click
-                        && mode == Mode::AutoAccept
-                        && let Some(TargetSpec::Query { text, within, .. }) = step.target.as_ref()
-                        && let Some(res) = self.try_dom_click_fallback(step, text, within.as_deref(), &before, scoped.as_ref(), truncated, &expect, ctx)
+                    if matches!(h.reason, Reason::NoCandidate | Reason::LowScore)
+                        && let Some(res) = self.try_query_click_fallback(step, mode, &before, scoped.as_ref(), truncated, &expect, ctx)
                     {
                         return res;
                     }
@@ -362,11 +357,8 @@ impl<'a> Engine<'a> {
                 }
             }
             Err(h) => {
-                if step.verb == Verb::Click
-                    && mode == Mode::AutoAccept
-                    && matches!(h.reason, Reason::NoCandidate | Reason::LowScore)
-                    && let Some(TargetSpec::Query { text, within, .. }) = step.target.as_ref()
-                    && let Some(res) = self.try_dom_click_fallback(step, text, within.as_deref(), &before, scoped.as_ref(), truncated, &expect, ctx)
+                if matches!(h.reason, Reason::NoCandidate | Reason::LowScore)
+                    && let Some(res) = self.try_query_click_fallback(step, mode, &before, scoped.as_ref(), truncated, &expect, ctx)
                 {
                     return res;
                 }
@@ -387,6 +379,10 @@ impl<'a> Engine<'a> {
         let picked = resolved.ref_id.as_deref().and_then(|r| ctx.candidates.iter().find(|c| c.id == r));
         let role = picked.map(|c| c.role.clone()).unwrap_or_default();
         if let (Some(TargetSpec::Ref(_)), Some(c)) = (step.target.as_ref(), picked) { self.rename_active_trail(&c.name, step.verb); }
+        let probe = match self.probe_click_or_fallback(step, mode, resolved.ref_id.as_deref(), &role, &before, scoped.as_ref(), truncated, &expect, ctx) {
+            Ok(p) => p,
+            Err(res) => return res,
+        };
         if self.overlay {
             self.paint_current_trail(resolved.ref_id.as_deref(), ctx.top_p);
             if self.overlay_hold_ms > 0
@@ -401,17 +397,13 @@ impl<'a> Engine<'a> {
             self.pulse_target_spotlight(resolved.ref_id.as_deref(), step.verb);
             overlay::set_acting(self.driver, &self.tab, true);
         }
-        let probe = deliver::probe_for(self.driver, &self.tab, step.verb, resolved.ref_id.as_deref(), &role);
         let job = Delivery { verb: step.verb, ref_id: resolved.ref_id.as_deref(), value: value.as_deref(), role: &role, probe, timeout_ms: step.timeout(), expect_url: expect.url.as_deref(), natural: self.natural_input };
         let mut rb = self.deliver_with_popup_retry(&job, before_url.as_deref());
         if let Some(r) = escalate::from_readback(&rb) {
             if self.overlay {
                 overlay::set_acting(self.driver, &self.tab, false);
             }
-            self.last_filled_search = false;
-            let page = rb.error.clone().or(rb.dialog.clone()).or(rb.challenge.clone());
-            let h = Halt { page_text: page, ..Halt::new(r, format!("browse readback: {}", r.as_str())) };
-            return Err(Box::new((Box::new(h), Some(rb), None)));
+            return self.readback_err_or_fallback(step, mode, r, rb, &before, scoped.as_ref(), truncated, &expect, ctx);
         }
         if rb.url.is_none() && rb.dialog.is_none() {
             rb.url = act::current_url(self.driver, &self.tab);

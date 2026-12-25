@@ -44,6 +44,7 @@ impl Engine<'_> {
             .filter(|d| !d.is_empty() && !d.contains("browse readback:") && !d.contains("no dom, url"));
         let human_note = match reason {
             Reason::NoEffect => Some("No change on page — trying another way"),
+            Reason::ToolError if clean_detail.is_some_and(|d| d.to_ascii_lowercase().contains("hidden")) => None,
             Reason::ToolError => Some("Control didn't respond — adjusting"),
             Reason::Timeout => Some("Page taking longer — checking state"),
             Reason::Contradicted | Reason::UnexpectedNav => Some("Page navigated — checking new view"),

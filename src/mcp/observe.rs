@@ -57,6 +57,9 @@ impl Server {
         let client = self.browse.as_mut().ok_or("browse unavailable")?;
         let tab = if let Some(t) = tab_arg {
             let t = t.to_string();
+            if let Some(url) = url_arg {
+                act::navigate_tab(client, &t, url)?;
+            }
             if fg {
                 self.focus_web_tab(&t, fg, desktop_opt.as_ref());
             }
@@ -64,9 +67,6 @@ impl Server {
         } else {
             let url = url_arg.ok_or("tab or url required")?;
             let allow = self.policy.clone().unwrap_or_default();
-            if self.last_web_window_id.is_none() {
-                crate::browse::tabs::close_group(client, "pertinax");
-            }
             let had_group = fg && act::has_group_tab(client, "pertinax");
             let watcher = (!had_group)
                 .then(|| track_desktop.as_ref().map(|d| d.watch_maximize_new_chrome(before_chrome.clone())))
