@@ -55,7 +55,7 @@ pub fn tools() -> Value {
     run_props["done_tasks"] = json!({"type": "array", "items": {"type": "string"}, "description": "Optional titles of top-level tasks to mark completed"});
     run_props["failed_tasks"] = json!({"type": "array", "items": {"type": "string"}, "description": "Optional titles of top-level tasks to mark failed"});
     run_props["upcoming"] = json!({"type": "array", "items": {"type": "string"}, "description": "Alias for tasks"});
-    run_props["overlay_hold_ms"] = json!({"type": "integer", "minimum": 0, "maximum": 10000, "default": 250});
+    run_props["overlay_hold_ms"] = json!({"type": "integer", "minimum": 0, "maximum": 10000, "description": "ms pause before acting (default 0 in dom mode, 250 in natural mode)"});
     let mut resolve_props = page;
     resolve_props["verb"] = json!({"type": "string", "enum": ["click", "fill", "select", "press"]});
     resolve_props["target"] = target_schema();

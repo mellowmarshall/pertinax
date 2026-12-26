@@ -43,6 +43,8 @@ pub struct StepRecord {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub activation: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub visual_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub visual_status: Option<&'static str>,

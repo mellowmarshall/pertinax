@@ -102,7 +102,7 @@ fn fill_value_travels_as_arg_never_in_source() {
 
 #[test]
 fn probes_sample_frames_and_fill_js_rechecks_actionability_and_text_types() {
-    assert!(PROBE.ends_with("},60)})") && !PROBE.contains(",100)"));
+    assert!(PROBE.contains("V.requestAnimationFrame(chk)") && PROBE.contains("fin(true),40") && PROBE.contains("fin(false),80") && !PROBE.contains("},60)})"));
     for needle in ["!e.readOnly", "W.HTMLInputElement", "W.HTMLTextAreaElement", "requestAnimationFrame(()=>fin(true))", "fin(false),80)", "scrollIntoView", "uncovered,stable", "D.elementFromPoint"] {
         assert!(FILL_PROBE.contains(needle), "{needle}");
     }

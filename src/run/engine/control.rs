@@ -263,7 +263,7 @@ impl Engine<'_> {
         }
     }
 
-    pub(super) fn run_steps(&mut self, plan: &Plan, report: &mut super::RunReport) {
+    pub(super) fn run_steps(&mut self, plan: &Plan, report: &mut crate::run::report::RunReport) {
         if self.overlay && !plan.steps.is_empty() && !self.tab.is_empty() {
             self.trail = Some(TrailSession::init(self.driver, &self.tab, plan, &self.run_id));
         }

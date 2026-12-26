@@ -24,6 +24,10 @@ impl Engine<'_> {
     }
 
     pub(super) fn paint_current_trail(&mut self, target_ref: Option<&str>, target_prob: Option<f64>) {
+        self.paint_current_trail_opts(target_ref, target_prob, true);
+    }
+
+    pub(super) fn paint_current_trail_opts(&mut self, target_ref: Option<&str>, target_prob: Option<f64>, show_spot: bool) {
         if !self.overlay {
             return;
         }
@@ -32,7 +36,7 @@ impl Engine<'_> {
         if !overlay::panel::enabled() {
             final_state.target_rect = target_ref.and_then(|r| overlay::fetch_rect(self.driver, &self.tab, r));
         }
-        overlay::paint_trail(self.driver, &self.tab, &final_state);
+        overlay::paint_trail(self.driver, &self.tab, &final_state, show_spot);
     }
 
     pub(super) fn persist_trail(&mut self) {

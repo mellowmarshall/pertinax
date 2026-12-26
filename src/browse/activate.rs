@@ -10,9 +10,9 @@ macro_rules! actionable_js {
 }
 
 const PROBE: &str = concat!(
-    "(e)=>new Promise(res=>{const V=e.ownerDocument.defaultView||window,k='__pertinaxHits';if(!e[k+'Armed']){e[k+'Armed']=1;for(const t of ['mousedown','click'])e.addEventListener(t,()=>{V[k]=(V[k]||0)+1},true)}V[k]=0;let f=false;V.requestAnimationFrame(()=>{f=true});let r=e.getBoundingClientRect();if(r.bottom<0||r.right<0||r.top>V.innerHeight||r.left>V.innerWidth){e.scrollIntoView({block:'center',inline:'center'});r=e.getBoundingClientRect()}V.setTimeout(()=>{",
+    "(e)=>new Promise(res=>{const V=e.ownerDocument.defaultView||window,k='__pertinaxHits';if(!e[k+'Armed']){e[k+'Armed']=1;for(const t of ['mousedown','click'])e.addEventListener(t,()=>{V[k]=(V[k]||0)+1},true)}V[k]=0;let r=e.getBoundingClientRect(),moved=false;if(r.bottom<0||r.right<0||r.top>V.innerHeight||r.left>V.innerWidth){e.scrollIntoView({block:'center',inline:'center'});r=e.getBoundingClientRect();moved=true}let done=0;const fin=f=>{if(done)return;done=1;",
     actionable_js!(),
-    "res({connected:e.isConnected,visible,enabled,uncovered,stable:Math.abs(q.x-r.x)<1&&Math.abs(q.y-r.y)<1&&Math.abs(q.width-r.width)<1&&Math.abs(q.height-r.height)<1,frames:f})},60)})"
+    "res({connected:e.isConnected,visible,enabled,uncovered,stable:Math.abs(q.x-r.x)<1&&Math.abs(q.y-r.y)<1&&Math.abs(q.width-r.width)<1&&Math.abs(q.height-r.height)<1,frames:f})};const chk=()=>{const s=e.getBoundingClientRect();if(!moved&&Math.abs(s.x-r.x)<1&&Math.abs(s.y-r.y)<1&&Math.abs(s.width-r.width)<1&&Math.abs(s.height-r.height)<1)fin(true);else V.setTimeout(()=>fin(true),40)};V.requestAnimationFrame(chk);V.setTimeout(()=>fin(false),80)})"
 );
 
 macro_rules! text_field_js {
