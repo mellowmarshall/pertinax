@@ -783,6 +783,17 @@ class TestPertinaxPanel(unittest.TestCase):
         self.assertEqual(shown, ["show", "refresh"])
         self.assertGreaterEqual(panel_window.compute_anchor(hw, 372)[1], 112)
 
+        # Transient missed ListWindows polls do not kill the panel until 3 consecutive misses
+        panel_window._handle_windows_list(hw, fake_glib, None, [])
+        panel_window._handle_windows_list(hw, fake_glib, None, [])
+        self.assertNotIn("quit", shown)
+        panel_window._handle_windows_list(hw, fake_glib, None, [{"id": 9, "pid": 100, "x": 0, "y": 0, "w": 2560, "h": 1392, "focused": True}])
+        panel_window._handle_windows_list(hw, fake_glib, None, [])
+        panel_window._handle_windows_list(hw, fake_glib, None, [])
+        self.assertNotIn("quit", shown)
+        panel_window._handle_windows_list(hw, fake_glib, None, [])
+        self.assertIn("quit", shown)
+
     def test_toggle_switches_style_and_state_classes(self):
         import panel_chrome
 
