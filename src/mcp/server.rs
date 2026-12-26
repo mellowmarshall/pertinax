@@ -1,4 +1,5 @@
 use super::schema::{PROTOCOL_VERSION, SERVER_INSTRUCTIONS, tools};
+use super::watch::WatchHook;
 use crate::browse::act::{self, Driver};
 use crate::browse::client::BrowseClient;
 use crate::desktop::gnome::GnomeDesktop;
@@ -33,6 +34,7 @@ pub struct Server {
     pub(super) stopped_tabs: HashSet<String>,
     pub(super) stopped_until: Option<Instant>,
     pub(super) last_goal: Option<String>,
+    watch: WatchHook,
 }
 
 pub fn policy_from_env() -> Option<Vec<String>> {
@@ -74,6 +76,7 @@ impl Server {
             stopped_tabs: HashSet::new(),
             stopped_until: None,
             last_goal: None,
+            watch: WatchHook::new(),
         }
     }
 
@@ -118,6 +121,9 @@ impl Server {
     }
 
     fn call(&mut self, name: &str, args: &Value) -> Value {
+        if matches!(name, "computer_run" | "web_run" | "computer_observe" | "web_resolve" | "web_feedback" | "web_overlay") {
+            self.watch.notify_open(name);
+        }
         let out = match name {
             "computer_run" | "web_run" => self.web_run(args),
             "computer_observe" => self.computer_observe(args),
