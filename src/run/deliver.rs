@@ -1,7 +1,8 @@
 use crate::browse::act::{self, Act, Driver, Readback};
-use crate::browse::activate::{self, Activation, ClickProbe, FillCheck};
+use crate::browse::activate::{self, Activation, ClickProbe, FillCheck, SubmitOutcome};
 use crate::dom::diff::url_matches;
 use crate::grammar::step::Verb;
+use crate::safety::confirm;
 
 const LOAD_WAIT_MS: u64 = 3_000;
 const EXPECT_URL_WAIT_MS: u64 = 2_500;
@@ -171,7 +172,80 @@ pub fn send(d: &mut dyn Driver, tab: &str, job: &Delivery<'_>, before_url: Optio
         }
         return rb;
     }
+    if !job.natural
+        && job.verb == Verb::Press
+        && job.value.is_some_and(confirm::is_enter_key)
+    {
+        return send_dom_enter(d, tab, job, before_url);
+    }
     trusted(d, tab, job, before_url)
+}
+
+fn send_dom_enter(d: &mut dyn Driver, tab: &str, job: &Delivery<'_>, before_url: Option<&str>) -> Readback {
+    let armed = activate::arm_key_hit(d, tab);
+    let mut rb = trusted(d, tab, job, before_url);
+    if !armed || !rb.ok || rb.url_changed || rb.dialog.is_some() || rb.challenge.is_some() {
+        return rb;
+    }
+    if activate::key_delivered(d, tab) != Some(false) {
+        return rb;
+    }
+    match activate::dom_submit_with_url(d, tab, job.ref_id) {
+        SubmitOutcome::Done { nav, url } => {
+            rb.activation = Some("dom_submit_fallback");
+            rb.url = url;
+            rb.url = settle_submit(d, tab, job, before_url, nav, rb.url.clone());
+            rb.url_changed = matches!((before_url, rb.url.as_deref()), (Some(b), Some(a)) if a != b);
+            rb
+        }
+        SubmitOutcome::Dialog(t) => {
+            rb.activation = Some("dom_submit_fallback");
+            rb.dialog = Some(t);
+            rb
+        }
+        SubmitOutcome::Skip => Readback {
+            ok: false,
+            error: Some("key event was not delivered to background tab".into()),
+            ..rb
+        },
+        SubmitOutcome::Error(e) => Readback {
+            ok: false,
+            activation: Some("dom_submit_fallback"),
+            error: Some(e),
+            ..rb
+        },
+    }
+}
+
+fn settle_submit(d: &mut dyn Driver, tab: &str, job: &Delivery<'_>, before_url: Option<&str>, nav: bool, initial_url: Option<String>) -> Option<String> {
+    let mut loaded = false;
+    let mut url = initial_url.or_else(|| read_url(d, tab, &mut loaded));
+    match (job.expect_url, before_url) {
+        (Some(w), _) if !url.as_deref().is_some_and(|u| url_matches(u, w)) => {
+            act::wait_url(d, tab, w, EXPECT_URL_WAIT_MS);
+            url = read_url(d, tab, &mut loaded);
+        }
+        (None, Some(b)) if nav && url.as_deref() == Some(b) => {
+            let nav_res = activate::await_nav(d, tab, b);
+            if nav_res != Some(false) {
+                url = read_url(d, tab, &mut loaded);
+                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+                while !cfg!(test) && url.as_deref() == Some(b) && std::time::Instant::now() < deadline {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    url = read_url(d, tab, &mut loaded);
+                }
+            }
+        }
+        (None, Some(b)) if url.as_deref() == Some(b) && activate::await_change(d, tab, b) != Some(false) => {
+            url = read_url(d, tab, &mut loaded);
+        }
+        _ => {}
+    }
+    let document_changed = matches!((url.as_deref(), before_url), (Some(u), b) if b.is_none_or(|b| base(u) != base(b)));
+    if !loaded && document_changed && (nav || job.expect_url.is_some()) {
+        act::wait_load(d, tab, LOAD_WAIT_MS);
+    }
+    url
 }
 
 fn read_url(d: &mut dyn Driver, tab: &str, loaded: &mut bool) -> Option<String> {

@@ -371,7 +371,8 @@ impl<'a> Engine<'a> {
         }
         let mut after_url = self.url.clone();
         let cross_origin = before_url.as_deref().and_then(origin) != after_url.as_deref().and_then(origin);
-        if rb.url_changed && expect.url.is_none() && (!(step.verb == Verb::Click || (step.verb == Verb::Press && self.last_filled_search)) || (cross_origin && !self.click_nav_allowed(step.verb, before_url.as_deref(), after_url.as_deref()))) {
+        let press_search_allowed = step.verb == Verb::Press && (self.last_filled_search || allow_targetless_search || (role == "searchbox" && value.as_deref().is_some_and(crate::safety::confirm::is_enter_key)));
+        if rb.url_changed && expect.url.is_none() && (!(step.verb == Verb::Click || press_search_allowed) || (cross_origin && !self.click_nav_allowed(step.verb, before_url.as_deref(), after_url.as_deref()))) {
             self.last_filled_search = false;
             let to = after_url.as_deref().map(strip_url).unwrap_or_default();
             return Err(Box::new((Box::new(Halt::new(Reason::UnexpectedNav, format!("navigated to {to}"))), Some(rb), None)));

@@ -235,3 +235,64 @@ fn natural_fill_guards_against_stolen_focus_without_typing() {
     let names_fail: Vec<&str> = fail_page.calls.iter().map(|(t, _)| t.as_str()).collect();
     assert_eq!(names_fail, vec!["click", "eval", "eval"]);
 }
+
+#[test]
+fn dom_enter_submits_form_when_key_dropped_and_keeps_trusted_when_delivered() {
+    struct KeyPage {
+        hits: u64,
+        submit: Value,
+        nav_result: Option<bool>,
+        after_url: &'static str,
+        calls: Vec<(String, Value)>,
+    }
+    impl Driver for KeyPage {
+        fn call(&mut self, tool: &str, args: Value, _t: u64) -> Result<ToolOutput, ClientError> {
+            self.calls.push((tool.to_string(), args.clone()));
+            let expr = args["expression"].as_str().unwrap_or_default();
+            let ok = |v: Value| Ok(ToolOutput { text: String::new(), structured: Some(json!({"value": v})), is_error: false });
+            match tool {
+                "press" => Ok(ToolOutput { text: String::new(), structured: Some(json!({"pressed": ["Enter"], "url": BEFORE})), is_error: false }),
+                "wait_for" => Ok(ToolOutput { text: String::new(), structured: Some(json!({})), is_error: false }),
+                "eval" if expr.contains("__pertinaxKeyHitsArmed") || expr.contains("addEventListener('keydown'") => ok(json!(true)),
+                "eval" if expr.contains("__pertinaxKeyHits") => ok(json!(self.hits)),
+                "eval" if expr.contains("requestSubmit") => ok(self.submit.clone()),
+                "eval" if expr.contains("pagehide") => match self.nav_result {
+                    Some(b) => ok(json!(b)),
+                    None => Ok(ToolOutput { text: "Execution context was destroyed".into(), structured: None, is_error: true }),
+                },
+                "eval" if expr == "location.href" => ok(json!(self.after_url)),
+                other => Err(ClientError::Protocol(format!("unexpected {other} {expr}"))),
+            }
+        }
+    }
+
+    let job = Delivery { verb: Verb::Press, ref_id: Some("e2"), value: Some("Enter"), role: "searchbox", probe: None, timeout_ms: 5_000, expect_url: None, natural: false };
+
+    let mut dropped = KeyPage {
+        hits: 0,
+        submit: json!({"res": "done", "nav": true, "url": BEFORE}),
+        nav_result: None,
+        after_url: "https://doc.rust-lang.org/std/?search=vec",
+        calls: Vec::new(),
+    };
+    let rb = send(&mut dropped, "1", &job, Some(BEFORE));
+    assert!(rb.ok && rb.url_changed && rb.activation == Some("dom_submit_fallback"), "{rb:?}");
+    assert_eq!(rb.url.as_deref(), Some("https://doc.rust-lang.org/std/?search=vec"));
+    let names: Vec<&str> = dropped.calls.iter().map(|(t, _)| t.as_str()).collect();
+    assert_eq!(names, vec!["eval", "press", "eval", "eval", "eval", "eval", "wait_for"]);
+
+    let mut delivered_ok = KeyPage { hits: 1, submit: json!({"res": "skip"}), nav_result: Some(false), after_url: BEFORE, calls: Vec::new() };
+    let rb2 = send(&mut delivered_ok, "1", &job, Some(BEFORE));
+    assert!(rb2.ok && rb2.activation.is_none() && !rb2.url_changed);
+    assert_eq!(delivered_ok.calls.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(), vec!["eval", "press", "eval"]);
+
+    let mut no_form = KeyPage { hits: 0, submit: json!({"res": "skip"}), nav_result: Some(false), after_url: BEFORE, calls: Vec::new() };
+    let rb3 = send(&mut no_form, "1", &job, Some(BEFORE));
+    assert!(!rb3.ok && rb3.error.as_deref() == Some("key event was not delivered to background tab"));
+
+    let nat_job = Delivery { natural: true, ..job };
+    let mut nat = KeyPage { hits: 0, submit: json!({"res": "skip"}), nav_result: Some(false), after_url: BEFORE, calls: Vec::new() };
+    let rb4 = send(&mut nat, "1", &nat_job, Some(BEFORE));
+    assert!(rb4.ok && rb4.activation.is_none());
+    assert_eq!(nat.calls.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(), vec!["press"]);
+}

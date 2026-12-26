@@ -560,6 +560,42 @@ fn targetless_enter_allowed_only_on_safe_search_focus() {
 }
 
 #[test]
+fn searchbox_press_enter_allows_same_origin_nav_without_prior_fill() {
+    struct SearchRefTab {
+        url: &'static str,
+    }
+    impl Driver for SearchRefTab {
+        fn call(&mut self, tool: &str, args: Value, _timeout_ms: u64) -> Result<ToolOutput, ClientError> {
+            let ok = |v: Value| Ok(ToolOutput { text: String::new(), structured: Some(json!({"value": v})), is_error: false });
+            let expr = args["expression"].as_str().unwrap_or_default();
+            match tool {
+                "eval" if expr.contains("requestSubmit") => {
+                    self.url = "https://en.wikipedia.org/wiki/Pertinax";
+                    ok(json!({"res": "done", "nav": true, "url": self.url}))
+                }
+                "eval" if expr.contains("addEventListener('keydown'") => ok(json!(true)),
+                "eval" if expr.contains("__pertinaxKeyHits") => ok(json!(0)),
+                "eval" if expr == "location.href" => ok(json!(self.url)),
+                "eval" => ok(json!({"type": "search", "name": "search", "role": "searchbox", "label": "Search Wikipedia"})),
+                "snapshot" => Ok(ToolOutput { text: "- searchbox \"Search Wikipedia\" [ref=e2]\n".into(), structured: None, is_error: false }),
+                "press" => Ok(ToolOutput { text: String::new(), structured: Some(json!({"pressed": ["Enter"], "url": self.url})), is_error: false }),
+                "wait_for" => Ok(ToolOutput { text: String::new(), structured: Some(json!({})), is_error: false }),
+                other => Err(ClientError::Protocol(format!("unexpected {other} {expr}"))),
+            }
+        }
+    }
+    let mut tab = SearchRefTab { url: "https://en.wikipedia.org/wiki/Main_Page" };
+    let mut picker = FakePicker;
+    let plan: Plan = serde_json::from_value(json!({
+        "tab": "1", "auto_accept": true, "allow_origins": ["https://en.wikipedia.org"],
+        "steps": [{"verb": "press", "target": "e2", "value": "Enter"}]
+    })).unwrap();
+    let r = Engine::new(&mut tab, &mut picker, &NoHint, None, Policy::builtin()).run(&plan);
+    assert_eq!((r.completed, r.halted_at), (1, None), "{r:?}");
+    assert_eq!(r.steps[0].readback.as_ref().and_then(|rb| rb.activation), Some("dom_submit_fallback"));
+}
+
+#[test]
 fn human_takeover_logs_and_mines_auto_handback_and_empty_resume() {
     struct PollTab {
         polls: std::collections::VecDeque<Value>,
