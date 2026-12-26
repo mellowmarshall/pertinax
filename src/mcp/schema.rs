@@ -2,7 +2,7 @@ use serde_json::{Value, json};
 
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
 
-pub const SERVER_INSTRUCTIONS: &str = "Use Pertinax (local GPU picker) in batched plans: (1) call web_overlay(state=\"planning\", goal=..., tasks=[...]) before acting; (2) batch multiple {text, role?, within?} query steps per computer_run or web_run call with task set so actions nest as subtasks (pass snapshot refs like \"e12\" only to disambiguate or recover after an escalation, not in 1-step observe-click loops); (3) call web_overlay(state=\"done\") and pass close_tab=true when finished.";
+pub const SERVER_INSTRUCTIONS: &str = "Use Pertinax (local GPU picker) in batched plans: (1) default to background mode (foreground=false, DOM input) so you do not interrupt the user's mouse, keyboard, or active window — pass foreground=true only when the user wants visible control of their active browser; (2) pass goal/tasks on the first computer_run call (no separate planning turn needed) and batch {text, role?, within?} query steps per call (use snapshot refs like \"e12\" only after an escalation); (3) share browser tabs and keep them open — do NOT pass close_tab=true unless the user asks; call web_overlay(state=\"done\") only when the visible panel is active.";
 
 fn target_schema() -> Value {
     json!({
@@ -45,9 +45,9 @@ pub fn tools() -> Value {
     run_props["steps"] = json!({"type": "array", "items": step_schema(), "maxItems": 32});
     run_props["auto_accept"] = json!({"type": "boolean", "description": "Act on picked query targets without escalation, only on allow_origins (default false: shadow mode)"});
     run_props["max_retries"] = json!({"type": "integer", "minimum": 0, "maximum": 3, "default": 0, "description": "Optional retries for no_effect/contradicted in auto_accept mode; transient moving/stale DOM targets always recalc once"});
-    run_props["close_tab"] = json!({"type": "boolean"});
-    run_props["overlay"] = json!({"type": "boolean", "description": "Paint subtitle-style bottom scrim step trail, target glow, and Pause/Stop/Steer controls"});
-    run_props["foreground"] = json!({"type": "boolean", "description": "Open new tab with keepVisible=true"});
+    run_props["close_tab"] = json!({"type": "boolean", "description": "Optional; leave unset/false to keep shared browser tabs open unless the user asked to close the tab"});
+    run_props["overlay"] = json!({"type": "boolean", "description": "Paint docked step trail, target glow, and Pause/Stop/Steer controls (used with foreground=true)"});
+    run_props["foreground"] = json!({"type": "boolean", "description": "Opt in to driving the user's visible active browser window (default false: background tab, never steals mouse/keyboard)"});
     run_props["brain_summary"] = json!({"type": "string", "description": "Summary/thinking text shown in the overlay scrim"});
     run_props["goal"] = json!({"type": "string", "description": "Overall task objective displayed prominently at the top of the overlay HUD"});
     run_props["tasks"] = json!({"type": "array", "items": {"type": "string"}, "description": "Top-level tasks planned by the agent (never wiped when subtasks run); alias: upcoming"});
