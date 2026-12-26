@@ -275,7 +275,7 @@ pub fn dismiss_extension_popup(
 
 pub fn field_value(d: &mut dyn Driver, tab: &str, ref_id: &str) -> Option<String> {
     let expr = "(e)=>String((e&&(e.value!==undefined?e.value:e.textContent))||'')";
-    let out = d.call("eval", json!({"tab": tab, "ref": ref_id, "expression": expr}), 2_000).ok()?;
+    let out = d.call("eval", json!({"tab": tab, "ref": ref_id, "expression": expr, "timeout": 350}), 1_500).ok()?;
     if out.is_error {
         return None;
     }
@@ -475,7 +475,7 @@ const FIELD_PROBE: &str = "(e)=>({type:String(e.type||''),autocomplete:String(e.
 const ACTIVE_FIELD_PROBE: &str = "(()=>{const e=document.activeElement;if(!e)return null;const t=(e.tagName||'').toLowerCase();const r=String(e.getAttribute('role')||'').toLowerCase();if(t!=='input'&&t!=='textarea'&&r!=='searchbox'&&r!=='textbox'&&r!=='combobox')return null;return {type:String(e.type||''),autocomplete:String(e.autocomplete||e.getAttribute('autocomplete')||''),name:String(e.name||e.getAttribute('name')||''),id:String(e.id||''),label:String(e.getAttribute('aria-label')||(e.labels&&e.labels[0]?e.labels[0].textContent:'')||'').slice(0,120),role:r,form_method:String((e.form&&e.form.method)||''),form_action:String((e.form&&e.form.getAttribute('action'))||'').slice(0,160)};})()";
 
 pub fn field_meta(d: &mut dyn Driver, tab: &str, ref_id: &str) -> Option<FieldMeta> {
-    let out = d.call("eval", json!({"tab": tab, "ref": ref_id, "expression": FIELD_PROBE}), 5_000).ok()?;
+    let out = d.call("eval", json!({"tab": tab, "ref": ref_id, "expression": FIELD_PROBE, "timeout": 350}), 1_500).ok()?;
     if out.is_error {
         return None;
     }
