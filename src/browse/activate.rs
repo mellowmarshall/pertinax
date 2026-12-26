@@ -12,7 +12,7 @@ macro_rules! actionable_js {
 const PROBE: &str = concat!(
     "(e)=>new Promise(res=>{const V=e.ownerDocument.defaultView||window,k='__pertinaxHits';if(!e[k+'Armed']){e[k+'Armed']=1;for(const t of ['mousedown','click'])e.addEventListener(t,()=>{V[k]=(V[k]||0)+1},true)}V[k]=0;let r=e.getBoundingClientRect(),moved=false;if(r.bottom<0||r.right<0||r.top>V.innerHeight||r.left>V.innerWidth){e.scrollIntoView({block:'center',inline:'center'});r=e.getBoundingClientRect();moved=true}let done=0;const fin=f=>{if(done)return;done=1;",
     actionable_js!(),
-    "const nt=!!(e.onpointerdown||e.onmousedown||(typeof e.matches==='function'&&e.matches('[data-radix-collection-item],[aria-haspopup=\"menu\"],[aria-haspopup=\"listbox\"],[aria-haspopup=\"dialog\"],[role=\"combobox\"],[role=\"listbox\"],[role=\"menuitem\"],[role=\"slider\"],input[type=\"file\"]')));res({connected:e.isConnected,visible,enabled,uncovered,stable:Math.abs(q.x-r.x)<1&&Math.abs(q.y-r.y)<1&&Math.abs(q.width-r.width)<1&&Math.abs(q.height-r.height)<1,frames:f,needs_trusted:nt,vx:q.left+q.width/2,vy:q.top+q.height/2,vw:W.innerWidth||0,vh:W.innerHeight||0,w:q.width,h:q.height,outer_w:W.outerWidth||0})};if(V.document.hidden||V.document.visibilityState==='hidden')return fin(false);const chk=()=>{const s=e.getBoundingClientRect();if(!moved&&Math.abs(s.x-r.x)<1&&Math.abs(s.y-r.y)<1&&Math.abs(s.width-r.width)<1&&Math.abs(s.height-r.height)<1)fin(true);else V.setTimeout(()=>fin(true),40)};V.requestAnimationFrame(chk);V.setTimeout(()=>fin(false),80)})"
+    "const nt=!!(e.onpointerdown||e.onmousedown||(typeof e.matches==='function'&&e.matches('[data-radix-collection-item],[aria-haspopup=\"menu\"],[aria-haspopup=\"listbox\"],[aria-haspopup=\"dialog\"],[role=\"combobox\"],[role=\"listbox\"],[role=\"menuitem\"],[role=\"slider\"],input[type=\"file\"]')));res({connected:e.isConnected,visible,enabled,uncovered,stable:Math.abs(q.x-r.x)<1&&Math.abs(q.y-r.y)<1&&Math.abs(q.width-r.width)<1&&Math.abs(q.height-r.height)<1,frames:f,needs_trusted:nt,vx:q.left+q.width/2,vy:q.top+q.height/2,vw:W.innerWidth||0,vh:W.innerHeight||0,w:q.width,h:q.height,outer_w:W.outerWidth||0})};if(V.document.hidden||V.document.visibilityState==='hidden')return fin(false);const chk=()=>{const s=e.getBoundingClientRect();if(!moved&&Math.abs(s.x-r.x)<1&&Math.abs(s.y-r.y)<1&&Math.abs(s.width-r.width)<1&&Math.abs(s.height-r.height)<1)fin(true);else V.setTimeout(()=>fin(true),40)};V.requestAnimationFrame(chk);V.setTimeout(()=>fin(false),30)})"
 );
 
 macro_rules! text_field_js {
@@ -25,7 +25,7 @@ const FILL_PROBE: &str = concat!(
     "(e)=>new Promise(res=>{const V=e.ownerDocument.defaultView||window;const r=e.getBoundingClientRect();if(r.bottom<0||r.right<0||r.top>V.innerHeight||r.left>V.innerWidth)e.scrollIntoView({block:'center',inline:'center'});let done=0;const fin=f=>{if(done)return;done=1;",
     actionable_js!(),
     text_field_js!(),
-    "res({connected:e.isConnected,visible,enabled:enabled&&field&&!e.readOnly,uncovered,stable:true,frames:f})};if(V.document.hidden||V.document.visibilityState==='hidden')return fin(false);V.requestAnimationFrame(()=>fin(true));V.setTimeout(()=>fin(false),80)})"
+    "res({connected:e.isConnected,visible,enabled:enabled&&field&&!e.readOnly,uncovered,stable:true,frames:f})};if(V.document.hidden||V.document.visibilityState==='hidden')return fin(false);V.requestAnimationFrame(()=>fin(true));V.setTimeout(()=>fin(false),30)})"
 );
 
 const FILL_DIRECT: &str = concat!(
@@ -38,6 +38,21 @@ const FILL_DIRECT: &str = concat!(
 const SETTLE: &str = "(_,b)=>new Promise(res=>{const W=window;if(location.href!==b)return res(true);let t=0;const o=new MutationObserver(()=>fin(true)),fin=v=>{o.disconnect();W.clearTimeout(t);W.removeEventListener('hashchange',h);res(v)},h=()=>fin(true);o.observe(document,{subtree:true,childList:true,attributes:true,characterData:true});W.addEventListener('hashchange',h);t=W.setTimeout(()=>fin(location.href!==b),400)})";
 
 const WAIT_MUTATE: &str = "(_,ms)=>new Promise(res=>{const W=window;let t=0;const o=new MutationObserver(()=>fin(true)),fin=v=>{o.disconnect();W.clearTimeout(t);res(v)};o.observe(document,{subtree:true,childList:true,attributes:true,characterData:true});t=W.setTimeout(()=>fin(false),Math.max(20,Math.min(Number(ms)||250,1500)))})";
+
+const WAIT_NAV: &str = "(_,b)=>new Promise(res=>{const W=window;if(location.href!==b)return res(true);let t=0;const fin=v=>{W.clearTimeout(t);W.removeEventListener('pagehide',h);W.removeEventListener('hashchange',h);res(v)},h=()=>fin(true);W.addEventListener('pagehide',h);W.addEventListener('hashchange',h);t=W.setTimeout(()=>fin(location.href!==b),2500)})";
+
+const KEY_ARM: &str = "()=>{const W=window,k='__pertinaxKeyHits';if(!W[k+'Armed']){W[k+'Armed']=1;document.addEventListener('keydown',()=>{W[k]=(W[k]||0)+1},true)}W[k]=0;return true}";
+
+const KEY_HITS: &str = "()=>window.__pertinaxKeyHits||0";
+
+macro_rules! dom_submit_body_js {
+    () => {
+        "if(!e||!e.isConnected)return {res:'skip'};const D=e.ownerDocument||document,W=D.defaultView||window;if((e.matches&&e.matches(':disabled'))||(e.closest&&e.closest('[inert],[aria-hidden=\"true\"]')))return {res:'skip'};const runSub=(f,fn)=>{const same=!f.target||f.target==='_self';let nav=false;const onS=ev=>{nav=same&&!ev.defaultPrevented;};f.addEventListener('submit',onS,{once:true});try{fn();}finally{f.removeEventListener('submit',onS);}return nav;};try{if(e instanceof W.HTMLButtonElement||e.getAttribute('role')==='button'||e instanceof W.HTMLAnchorElement){const nav=e.form?runSub(e.form,()=>e.click()):(()=>{e.click();return false;})();return {res:'done',nav,url:String(W.location.href||'')};}const f=e.form;if(!f||!f.isConnected)return {res:'skip'};if(typeof f.requestSubmit==='function'){const nav=runSub(f,()=>f.requestSubmit());return {res:'done',nav,url:String(W.location.href||'')};}const b=f.querySelector('button[type=\"submit\"]:not(:disabled),input[type=\"submit\"]:not(:disabled),button:not([type=\"button\"]):not([type=\"reset\"]):not(:disabled)');if(b){const nav=runSub(f,()=>b.click());return {res:'done',nav,url:String(W.location.href||'')};}return {res:'skip'};}catch(_){return {res:'skip'};}"
+    };
+}
+
+const DOM_SUBMIT_REF: &str = concat!("(e)=>{", dom_submit_body_js!(), "}");
+const DOM_SUBMIT_ACTIVE: &str = concat!("()=>{const e=document.activeElement;", dom_submit_body_js!(), "}");
 
 const HITS: &str = "(e)=>(e.ownerDocument.defaultView||window).__pertinaxHits||0";
 
@@ -201,6 +216,52 @@ pub fn dom_fill(d: &mut dyn Driver, tab: &str, ref_id: &str, value: &str) -> boo
 
 pub fn await_change(d: &mut dyn Driver, tab: &str, before_url: &str) -> Option<bool> {
     eval_t(d, tab, None, SETTLE, Some(before_url), SETTLE_EVAL_TIMEOUT_MS).ok()?.as_bool()
+}
+
+pub fn await_nav(d: &mut dyn Driver, tab: &str, before_url: &str) -> Option<bool> {
+    eval_t(d, tab, None, WAIT_NAV, Some(before_url), 2_800).ok()?.as_bool()
+}
+
+pub fn arm_key_hit(d: &mut dyn Driver, tab: &str) -> bool {
+    eval(d, tab, None, KEY_ARM, None).as_ref().and_then(Value::as_bool) == Some(true)
+}
+
+pub fn key_delivered(d: &mut dyn Driver, tab: &str) -> Option<bool> {
+    eval(d, tab, None, KEY_HITS, None)?.as_u64().map(|n| n > 0)
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum SubmitOutcome {
+    Done { nav: bool, url: Option<String> },
+    Dialog(String),
+    Skip,
+    Error(String),
+}
+
+pub fn dom_submit_with_url(d: &mut dyn Driver, tab: &str, ref_id: Option<&str>) -> SubmitOutcome {
+    let mut args = json!({"tab": tab, "expression": if ref_id.is_some() { DOM_SUBMIT_REF } else { DOM_SUBMIT_ACTIVE }, "timeout": FAST_EVAL_TIMEOUT_MS});
+    if let Some(r) = ref_id {
+        args["ref"] = json!(r);
+    }
+    let out = match d.call("eval", args, 1_500) {
+        Ok(o) => o,
+        Err(e) => return SubmitOutcome::Error(e.to_string()),
+    };
+    if out.is_error {
+        let first = scrub_urls(&out.text.lines().next().unwrap_or_default().chars().take(120).collect::<String>());
+        return if first.to_lowercase().contains("dialog") { SubmitOutcome::Dialog(first) } else { SubmitOutcome::Error(first) };
+    }
+    let Some(obj) = out.structured.as_ref().and_then(|s| s.get("value")).and_then(Value::as_object) else {
+        return SubmitOutcome::Error("unexpected submit result".into());
+    };
+    match obj.get("res").and_then(Value::as_str) {
+        Some("done") => SubmitOutcome::Done {
+            nav: obj.get("nav").and_then(Value::as_bool).unwrap_or(false),
+            url: obj.get("url").and_then(Value::as_str).filter(|u| !u.is_empty()).map(String::from),
+        },
+        Some("skip") => SubmitOutcome::Skip,
+        _ => SubmitOutcome::Error("unexpected submit result".into()),
+    }
 }
 
 pub fn wait_dom_mutation(d: &mut dyn Driver, tab: &str, timeout_ms: u64) -> bool {

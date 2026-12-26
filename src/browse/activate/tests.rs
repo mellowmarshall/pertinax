@@ -109,12 +109,12 @@ fn fill_value_travels_as_arg_never_in_source() {
 
 #[test]
 fn probes_sample_frames_and_fill_js_rechecks_actionability_and_text_types() {
-    assert!(PROBE.contains("V.requestAnimationFrame(chk)") && PROBE.contains("fin(true),40") && PROBE.contains("fin(false),80") && !PROBE.contains("},60)})"));
+    assert!(PROBE.contains("V.requestAnimationFrame(chk)") && PROBE.contains("fin(true),40") && PROBE.contains("fin(false),30") && !PROBE.contains("},60)})"));
     assert!(PROBE.contains("needs_trusted:nt") && PROBE.contains("onpointerdown") && PROBE.contains("data-radix-collection-item") && PROBE.contains("vx:q.left+q.width/2"));
     let pos_probe = ClickProbe { vx: Some(12.0), vy: Some(34.0), vw: Some(1280.0), vh: Some(720.0), w: Some(80.0), h: Some(30.0), outer_w: 1280.0, ..ClickProbe::default() };
     assert_eq!(pos_probe.viewport_pos().unwrap().vx, 12.0);
     assert!(ClickProbe::default().viewport_pos().is_none());
-    for needle in ["!e.readOnly", "W.HTMLInputElement", "W.HTMLTextAreaElement", "requestAnimationFrame(()=>fin(true))", "fin(false),80)", "scrollIntoView", "uncovered,stable", "D.elementFromPoint"] {
+    for needle in ["!e.readOnly", "W.HTMLInputElement", "W.HTMLTextAreaElement", "requestAnimationFrame(()=>fin(true))", "fin(false),30)", "scrollIntoView", "uncovered,stable", "D.elementFromPoint"] {
         assert!(FILL_PROBE.contains(needle), "{needle}");
     }
     assert!(!FILL_PROBE.contains("uncovered:true"));
@@ -156,4 +156,42 @@ fn label_choice_js_checks_guards_and_activation() {
     assert!(label_viewport_pos(&mut d, "1", "e4").is_none());
     assert_eq!(dom_click_label(&mut d, "1", "e4"), Activation::Done);
     assert_eq!(dom_click_label(&mut d, "1", "e4"), Activation::NotActionable);
+}
+
+#[test]
+fn key_probe_and_dom_submit_handle_ref_active_dialog_and_skip() {
+    for js in [DOM_SUBMIT_REF, DOM_SUBMIT_ACTIVE] {
+        for needle in ["requestSubmit", "defaultPrevented", "f.target==='_self'", "HTMLButtonElement", "HTMLAnchorElement", ":disabled", "[inert]"] {
+            assert!(js.contains(needle), "{needle} missing");
+        }
+    }
+    let mut d = fake(vec![
+        json!(true),
+        json!(0),
+        json!(2),
+        json!({"res": "done", "nav": true, "url": "https://en.wikipedia.org/wiki/Main_Page"}),
+        json!({"res": "done", "nav": false, "url": "https://en.wikipedia.org/wiki/Main_Page"}),
+        json!({"res": "skip"}),
+        json!({"err": "A confirm dialog is open: https://h/p?sid=9"}),
+        json!(true),
+    ]);
+    assert!(arm_key_hit(&mut d, "1"));
+    assert_eq!(key_delivered(&mut d, "1"), Some(false));
+    assert_eq!(key_delivered(&mut d, "1"), Some(true));
+    assert_eq!(
+        dom_submit_with_url(&mut d, "1", Some("e2")),
+        SubmitOutcome::Done { nav: true, url: Some("https://en.wikipedia.org/wiki/Main_Page".into()) }
+    );
+    assert_eq!(d.calls[3]["ref"], "e2");
+    assert_eq!(
+        dom_submit_with_url(&mut d, "1", None),
+        SubmitOutcome::Done { nav: false, url: Some("https://en.wikipedia.org/wiki/Main_Page".into()) }
+    );
+    assert!(d.calls[4].get("ref").is_none());
+    assert_eq!(dom_submit_with_url(&mut d, "1", None), SubmitOutcome::Skip);
+    match dom_submit_with_url(&mut d, "1", None) {
+        SubmitOutcome::Dialog(t) => assert!(t.contains("confirm dialog") && !t.contains("sid=9"), "{t}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(await_nav(&mut d, "1", "https://en.wikipedia.org/wiki/Main_Page"), Some(true));
 }
