@@ -7,7 +7,7 @@ use crate::browse::snapshot::Snapshot;
 use crate::dom::diff::{self, Outcome, SnapshotDiff};
 use crate::grammar::step::{Expect, Step, Verb};
 use crate::ledger::redact::{origin, strip_url};
-use crate::run::deliver::sleep_interruptible_ms;
+use crate::browse::activate;
 use crate::run::escalate::Reason;
 use crate::run::report::StepCtx;
 use crate::safety::confirm;
@@ -310,9 +310,16 @@ impl Engine<'_> {
             overlay::set_acting(self.driver, &self.tab, false);
         }
 
-        if !cfg!(test) && sleep_interruptible_ms(120) {
-            clear_fallback_el(self.driver, &self.tab);
-            return Some(Err(Box::new((halt(Reason::UserStopped, "stopped by user"), Some(rb), None))));
+        if !cfg!(test) {
+            if overlay::panel::is_stopped() {
+                clear_fallback_el(self.driver, &self.tab);
+                return Some(Err(Box::new((halt(Reason::UserStopped, "stopped by user"), Some(rb), None))));
+            }
+            activate::wait_dom_mutation(self.driver, &self.tab, 250);
+            if overlay::panel::is_stopped() {
+                clear_fallback_el(self.driver, &self.tab);
+                return Some(Err(Box::new((halt(Reason::UserStopped, "stopped by user"), Some(rb), None))));
+            }
         }
 
         let res = self.observe_after_dom_fallback(step, before, scoped, truncated, before_url.as_deref(), before_held, expect, &mut rb);
@@ -326,9 +333,16 @@ impl Engine<'_> {
 
         if outcome == Outcome::NoEffect && used_pointer && click_fallback_el(self.driver, &self.tab) {
             rb.activation = Some("dom_text_fallback");
-            if !cfg!(test) && sleep_interruptible_ms(120) {
-                clear_fallback_el(self.driver, &self.tab);
-                return Some(Err(Box::new((halt(Reason::UserStopped, "stopped by user"), Some(rb), Some(d)))));
+            if !cfg!(test) {
+                if overlay::panel::is_stopped() {
+                    clear_fallback_el(self.driver, &self.tab);
+                    return Some(Err(Box::new((halt(Reason::UserStopped, "stopped by user"), Some(rb), Some(d)))));
+                }
+                activate::wait_dom_mutation(self.driver, &self.tab, 250);
+                if overlay::panel::is_stopped() {
+                    clear_fallback_el(self.driver, &self.tab);
+                    return Some(Err(Box::new((halt(Reason::UserStopped, "stopped by user"), Some(rb), Some(d)))));
+                }
             }
             match self.observe_after_dom_fallback(step, before, scoped, truncated, before_url.as_deref(), before_held, expect, &mut rb) {
                 Ok((a2, d2, o2)) => {

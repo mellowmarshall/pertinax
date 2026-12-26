@@ -59,6 +59,12 @@ pub fn field_meta(d: &mut dyn Driver, tab: &str, ref_id: &str) -> Option<FieldMe
     serde_json::from_value(out.structured?.get("value")?.clone()).ok()
 }
 
+pub fn page_text(d: &mut dyn Driver, tab: &str) -> Option<String> {
+    d.call("eval", json!({"tab": tab, "expression": "(document.body&&document.body.innerText||'').trim().slice(0,6000)"}), 3_000)
+        .ok()
+        .and_then(|o| (!o.is_error).then_some(o.structured)?.and_then(|s| s.get("value")?.as_str().map(String::from)))
+}
+
 pub fn active_field_meta(d: &mut dyn Driver, tab: &str) -> Option<FieldMeta> {
     let out = d.call("eval", json!({"tab": tab, "expression": ACTIVE_FIELD_PROBE}), 2_000).ok()?;
     if out.is_error {

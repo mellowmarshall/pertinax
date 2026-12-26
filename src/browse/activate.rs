@@ -37,9 +37,11 @@ const FILL_DIRECT: &str = concat!(
 
 const SETTLE: &str = "(_,b)=>new Promise(res=>{const W=window;if(location.href!==b)return res(true);let t=0;const o=new MutationObserver(()=>fin(true)),fin=v=>{o.disconnect();W.clearTimeout(t);W.removeEventListener('hashchange',h);res(v)},h=()=>fin(true);o.observe(document,{subtree:true,childList:true,attributes:true,characterData:true});W.addEventListener('hashchange',h);t=W.setTimeout(()=>fin(location.href!==b),400)})";
 
+const WAIT_MUTATE: &str = "(_,ms)=>new Promise(res=>{const W=window;let t=0;const o=new MutationObserver(()=>fin(true)),fin=v=>{o.disconnect();W.clearTimeout(t);res(v)};o.observe(document,{subtree:true,childList:true,attributes:true,characterData:true});t=W.setTimeout(()=>fin(false),Math.max(20,Math.min(Number(ms)||250,1500)))})";
+
 const HITS: &str = "(e)=>(e.ownerDocument.defaultView||window).__pertinaxHits||0";
 
-const ACTIVATE: &str = concat!("(e)=>{if(!e.isConnected)return 'not_actionable';", actionable_js!(), "if(!(visible&&enabled&&uncovered))return 'not_actionable';e.click();return 'done'}");
+const ACTIVATE: &str = concat!("(e)=>{if(!e.isConnected)return {res:'not_actionable'};", actionable_js!(), "if(!(visible&&enabled&&uncovered))return {res:'not_actionable'};try{e.click();return {res:'done',url:String(W.location.href||'')};}finally{W.__pertinaxActing=false;W.__pertinaxActEndTs=Date.now()+250;}}");
 
 const ACTIVE_FILL_MATCH: &str = "(_,v)=>{const e=document.activeElement;if(!e||!(e instanceof HTMLInputElement||e instanceof HTMLTextAreaElement))return false;const n=s=>String(s).toLowerCase().replace(/[^\\p{L}\\p{N}]/gu,'');return e.value===v||n(e.value)===n(v);}";
 
@@ -201,6 +203,14 @@ pub fn await_change(d: &mut dyn Driver, tab: &str, before_url: &str) -> Option<b
     eval_t(d, tab, None, SETTLE, Some(before_url), SETTLE_EVAL_TIMEOUT_MS).ok()?.as_bool()
 }
 
+pub fn wait_dom_mutation(d: &mut dyn Driver, tab: &str, timeout_ms: u64) -> bool {
+    let ms = timeout_ms.clamp(20, 1_500);
+    eval_t(d, tab, None, WAIT_MUTATE, Some(&ms.to_string()), ms + 250)
+        .ok()
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+}
+
 pub fn delivered(d: &mut dyn Driver, tab: &str, ref_id: &str) -> Option<bool> {
     eval(d, tab, Some(ref_id), HITS, None)?.as_u64().map(|n| n > 0)
 }
@@ -217,28 +227,46 @@ pub enum Activation {
     Error(String),
 }
 
-fn eval_activate(d: &mut dyn Driver, tab: &str, ref_id: &str, expr: &str) -> Activation {
+fn eval_activate_with_url(d: &mut dyn Driver, tab: &str, ref_id: &str, expr: &str) -> (Activation, Option<String>) {
     let out = match d.call("eval", json!({"tab": tab, "ref": ref_id, "expression": expr, "timeout": FAST_EVAL_TIMEOUT_MS}), 1_500) {
         Ok(o) => o,
-        Err(e) => return Activation::Error(e.to_string()),
+        Err(e) => return (Activation::Error(e.to_string()), None),
     };
     if out.is_error {
         let first = scrub_urls(&out.text.lines().next().unwrap_or_default().chars().take(120).collect::<String>());
-        return if first.to_lowercase().contains("dialog") { Activation::Dialog(first) } else { Activation::Error(first) };
+        return (if first.to_lowercase().contains("dialog") { Activation::Dialog(first) } else { Activation::Error(first) }, None);
     }
-    match out.structured.as_ref().and_then(|s| s.get("value")).and_then(Value::as_str) {
-        Some("done") => Activation::Done,
-        Some("not_actionable") => Activation::NotActionable,
-        _ => Activation::Error("unexpected activation result".into()),
+    let val = out.structured.as_ref().and_then(|s| s.get("value"));
+    if let Some(s) = val.and_then(Value::as_str) {
+        return match s {
+            "done" => (Activation::Done, None),
+            "not_actionable" => (Activation::NotActionable, None),
+            _ => (Activation::Error("unexpected activation result".into()), None),
+        };
     }
+    if let Some(obj) = val.and_then(Value::as_object) {
+        return match obj.get("res").and_then(Value::as_str) {
+            Some("done") => (
+                Activation::Done,
+                obj.get("url").and_then(Value::as_str).filter(|u| !u.is_empty()).map(String::from),
+            ),
+            Some("not_actionable") => (Activation::NotActionable, None),
+            _ => (Activation::Error("unexpected activation result".into()), None),
+        };
+    }
+    (Activation::Error("unexpected activation result".into()), None)
+}
+
+pub fn dom_activate_with_url(d: &mut dyn Driver, tab: &str, ref_id: &str) -> (Activation, Option<String>) {
+    eval_activate_with_url(d, tab, ref_id, ACTIVATE)
 }
 
 pub fn dom_activate(d: &mut dyn Driver, tab: &str, ref_id: &str) -> Activation {
-    eval_activate(d, tab, ref_id, ACTIVATE)
+    eval_activate_with_url(d, tab, ref_id, ACTIVATE).0
 }
 
 pub fn dom_click_label(d: &mut dyn Driver, tab: &str, ref_id: &str) -> Activation {
-    eval_activate(d, tab, ref_id, ACTIVATE_LABEL)
+    eval_activate_with_url(d, tab, ref_id, ACTIVATE_LABEL).0
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -257,6 +285,11 @@ pub fn focus_and_value(d: &mut dyn Driver, tab: &str, ref_id: &str) -> Option<(b
 
 pub fn verify_fill(d: &mut dyn Driver, tab: &str, ref_id: &str, role: &str, value: &str) -> FillCheck {
     if !fillable(role) {
+        return FillCheck::Held;
+    }
+    if role == "searchbox"
+        && eval(d, tab, None, ACTIVE_FILL_MATCH, Some(value)).as_ref().and_then(Value::as_bool) == Some(true)
+    {
         return FillCheck::Held;
     }
     match eval(d, tab, Some(ref_id), FILL_CHECK, Some(value)) {

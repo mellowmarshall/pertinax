@@ -61,7 +61,7 @@ impl Engine<'_> {
     }
 
     pub fn run(&mut self, plan: &Plan) -> RunReport {
-        let mut report = RunReport { run_id: self.run_id.clone(), tab: None, mode: Mode::Shadow, completed: 0, halted_at: None, steps: Vec::new(), ledger: None, error: None, user_steer: None };
+        let mut report = RunReport { run_id: self.run_id.clone(), tab: None, mode: Mode::Shadow, completed: 0, halted_at: None, steps: Vec::new(), ledger: None, error: None, user_steer: None, page_text: None };
         if let Err(e) = self.attach(plan) {
             report.error = Some(crate::ledger::redact::scrub_urls(&e));
             return report;
@@ -74,6 +74,9 @@ impl Engine<'_> {
         }
         if report.mode == Mode::Shadow {
             report.mode = self.mode();
+        }
+        if plan.include_text && !self.tab.is_empty() && report.halted_at.is_none() {
+            report.page_text = act::probe::page_text(self.driver, &self.tab);
         }
         report.ledger = self.ledger.as_ref().map(|l| l.path.display().to_string());
         report

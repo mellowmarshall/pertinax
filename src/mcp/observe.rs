@@ -131,14 +131,7 @@ impl Server {
             Err(e) => return Err(e),
         };
         let include_text = args["include_text"].as_bool().unwrap_or(false) || raw.contains("visible text block");
-        let page_text = include_text
-            .then(|| {
-                client
-                    .call("eval", json!({"tab": tab, "expression": "(document.body&&document.body.innerText||'').trim().slice(0,6000)"}), 3_000)
-                    .ok()
-                    .and_then(|o| (!o.is_error).then_some(o.structured)?.and_then(|s| s.get("value")?.as_str().map(String::from)))
-            })
-            .flatten();
+        let page_text = include_text.then(|| act::probe::page_text(client, &tab)).flatten();
         let extra_clickables: Vec<String> = client
             .call("eval", json!({"tab": tab, "expression": EXTRA_CLICKABLES_JS}), 2_500)
             .ok()

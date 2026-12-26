@@ -36,7 +36,15 @@ impl Engine<'_> {
         if !overlay::panel::enabled() {
             final_state.target_rect = target_ref.and_then(|r| overlay::fetch_rect(self.driver, &self.tab, r));
         }
-        overlay::paint_trail(self.driver, &self.tab, &final_state, show_spot);
+        let key = (self.tab.clone(), self.url.clone().unwrap_or_default());
+        let sync_top = self.watch_installed_for.as_ref() != Some(&key);
+        let vh = overlay::paint_trail(self.driver, &self.tab, &final_state, show_spot, sync_top, self.cached_viewport_h);
+        if vh.is_some() {
+            self.cached_viewport_h = vh;
+        }
+        if sync_top && !self.tab.is_empty() {
+            self.watch_installed_for = Some(key);
+        }
     }
 
     pub(super) fn persist_trail(&mut self) {
@@ -322,7 +330,11 @@ impl Engine<'_> {
             }
             Err(e) if super::is_transient_snapshot_err(&e) => {
                 if self.retry_settle_ms > 0 {
-                    std::thread::sleep(std::time::Duration::from_millis(self.retry_settle_ms));
+                    if !cfg!(test) && !self.tab.is_empty() {
+                        crate::browse::activate::wait_dom_mutation(self.driver, &self.tab, self.retry_settle_ms);
+                    } else {
+                        std::thread::sleep(std::time::Duration::from_millis(self.retry_settle_ms));
+                    }
                 }
                 act::snapshot(self.driver, &self.tab)
             }

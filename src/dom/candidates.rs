@@ -4,7 +4,7 @@ use crate::grammar::step::{TargetSpec, Verb};
 use crate::pick::lexical;
 use serde::Serialize;
 
-pub const TOP_K: usize = 24;
+pub const TOP_K: usize = 12;
 pub const MAX_TOKENS: usize = 40;
 
 #[derive(Debug, Clone, Serialize, PartialEq)]

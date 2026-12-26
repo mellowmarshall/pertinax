@@ -170,10 +170,15 @@ impl GnomeDesktop {
 
     pub fn dismiss_extension_popup(&self, web_window_id: Option<u64>) -> bool {
         let esc_ok = self.call("press_key", json!({"keys": "Escape"}), CALL_TIMEOUT).is_ok();
-        std::thread::sleep(Duration::from_millis(180));
         let focus_ok = web_window_id.is_some_and(|wid| {
+            let deadline = Instant::now() + Duration::from_millis(200);
             let ok = self.activate_window(wid).is_ok();
-            std::thread::sleep(Duration::from_millis(120));
+            while Instant::now() < deadline {
+                if self.list_windows().ok().is_some_and(|ws| ws.iter().any(|w| w.window_id == wid && w.focused)) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
             ok
         });
         esc_ok || focus_ok
