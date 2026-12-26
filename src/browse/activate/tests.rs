@@ -39,7 +39,8 @@ fn actionability_js_covers_inert_disabled_opacity_collapse_and_frame_realm() {
             assert!(js.contains(needle), "{needle} missing");
         }
     }
-    assert!(ACTIVATE.find("not_actionable';e.click()").is_some(), "re-check precedes click");
+    assert!(ACTIVATE.find("not_actionable'};try{e.click()").is_some(), "re-check precedes click");
+    assert!(ACTIVATE.contains("W.__pertinaxActing=false") && ACTIVATE.contains("W.location.href"));
 }
 
 #[test]
@@ -59,6 +60,7 @@ fn activation_outcomes_are_distinct_and_dialog_text_is_scrubbed() {
         json!({"err": "A confirm dialog is open: \"Leave https://h/p?sid=9 now?\"."}),
         json!({"err": "No element"}),
         json!(true),
+        json!({"res": "done", "url": "https://example.test/after"}),
     ]);
     assert_eq!(dom_activate(&mut d, "1", "e7"), Activation::Done);
     assert_eq!(dom_activate(&mut d, "1", "e7"), Activation::NotActionable);
@@ -68,6 +70,7 @@ fn activation_outcomes_are_distinct_and_dialog_text_is_scrubbed() {
     }
     assert!(matches!(dom_activate(&mut d, "1", "e7"), Activation::Error(_)));
     assert!(matches!(dom_activate(&mut d, "1", "e7"), Activation::Error(_)));
+    assert_eq!(dom_activate_with_url(&mut d, "1", "e7"), (Activation::Done, Some("https://example.test/after".into())));
 }
 
 #[test]
@@ -75,6 +78,7 @@ fn fill_value_travels_as_arg_never_in_source() {
     let mut d = fake(vec![
         json!("ok"),
         json!("set"),
+        json!(false),
         json!("fail"),
         json!({"err": "detached"}),
         json!(true),
@@ -87,10 +91,13 @@ fn fill_value_travels_as_arg_never_in_source() {
     assert_eq!(verify_fill(&mut d, "1", "e5", "textbox", "x"), FillCheck::Set);
     assert_eq!(verify_fill(&mut d, "1", "e5", "searchbox", "x"), FillCheck::Failed);
     assert_eq!(verify_fill(&mut d, "1", "e5", "textbox", "x"), FillCheck::Held);
-    assert!(d.calls[4].get("ref").is_none(), "activeElement fallback runs only when ref eval fails");
+    assert!(d.calls[5].get("ref").is_none(), "activeElement fallback runs only when ref eval fails");
     assert_eq!(verify_fill(&mut d, "1", "e5", "textbox", "x"), FillCheck::Failed);
     assert_eq!(verify_fill(&mut d, "1", "e5", "textbox", "4111111111111111"), FillCheck::Held);
     assert_eq!(verify_fill(&mut d, "1", "e5", "combobox", "x"), FillCheck::Held);
+    let mut ds = fake(vec![json!(true)]);
+    assert_eq!(verify_fill(&mut ds, "1", "e2", "searchbox", "Pertinax"), FillCheck::Held);
+    assert!(ds.calls[0].get("ref").is_none(), "searchbox checks activeElement before ref eval");
     assert_eq!(d.calls[0]["arg"], "s3cr3t\"x");
     assert_eq!(d.calls[0]["timeout"], json!(350));
     assert!(d.calls.iter().all(|c| !c["expression"].as_str().unwrap().contains("s3cr3t")));

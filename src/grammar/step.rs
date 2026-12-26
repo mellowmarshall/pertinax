@@ -205,6 +205,8 @@ pub struct Plan {
     pub failed_tasks: Vec<String>,
     #[serde(default)]
     pub overlay_hold_ms: Option<u64>,
+    #[serde(default)]
+    pub include_text: bool,
     #[serde(default, alias = "step")]
     pub steps: Vec<Step>,
 }

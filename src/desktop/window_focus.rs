@@ -61,12 +61,18 @@ impl GnomeDesktop {
             }
             let _ = self.activate_window(window_id);
             let _ = self.call("press_key", json!({"window_id": window_id, "keys": "alt+f10"}), CALL_TIMEOUT);
-            std::thread::sleep(Duration::from_millis(110));
-            if let Some(after) = self.list_windows().ok().and_then(|ws| ws.into_iter().find(|w| w.window_id == window_id)) {
-                if is_max(&after) {
-                    return Some(after);
+            let deadline = Instant::now() + Duration::from_millis(180);
+            loop {
+                if let Some(after) = self.list_windows().ok().and_then(|ws| ws.into_iter().find(|w| w.window_id == window_id)) {
+                    if is_max(&after) {
+                        return Some(after);
+                    }
+                    last = Some(after);
                 }
-                last = Some(after);
+                if Instant::now() >= deadline {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(15));
             }
         }
         last
@@ -121,22 +127,38 @@ impl GnomeDesktop {
         };
         if let Some(keys) = jump_key {
             let _ = self.call("press_key", json!({"window_id": window_id, "keys": keys}), CALL_TIMEOUT);
-            std::thread::sleep(Duration::from_millis(75));
-            if let Some(w) = self.list_windows().ok().and_then(|ws| ws.into_iter().find(|w| w.window_id == window_id)) {
-                win = w;
-            }
-            if loc.title.is_empty() || tab_title_matches(&win.title, &loc.title) {
-                return Some(win);
+            let deadline = Instant::now() + Duration::from_millis(150);
+            loop {
+                if let Some(w) = self.list_windows().ok().and_then(|ws| ws.into_iter().find(|w| w.window_id == window_id)) {
+                    win = w;
+                    if loc.title.is_empty() || tab_title_matches(&win.title, &loc.title) {
+                        return Some(win);
+                    }
+                }
+                if Instant::now() >= deadline {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(15));
             }
         }
         for _ in 0..loc.window_count.min(12) {
             let _ = self.call("press_key", json!({"window_id": window_id, "keys": "ctrl+pagedown"}), CALL_TIMEOUT);
-            std::thread::sleep(Duration::from_millis(75));
-            if let Some(w) = self.list_windows().ok().and_then(|ws| ws.into_iter().find(|w| w.window_id == window_id)) {
-                win = w;
-            }
-            if tab_title_matches(&win.title, &loc.title) {
-                return Some(win);
+            let prev_title = win.title.clone();
+            let deadline = Instant::now() + Duration::from_millis(150);
+            loop {
+                if let Some(w) = self.list_windows().ok().and_then(|ws| ws.into_iter().find(|w| w.window_id == window_id)) {
+                    win = w;
+                    if tab_title_matches(&win.title, &loc.title) {
+                        return Some(win);
+                    }
+                    if win.title != prev_title {
+                        break;
+                    }
+                }
+                if Instant::now() >= deadline {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(15));
             }
         }
         Some(win)

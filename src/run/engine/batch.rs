@@ -283,7 +283,7 @@ impl Engine<'_> {
             let url_now = self.url.clone();
             let mut rb = self.deliver_with_popup_retry(&job, url_now.as_deref());
             deliver::check_fill(self.driver, &self.tab, &job, &mut rb);
-            if self.overlay {
+            if self.overlay && rb.activation != Some("dom_direct") {
                 overlay::set_acting(self.driver, &self.tab, false);
             }
             if let Some(r) = escalate::from_readback(&rb) {

@@ -49,6 +49,8 @@ pub struct Engine<'a> {
     last_snap: Option<Snapshot>,
     pending_poll: Option<overlay::ControlPoll>,
     last_polled_focus: Option<bool>,
+    watch_installed_for: Option<(String, String)>,
+    cached_viewport_h: Option<f64>,
     trail: Option<TrailSession>,
     pub(super) active_surface: surface::ActiveSurface,
 }
@@ -99,6 +101,8 @@ impl<'a> Engine<'a> {
             last_snap: None,
             pending_poll: None,
             last_polled_focus: None,
+            watch_installed_for: None,
+            cached_viewport_h: None,
             trail: None,
             active_surface: surface::ActiveSurface::None,
         }
@@ -134,7 +138,11 @@ impl<'a> Engine<'a> {
                 self.paint_internal_retry(trail_idx, e.0.reason);
             }
             if self.retry_settle_ms > 0 {
-                std::thread::sleep(std::time::Duration::from_millis(self.retry_settle_ms));
+                if !cfg!(test) && !self.tab.is_empty() {
+                    crate::browse::activate::wait_dom_mutation(self.driver, &self.tab, self.retry_settle_ms);
+                } else {
+                    std::thread::sleep(std::time::Duration::from_millis(self.retry_settle_ms));
+                }
             }
         };
         let mut rep = StepReport {
@@ -262,7 +270,9 @@ impl<'a> Engine<'a> {
         if step.verb.is_assertion() {
             return self.assert(step, value.as_deref()).map(|o| (o, None, None, None)).map_err(bare);
         }
+        let t_snap = Instant::now();
         let before = self.snapshot().map_err(bare)?;
+        ctx.snap_ms = Some(t_snap.elapsed().as_millis() as u64);
         self.hydrate_trail_labels(&before);
         let truncated = self.truncated;
         let has_collapsed = self.has_collapsed;
@@ -316,10 +326,12 @@ impl<'a> Engine<'a> {
         let picked = resolved.ref_id.as_deref().and_then(|r| ctx.candidates.iter().find(|c| c.id == r));
         let role = picked.map(|c| c.role.clone()).unwrap_or_default();
         if let (Some(TargetSpec::Ref(_)), Some(c)) = (step.target.as_ref(), picked) { self.rename_active_trail(&c.name, step.verb); }
+        let t_probe = Instant::now();
         let probe = match self.probe_click_or_fallback(step, mode, resolved.ref_id.as_deref(), &role, &before, scoped.as_ref(), truncated, &expect, ctx) {
             Ok(p) => p,
             Err(res) => return res,
         };
+        ctx.probe_ms = Some(t_probe.elapsed().as_millis() as u64);
         let will_pulse = self.overlay && overlay::panel::enabled() && resolved.ref_id.is_some() && matches!(step.verb, Verb::Click | Verb::Fill | Verb::Select);
         if self.overlay {
             self.paint_current_trail_opts(resolved.ref_id.as_deref(), ctx.top_p, !will_pulse);
@@ -336,10 +348,12 @@ impl<'a> Engine<'a> {
                 overlay::set_acting(self.driver, &self.tab, true);
             }
         }
+        let t_act = Instant::now();
         let job = Delivery { verb: step.verb, ref_id: resolved.ref_id.as_deref(), value: value.as_deref(), role: &role, probe, timeout_ms: step.timeout(), expect_url: expect.url.as_deref(), natural: self.natural_input };
         let mut rb = self.deliver_with_popup_retry(&job, before_url.as_deref());
+        ctx.act_ms = Some(t_act.elapsed().as_millis() as u64);
         if let Some(r) = escalate::from_readback(&rb) {
-            if self.overlay {
+            if self.overlay && rb.activation != Some("dom_direct") {
                 overlay::set_acting(self.driver, &self.tab, false);
             }
             return self.readback_err_or_fallback(step, mode, r, rb, &before, scoped.as_ref(), truncated, &expect, ctx);
@@ -352,7 +366,7 @@ impl<'a> Engine<'a> {
             self.url = Some(u.clone());
         }
         deliver::check_fill(self.driver, &self.tab, &job, &mut rb);
-        if self.overlay {
+        if self.overlay && rb.activation != Some("dom_direct") {
             overlay::set_acting(self.driver, &self.tab, false);
         }
         let mut after_url = self.url.clone();
@@ -362,7 +376,9 @@ impl<'a> Engine<'a> {
             let to = after_url.as_deref().map(strip_url).unwrap_or_default();
             return Err(Box::new((Box::new(Halt::new(Reason::UnexpectedNav, format!("navigated to {to}"))), Some(rb), None)));
         }
+        let t_post = Instant::now();
         let (mut after, mut d) = self.observe(&before, scoped.as_ref(), truncated, (before_url.as_deref(), after_url.as_deref())).map_err(|h| Box::new((h, Some(rb.clone()), None)))?;
+        ctx.post_snap_ms = Some(t_post.elapsed().as_millis() as u64);
         let recheck = match expect.url.as_deref() {
             Some(w) => !after_url.as_deref().is_some_and(|u| diff::url_matches(u, w)),
             None => rb.activation == Some("dom_direct"),

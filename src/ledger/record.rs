@@ -50,6 +50,14 @@ pub struct StepRecord {
     pub visual_status: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub surface: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snap_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub probe_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub act_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub post_snap_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]

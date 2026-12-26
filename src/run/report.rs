@@ -69,6 +69,8 @@ pub struct RunReport {
     pub error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user_steer: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_text: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -99,6 +101,10 @@ pub struct StepCtx {
     pub confirm_source: Option<&'static str>,
     pub visual: Option<VisualOutcome>,
     pub surface: Option<&'static str>,
+    pub snap_ms: Option<u64>,
+    pub probe_ms: Option<u64>,
+    pub act_ms: Option<u64>,
+    pub post_snap_ms: Option<u64>,
 }
 
 pub fn sensitive_value(step: &Step) -> Option<String> {
@@ -230,6 +236,10 @@ pub fn record(run_id: &str, step: &Step, rep: &StepReport, reason: Option<Reason
         visual_ms: ctx.visual.as_ref().map(|v| v.ms),
         visual_status: ctx.visual.as_ref().map(|v| v.status.as_str()),
         surface: ctx.surface,
+        snap_ms: ctx.snap_ms,
+        probe_ms: ctx.probe_ms,
+        act_ms: ctx.act_ms,
+        post_snap_ms: ctx.post_snap_ms,
     }
 }
 

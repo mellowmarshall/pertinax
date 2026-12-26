@@ -155,18 +155,18 @@ pub fn send(d: &mut dyn Driver, tab: &str, job: &Delivery<'_>, before_url: Optio
     if job.direct()
         && let Some(r) = job.click_ref()
     {
-        let mut rb = match activate::dom_activate(d, tab, r) {
-            Activation::Done => Readback { ok: true, ..Readback::default() },
+        let (act_res, act_url) = activate::dom_activate_with_url(d, tab, r);
+        let mut rb = match act_res {
+            Activation::Done => Readback { ok: true, url: act_url, ..Readback::default() },
             Activation::Dialog(t) => Readback { ok: true, dialog: Some(t), ..Readback::default() },
             Activation::NotActionable => return Readback { error: Some("target not actionable at activation".into()), ..Readback::default() },
-            Activation::Error(e) => Readback { error: Some(e), activation: Some("dom_direct"), ..Readback::default() },
+            Activation::Error(e) => return Readback { error: Some(e), activation: Some("dom_direct"), ..Readback::default() },
         };
-        if !rb.ok {
-            return rb;
-        }
         rb.activation = Some("dom_direct");
         if rb.dialog.is_none() {
-            rb.url = settle(d, tab, job, before_url);
+            if rb.url.is_none() || job.expect_url.is_some() || job.role == "link" {
+                rb.url = settle(d, tab, job, before_url);
+            }
             rb.url_changed = matches!((before_url, rb.url.as_deref()), (Some(b), Some(a)) if a != b);
         }
         return rb;

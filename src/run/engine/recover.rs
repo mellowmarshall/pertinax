@@ -7,7 +7,7 @@ use crate::desktop::gnome::DesktopWindow;
 use crate::dom::diff::{self, Outcome, SnapshotDiff};
 use crate::grammar::step::{Step, Verb};
 use crate::ledger::redact::{origin, strip_url};
-use crate::run::deliver::{self, Delivery, sleep_interruptible_ms};
+use crate::run::deliver::{self, Delivery};
 use crate::run::escalate::Reason;
 
 pub fn screen_point_for(win: &DesktopWindow, pos: ElementViewportPos) -> Option<(i64, i64)> {
@@ -272,8 +272,14 @@ impl Engine<'_> {
             return Ok(());
         }
         rb.activation = Some("os_mouse_fallback");
-        if !cfg!(test) && sleep_interruptible_ms(120) {
-            return Err(halt(Reason::UserStopped, "stopped by user"));
+        if !cfg!(test) {
+            if overlay::panel::is_stopped() {
+                return Err(halt(Reason::UserStopped, "stopped by user"));
+            }
+            activate::wait_dom_mutation(self.driver, &self.tab, 250);
+            if overlay::panel::is_stopped() {
+                return Err(halt(Reason::UserStopped, "stopped by user"));
+            }
         }
         self.refresh_url();
         let expect = step.expect();

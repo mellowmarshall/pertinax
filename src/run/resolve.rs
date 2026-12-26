@@ -229,7 +229,9 @@ pub fn resolve_with_mode(d: &mut dyn Driver, tab: &str, snap: &Snapshot, step: &
             let h = opaque_or_none(d, tab, cur_snap, step, query, full_auto);
             if mode == Mode::AutoAccept && h.reason == Reason::NoCandidate && load_retries < 2 && looks_loading(cur_snap) {
                 load_retries += 1;
-                std::thread::sleep(std::time::Duration::from_millis(600));
+                if !cfg!(test) {
+                    crate::browse::activate::wait_dom_mutation(d, tab, 600);
+                }
                 if let Ok((next_snap, _)) = act::snapshot(d, tab) {
                     refreshed = Some(next_snap);
                     continue;
@@ -292,7 +294,9 @@ pub fn resolve_with_mode(d: &mut dyn Driver, tab: &str, snap: &Snapshot, step: &
             let r = verdict.reason.unwrap_or(Reason::NoCandidate);
             if mode == Mode::AutoAccept && r == Reason::NoCandidate && load_retries < 2 && looks_loading(cur_snap) {
                 load_retries += 1;
-                std::thread::sleep(std::time::Duration::from_millis(600));
+                if !cfg!(test) {
+                    crate::browse::activate::wait_dom_mutation(d, tab, 600);
+                }
                 if let Ok((next_snap, _)) = act::snapshot(d, tab) {
                     refreshed = Some(next_snap);
                     continue;

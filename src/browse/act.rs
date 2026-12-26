@@ -241,6 +241,19 @@ pub fn current_url(d: &mut dyn Driver, tab: &str) -> Option<String> {
     current_url_result(d, tab).ok()
 }
 
+fn wait_until_url_ready(d: &mut dyn Driver, tab: &str, max_ms: u64) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(max_ms);
+    loop {
+        if current_url(d, tab).is_some() {
+            return true;
+        }
+        if cfg!(test) || std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
 pub fn dismiss_extension_popup(
     d: &mut dyn Driver,
     tab: &str,
@@ -249,19 +262,13 @@ pub fn dismiss_extension_popup(
     foreground: bool,
 ) -> bool {
     let rb = press_key(d, tab, "Escape", 3_000, None);
-    if !cfg!(test) {
-        std::thread::sleep(std::time::Duration::from_millis(200));
-    }
-    if current_url(d, tab).is_some() {
+    if wait_until_url_ready(d, tab, 250) {
         return true;
     }
     if foreground && let Some(desk) = desktop {
         let desk_ok = desk.dismiss_extension_popup(web_window_id);
         let rb2 = press_key(d, tab, "Escape", 3_000, None);
-        if !cfg!(test) {
-            std::thread::sleep(std::time::Duration::from_millis(200));
-        }
-        return desk_ok || rb2.ok || current_url(d, tab).is_some();
+        return desk_ok || rb2.ok || wait_until_url_ready(d, tab, 250);
     }
     rb.ok
 }

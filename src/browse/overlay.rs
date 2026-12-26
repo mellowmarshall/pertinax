@@ -171,10 +171,14 @@ pub fn fetch_rect(d: &mut dyn Driver, tab: &str, ref_id: &str) -> Option<Rect> {
     ([x, y, w, h].iter().all(|n| n.is_finite()) && w > 1.0 && h > 1.0).then_some(Rect { x, y, w, h })
 }
 
-pub fn paint_trail(d: &mut dyn Driver, tab: &str, state: &OverlayState, show_spot: bool) {
+pub fn paint_trail(d: &mut dyn Driver, tab: &str, state: &OverlayState, show_spot: bool, sync_top: bool, cached_vh: Option<f64>) -> Option<f64> {
     if panel::enabled() {
         let clear_spot = state.target_ref.is_none() || matches!(state.status.as_str(), "done" | "stopped" | "paused" | "takeover");
-        let vh = spotlight::sync_top_frame(d, tab, clear_spot);
+        let vh = if sync_top || clear_spot {
+            spotlight::sync_top_frame(d, tab, clear_spot).or(cached_vh)
+        } else {
+            cached_vh
+        };
         let mut with_vh = state.clone();
         if vh.is_some() {
             with_vh.viewport_h = vh;
@@ -186,10 +190,11 @@ pub fn paint_trail(d: &mut dyn Driver, tab: &str, state: &OverlayState, show_spo
         {
             spotlight::paint_spotlight_ref(d, tab, ref_id, &state.status, false, state.status == "confirm", false);
         }
-        return;
+        return vh;
     }
     let arg: Value = serde_json::to_value(state).unwrap_or(Value::Null);
     let _ = d.call("eval", json!({"tab": tab, "arg": arg, "expression": RENDER_JS}), 2_000);
+    cached_vh
 }
 
 pub fn clear(d: &mut dyn Driver, tab: &str) {
@@ -297,7 +302,7 @@ mod tests {
             task: None,
             viewport_h: None,
         };
-        paint_trail(&mut d, "7", &state, true);
+        paint_trail(&mut d, "7", &state, true, true, None);
         assert_eq!(d.calls.len(), 2);
         let expr = d.calls[1].1["expression"].as_str().unwrap();
         assert!(expr.starts_with("(_el, arg)=>{"));
