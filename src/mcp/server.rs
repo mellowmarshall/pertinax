@@ -319,7 +319,9 @@ impl Server {
             crate::browse::overlay::set_status(client, t, state, args["text"].as_str(), args["step"].as_str())?;
             json!({"ok": true, "tab": t, "state": state})
         } else if crate::browse::overlay::panel::enabled() {
-            if !crate::browse::overlay::panel::send_status(state, args["text"].as_str(), args["step"].as_str()) {
+            if state == "done" && self.last_web_window_id.is_none() {
+                crate::browse::overlay::panel::close();
+            } else if !crate::browse::overlay::panel::send_status(state, args["text"].as_str(), args["step"].as_str()) {
                 return Err("persistent panel unavailable".into());
             }
             json!({"ok": true, "panel": true, "state": state})
