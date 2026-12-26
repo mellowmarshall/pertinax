@@ -103,6 +103,10 @@ fn fill_value_travels_as_arg_never_in_source() {
 #[test]
 fn probes_sample_frames_and_fill_js_rechecks_actionability_and_text_types() {
     assert!(PROBE.contains("V.requestAnimationFrame(chk)") && PROBE.contains("fin(true),40") && PROBE.contains("fin(false),80") && !PROBE.contains("},60)})"));
+    assert!(PROBE.contains("needs_trusted:nt") && PROBE.contains("onpointerdown") && PROBE.contains("data-radix-collection-item") && PROBE.contains("vx:q.left+q.width/2"));
+    let pos_probe = ClickProbe { vx: Some(12.0), vy: Some(34.0), vw: Some(1280.0), vh: Some(720.0), w: Some(80.0), h: Some(30.0), outer_w: 1280.0, ..ClickProbe::default() };
+    assert_eq!(pos_probe.viewport_pos().unwrap().vx, 12.0);
+    assert!(ClickProbe::default().viewport_pos().is_none());
     for needle in ["!e.readOnly", "W.HTMLInputElement", "W.HTMLTextAreaElement", "requestAnimationFrame(()=>fin(true))", "fin(false),80)", "scrollIntoView", "uncovered,stable", "D.elementFromPoint"] {
         assert!(FILL_PROBE.contains(needle), "{needle}");
     }

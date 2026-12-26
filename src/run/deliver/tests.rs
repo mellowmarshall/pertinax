@@ -34,7 +34,7 @@ impl Driver for Page {
 }
 
 fn starved(frames: bool) -> Option<ClickProbe> {
-    Some(ClickProbe { connected: true, visible: true, enabled: true, uncovered: true, stable: true, frames })
+    Some(ClickProbe { connected: true, visible: true, enabled: true, uncovered: true, stable: true, frames, ..ClickProbe::default() })
 }
 
 fn click<'a>(role: &'a str, expect_url: Option<&'a str>) -> Delivery<'a> {
@@ -51,6 +51,19 @@ fn button_click_reads_url_once_and_never_waits() {
     let rb = send(&mut p, "1", &click("button", None), Some(BEFORE));
     assert_eq!((rb.activation, rb.url_changed), (Some("dom_direct"), false));
     assert_eq!(tools(&p), vec!["eval", "eval"]);
+}
+
+#[test]
+fn dom_mode_uses_direct_click_unless_needs_trusted_is_set() {
+    let mut p_fast = Page { urls: vec![Some(BEFORE)], ..Page::default() };
+    let fast_job = Delivery { verb: Verb::Click, ref_id: Some("e4"), value: None, role: "button", probe: starved(true), timeout_ms: 5_000, expect_url: None, natural: false };
+    let rb = send(&mut p_fast, "1", &fast_job, Some(BEFORE));
+    assert_eq!(rb.activation, Some("dom_direct"));
+    assert_eq!(tools(&p_fast), vec!["eval", "eval"]);
+
+    let trusted_probe = Some(ClickProbe { needs_trusted: true, ..starved(true).unwrap() });
+    let trusted_job = Delivery { verb: Verb::Click, ref_id: Some("e4"), value: None, role: "button", probe: trusted_probe, timeout_ms: 5_000, expect_url: None, natural: false };
+    assert!(!trusted_job.direct());
 }
 
 #[test]
