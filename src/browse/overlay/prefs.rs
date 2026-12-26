@@ -10,7 +10,7 @@ pub enum FocusMode {
 
 impl Default for FocusMode {
     fn default() -> Self {
-        FocusMode::Focus
+        FocusMode::Background
     }
 }
 
@@ -23,7 +23,7 @@ pub enum InputMode {
 
 impl Default for InputMode {
     fn default() -> Self {
-        InputMode::Natural
+        InputMode::Dom
     }
 }
 
@@ -41,8 +41,8 @@ impl Default for UserPrefs {
     fn default() -> Self {
         UserPrefs {
             full_auto: !cfg!(test),
-            focus_mode: FocusMode::Focus,
-            input_mode: InputMode::Natural,
+            focus_mode: FocusMode::Background,
+            input_mode: InputMode::Dom,
             dock_side: "left".to_string(),
             collapsed: false,
         }
@@ -74,13 +74,10 @@ pub fn effective_foreground(explicit: Option<bool>) -> bool {
     if let Some(v) = explicit {
         return v;
     }
-    match load().focus_mode {
-        FocusMode::Background => false,
-        FocusMode::Focus => {
-            std::env::var("PERTINAX_FOREGROUND").ok().as_deref() == Some("1")
-                || prefs_path().is_some()
-        }
+    if prefs_path().is_some_and(|p| p.is_file()) {
+        return load().focus_mode == FocusMode::Focus;
     }
+    std::env::var("PERTINAX_FOREGROUND").ok().as_deref() == Some("1")
 }
 
 pub fn load() -> UserPrefs {
@@ -119,8 +116,8 @@ mod tests {
     fn default_prefs_safe_in_tests_and_round_trips_via_env() {
         let def = UserPrefs::default();
         assert!(!def.full_auto);
-        assert_eq!(def.focus_mode, FocusMode::Focus);
-        assert_eq!(def.input_mode, InputMode::Natural);
+        assert_eq!(def.focus_mode, FocusMode::Background);
+        assert_eq!(def.input_mode, InputMode::Dom);
         assert_eq!(def.dock_side, "left");
         assert!(!def.collapsed);
 
@@ -142,9 +139,9 @@ mod tests {
         assert!(!norm.full_auto && norm.dock_side == "left");
         assert!(!effective_foreground(Some(false)));
         assert!(effective_foreground(Some(true)));
-        assert!(effective_foreground(None));
-        save(&UserPrefs { focus_mode: FocusMode::Background, ..want }).unwrap();
         assert!(!effective_foreground(None));
+        save(&UserPrefs { focus_mode: FocusMode::Focus, ..want }).unwrap();
+        assert!(effective_foreground(None));
         unsafe { std::env::remove_var("PERTINAX_PREFS_PATH"); }
         let _ = std::fs::remove_dir_all(&dir);
     }

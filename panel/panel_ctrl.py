@@ -235,8 +235,8 @@ def handle_query_cmd(
             "hover_expanded": bool(panel.hover_expanded),
             "dock_side": str(panel.prefs.get("dock_side", "left")),
             "full_auto": bool(panel.prefs.get("full_auto", True)),
-            "focus_mode": str(panel.prefs.get("focus_mode", "focus")),
-            "input_mode": str(panel.prefs.get("input_mode", "natural")),
+            "focus_mode": str(panel.prefs.get("focus_mode", "background")),
+            "input_mode": str(panel.prefs.get("input_mode", "dom")),
             "confirm_pending": bool(panel.confirm_pending),
             "hovering": bool(panel.hovering),
             "done_remaining_s": round(panel.done_remaining_s(), 2),
@@ -263,8 +263,8 @@ def handle_query_cmd(
             "stopped": panel.stopped,
             "steer": steer,
             "full_auto": bool(panel.prefs.get("full_auto", True)),
-            "focus_mode": str(panel.prefs.get("focus_mode", "focus")),
-            "input_mode": str(panel.prefs.get("input_mode", "natural")),
+            "focus_mode": str(panel.prefs.get("focus_mode", "background")),
+            "input_mode": str(panel.prefs.get("input_mode", "dom")),
             "confirm_decision": cd,
         }
     if cmd == "prior_trail":

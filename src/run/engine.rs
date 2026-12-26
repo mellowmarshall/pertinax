@@ -48,6 +48,7 @@ pub struct Engine<'a> {
     last_filled_search: bool,
     last_snap: Option<Snapshot>,
     pending_poll: Option<overlay::ControlPoll>,
+    last_polled_focus: Option<bool>,
     trail: Option<TrailSession>,
     pub(super) active_surface: surface::ActiveSurface,
 }
@@ -97,6 +98,7 @@ impl<'a> Engine<'a> {
             last_filled_search: false,
             last_snap: None,
             pending_poll: None,
+            last_polled_focus: None,
             trail: None,
             active_surface: surface::ActiveSurface::None,
         }

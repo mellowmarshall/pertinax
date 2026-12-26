@@ -129,7 +129,12 @@ impl Engine<'_> {
             }
             from_cache = false;
             if let Some(fa) = poll.full_auto { self.full_auto = fa; }
-            if let Some(fg) = poll.focus_mode { self.foreground = fg; }
+            if let Some(fg) = poll.focus_mode {
+                if self.last_polled_focus.is_some_and(|prev| prev != fg) {
+                    self.foreground = fg;
+                }
+                self.last_polled_focus = Some(fg);
+            }
             if let Some(nat) = poll.natural_input { self.natural_input = nat; }
             if poll.stopped {
                 overlay::spotlight::clear_human_pause(self.driver, &self.tab);

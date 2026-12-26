@@ -393,10 +393,10 @@ class TestPertinaxPanel(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             p = Path(td) / "prefs.json"
             self.assertEqual(panel_prefs.load_prefs(p)["full_auto"], True)
-            self.assertEqual(panel_prefs.load_prefs(p)["input_mode"], "natural")
+            self.assertEqual(panel_prefs.load_prefs(p)["input_mode"], "dom")
             saved = panel_prefs.save_prefs({"full_auto": False, "focus_mode": "background", "input_mode": "dom", "dock_side": "right", "collapsed": True}, p)
             self.assertEqual(panel_prefs.load_prefs(p), saved)
-            self.assertEqual(panel_prefs.normalize_prefs({"dock_side": "top", "focus_mode": "bad", "input_mode": "bad"}), {"full_auto": True, "focus_mode": "focus", "input_mode": "natural", "dock_side": "left", "collapsed": False})
+            self.assertEqual(panel_prefs.normalize_prefs({"dock_side": "top", "focus_mode": "bad", "input_mode": "bad"}), {"full_auto": True, "focus_mode": "background", "input_mode": "dom", "dock_side": "left", "collapsed": False})
 
         self.assertEqual(panel_layout.overlay_bounds_for_window((100, 50, 1200, 800), (0, 0, 2560, 1400), width=372, side="right"), (928, 50, 372, 800))
         self.assertEqual(panel_layout.overlay_bounds_for_window((100, 50, 1200, 800), (64, 27, 2496, 1373), width=372, side="left"), (100, 50, 372, 800))
