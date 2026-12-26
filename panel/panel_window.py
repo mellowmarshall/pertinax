@@ -147,8 +147,12 @@ def _handle_windows_list(panel: Any, glib: Any, pm: Any, wins: list[dict[str, An
         return
     match = next((w for w in wins if w.get("id") == panel.target_window_id), None)
     if match is None:
-        panel.quit()
+        misses = int(getattr(panel, "_win_miss_streak", 0)) + 1
+        panel._win_miss_streak = misses
+        if misses >= 3:
+            panel.quit()
         return
+    panel._win_miss_streak = 0
     panel.last_win_geom = (
         int(match.get("x", 0)),
         int(match.get("y", 0)),
