@@ -13,6 +13,7 @@ const CLICKABLE: &[&str] = &[
     "option",
     "treeitem",
     "combobox",
+    "listbox",
     "gridcell",
     "cell",
     "row",
@@ -94,6 +95,7 @@ mod tests {
         assert!(role_allowed(Verb::Fill, "textbox"));
         assert!(!role_allowed(Verb::Click, "textbox"));
         assert!(role_allowed(Verb::Click, "Button"));
+        assert!(role_allowed(Verb::Click, "listbox"));
         assert!(!role_allowed(Verb::Select, "button"));
         assert!(role_allowed(Verb::Scroll, "anything"));
     }
