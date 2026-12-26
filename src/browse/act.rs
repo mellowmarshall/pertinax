@@ -111,7 +111,7 @@ pub fn open_tab_opts(d: &mut dyn Driver, url: &str, allow: &[String], keep_visib
     if !web_allow.is_empty() {
         args["allowedOrigins"] = json!(web_allow);
     }
-    let out = d.call("navigate", args, 30_000).map_err(|e| e.to_string())?;
+    let out = super::chrome_launch::navigate_with_auto_launch(d, args).map_err(|e| e.to_string())?;
     if out.is_error {
         return Err(out.text);
     }
@@ -127,7 +127,7 @@ pub fn open_tab_opts(d: &mut dyn Driver, url: &str, allow: &[String], keep_visib
 
 pub fn navigate_tab(d: &mut dyn Driver, tab: &str, url: &str) -> Result<String, String> {
     let args = json!({"tab": tab, "url": url, "waitUntil": "load"});
-    let out = d.call("navigate", args, 30_000).map_err(|e| e.to_string())?;
+    let out = super::chrome_launch::navigate_with_auto_launch(d, args).map_err(|e| e.to_string())?;
     if out.is_error {
         return Err(out.text);
     }
