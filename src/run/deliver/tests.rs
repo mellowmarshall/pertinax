@@ -126,7 +126,7 @@ fn starved_text_field_is_filled_directly_with_value_as_arg() {
 
 #[test]
 fn painting_tabs_and_refused_direct_fills_use_trusted_fill() {
-    for (role, frames, reply, want) in [("textbox", true, "set", vec!["fill"]), ("textbox", false, "skip", vec!["eval", "fill"]), ("textbox", false, "fail", vec!["eval", "fill"]), ("combobox", false, "set", vec!["fill"])] {
+    for (role, frames, reply, want) in [("textbox", true, "set", vec!["fill"]), ("textbox", false, "skip", vec!["eval", "fill"]), ("textbox", false, "fail", vec!["eval", "fill"]), ("combobox", false, "set", vec!["fill"]), ("searchbox", false, "set", vec!["fill"])] {
         let mut p = Page { fill_reply: reply, ..Page::default() };
         let rb = send(&mut p, "1", &fill(role, frames), Some(BEFORE));
         assert_eq!((rb.activation, tools(&p)), (None, want), "{role} {frames} {reply}");
