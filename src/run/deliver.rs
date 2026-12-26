@@ -55,7 +55,7 @@ impl Delivery<'_> {
             return None;
         }
         let starved = self.probe.is_some_and(|p| !p.frames && p.actionable());
-        (self.verb == Verb::Fill && starved && activate::fillable(self.role)).then_some((self.ref_id?, self.value?))
+        (self.verb == Verb::Fill && starved && activate::fillable(self.role) && self.role != "searchbox").then_some((self.ref_id?, self.value?))
     }
 }
 

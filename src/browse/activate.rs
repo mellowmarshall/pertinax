@@ -12,7 +12,7 @@ macro_rules! actionable_js {
 const PROBE: &str = concat!(
     "(e)=>new Promise(res=>{const V=e.ownerDocument.defaultView||window,k='__pertinaxHits';if(!e[k+'Armed']){e[k+'Armed']=1;for(const t of ['mousedown','click'])e.addEventListener(t,()=>{V[k]=(V[k]||0)+1},true)}V[k]=0;let r=e.getBoundingClientRect(),moved=false;if(r.bottom<0||r.right<0||r.top>V.innerHeight||r.left>V.innerWidth){e.scrollIntoView({block:'center',inline:'center'});r=e.getBoundingClientRect();moved=true}let done=0;const fin=f=>{if(done)return;done=1;",
     actionable_js!(),
-    "const nt=!!(e.onpointerdown||e.onmousedown||(typeof e.matches==='function'&&e.matches('[data-radix-collection-item],[aria-haspopup=\"menu\"],[aria-haspopup=\"listbox\"],[aria-haspopup=\"dialog\"],[role=\"combobox\"],[role=\"listbox\"],[role=\"menuitem\"],[role=\"slider\"],input[type=\"file\"]')));res({connected:e.isConnected,visible,enabled,uncovered,stable:Math.abs(q.x-r.x)<1&&Math.abs(q.y-r.y)<1&&Math.abs(q.width-r.width)<1&&Math.abs(q.height-r.height)<1,frames:f,needs_trusted:nt,vx:q.left+q.width/2,vy:q.top+q.height/2,vw:W.innerWidth||0,vh:W.innerHeight||0,w:q.width,h:q.height,outer_w:W.outerWidth||0})};const chk=()=>{const s=e.getBoundingClientRect();if(!moved&&Math.abs(s.x-r.x)<1&&Math.abs(s.y-r.y)<1&&Math.abs(s.width-r.width)<1&&Math.abs(s.height-r.height)<1)fin(true);else V.setTimeout(()=>fin(true),40)};V.requestAnimationFrame(chk);V.setTimeout(()=>fin(false),80)})"
+    "const nt=!!(e.onpointerdown||e.onmousedown||(typeof e.matches==='function'&&e.matches('[data-radix-collection-item],[aria-haspopup=\"menu\"],[aria-haspopup=\"listbox\"],[aria-haspopup=\"dialog\"],[role=\"combobox\"],[role=\"listbox\"],[role=\"menuitem\"],[role=\"slider\"],input[type=\"file\"]')));res({connected:e.isConnected,visible,enabled,uncovered,stable:Math.abs(q.x-r.x)<1&&Math.abs(q.y-r.y)<1&&Math.abs(q.width-r.width)<1&&Math.abs(q.height-r.height)<1,frames:f,needs_trusted:nt,vx:q.left+q.width/2,vy:q.top+q.height/2,vw:W.innerWidth||0,vh:W.innerHeight||0,w:q.width,h:q.height,outer_w:W.outerWidth||0})};if(V.document.hidden||V.document.visibilityState==='hidden')return fin(false);const chk=()=>{const s=e.getBoundingClientRect();if(!moved&&Math.abs(s.x-r.x)<1&&Math.abs(s.y-r.y)<1&&Math.abs(s.width-r.width)<1&&Math.abs(s.height-r.height)<1)fin(true);else V.setTimeout(()=>fin(true),40)};V.requestAnimationFrame(chk);V.setTimeout(()=>fin(false),80)})"
 );
 
 macro_rules! text_field_js {
@@ -25,7 +25,7 @@ const FILL_PROBE: &str = concat!(
     "(e)=>new Promise(res=>{const V=e.ownerDocument.defaultView||window;const r=e.getBoundingClientRect();if(r.bottom<0||r.right<0||r.top>V.innerHeight||r.left>V.innerWidth)e.scrollIntoView({block:'center',inline:'center'});let done=0;const fin=f=>{if(done)return;done=1;",
     actionable_js!(),
     text_field_js!(),
-    "res({connected:e.isConnected,visible,enabled:enabled&&field&&!e.readOnly,uncovered,stable:true,frames:f})};V.requestAnimationFrame(()=>fin(true));V.setTimeout(()=>fin(false),80)})"
+    "res({connected:e.isConnected,visible,enabled:enabled&&field&&!e.readOnly,uncovered,stable:true,frames:f})};if(V.document.hidden||V.document.visibilityState==='hidden')return fin(false);V.requestAnimationFrame(()=>fin(true));V.setTimeout(()=>fin(false),80)})"
 );
 
 const FILL_DIRECT: &str = concat!(
