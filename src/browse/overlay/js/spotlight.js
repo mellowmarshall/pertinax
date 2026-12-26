@@ -1,7 +1,6 @@
 (el, arg)=>{
   const id='__pertinax_spotlight_root';
   const CLEAR_MS=140;
-  const GLIDE_MS=180;
   const EASE='cubic-bezier(.2,0,0,1)';
   const reduced=window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const stopLoop=(h)=>{
@@ -96,7 +95,6 @@
     ring.style.height=b.h+'px';
     ring.style.borderRadius=br+'px';
   };
-  const prevBox=host.__dsBox||null;
   const nextBox=boxOf(rawRect);
   host.__dsBox=nextBox;
   host.__dsTarget=hasEl?el:null;
@@ -109,14 +107,7 @@
   ring.style.opacity='1';
   if(!reduced&&ring.animate){
     try{
-      if(prevBox){
-        ring.animate([
-          {left:prevBox.left+'px',top:prevBox.top+'px',width:prevBox.w+'px',height:prevBox.h+'px',opacity:1},
-          {left:nextBox.left+'px',top:nextBox.top+'px',width:nextBox.w+'px',height:nextBox.h+'px',opacity:1},
-        ],{duration:GLIDE_MS,easing:EASE});
-      }else{
-        ring.animate([{opacity:0},{opacity:1}],{duration:140,easing:EASE});
-      }
+      ring.animate([{opacity:0},{opacity:1}],{duration:120,easing:EASE});
     }catch(_e){}
   }
   if(arg&&arg.pulse&&!reduced){
