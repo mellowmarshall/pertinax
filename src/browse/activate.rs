@@ -12,7 +12,7 @@ macro_rules! actionable_js {
 const PROBE: &str = concat!(
     "(e)=>new Promise(res=>{const V=e.ownerDocument.defaultView||window,k='__pertinaxHits';if(!e[k+'Armed']){e[k+'Armed']=1;for(const t of ['mousedown','click'])e.addEventListener(t,()=>{V[k]=(V[k]||0)+1},true)}V[k]=0;let r=e.getBoundingClientRect(),moved=false;if(r.bottom<0||r.right<0||r.top>V.innerHeight||r.left>V.innerWidth){e.scrollIntoView({block:'center',inline:'center'});r=e.getBoundingClientRect();moved=true}let done=0;const fin=f=>{if(done)return;done=1;",
     actionable_js!(),
-    "res({connected:e.isConnected,visible,enabled,uncovered,stable:Math.abs(q.x-r.x)<1&&Math.abs(q.y-r.y)<1&&Math.abs(q.width-r.width)<1&&Math.abs(q.height-r.height)<1,frames:f})};const chk=()=>{const s=e.getBoundingClientRect();if(!moved&&Math.abs(s.x-r.x)<1&&Math.abs(s.y-r.y)<1&&Math.abs(s.width-r.width)<1&&Math.abs(s.height-r.height)<1)fin(true);else V.setTimeout(()=>fin(true),40)};V.requestAnimationFrame(chk);V.setTimeout(()=>fin(false),80)})"
+    "const nt=!!(e.onpointerdown||e.onmousedown||(typeof e.matches==='function'&&e.matches('[data-radix-collection-item],[aria-haspopup=\"menu\"],[aria-haspopup=\"listbox\"],[aria-haspopup=\"dialog\"],[role=\"combobox\"],[role=\"listbox\"],[role=\"menuitem\"],[role=\"slider\"],input[type=\"file\"]')));res({connected:e.isConnected,visible,enabled,uncovered,stable:Math.abs(q.x-r.x)<1&&Math.abs(q.y-r.y)<1&&Math.abs(q.width-r.width)<1&&Math.abs(q.height-r.height)<1,frames:f,needs_trusted:nt,vx:q.left+q.width/2,vy:q.top+q.height/2,vw:W.innerWidth||0,vh:W.innerHeight||0,w:q.width,h:q.height,outer_w:W.outerWidth||0})};const chk=()=>{const s=e.getBoundingClientRect();if(!moved&&Math.abs(s.x-r.x)<1&&Math.abs(s.y-r.y)<1&&Math.abs(s.width-r.width)<1&&Math.abs(s.height-r.height)<1)fin(true);else V.setTimeout(()=>fin(true),40)};V.requestAnimationFrame(chk);V.setTimeout(()=>fin(false),80)})"
 );
 
 macro_rules! text_field_js {
@@ -81,6 +81,22 @@ pub struct ClickProbe {
     pub uncovered: bool,
     pub stable: bool,
     pub frames: bool,
+    #[serde(default)]
+    pub needs_trusted: bool,
+    #[serde(default)]
+    pub vx: Option<f64>,
+    #[serde(default)]
+    pub vy: Option<f64>,
+    #[serde(default)]
+    pub vw: Option<f64>,
+    #[serde(default)]
+    pub vh: Option<f64>,
+    #[serde(default)]
+    pub w: Option<f64>,
+    #[serde(default)]
+    pub h: Option<f64>,
+    #[serde(default)]
+    pub outer_w: f64,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq)]
@@ -108,6 +124,11 @@ pub fn label_viewport_pos(d: &mut dyn Driver, tab: &str, ref_id: &str) -> Option
 impl ClickProbe {
     pub fn actionable(&self) -> bool {
         self.connected && self.visible && self.enabled && self.uncovered && self.stable
+    }
+
+    pub fn viewport_pos(&self) -> Option<ElementViewportPos> {
+        let (vx, vy, vw, vh, w, h) = (self.vx?, self.vy?, self.vw?, self.vh?, self.w?, self.h?);
+        (vw > 1.0 && vh > 1.0 && w > 1.0 && h > 1.0).then_some(ElementViewportPos { vx, vy, vw, vh, w, h, outer_w: self.outer_w })
     }
 }
 

@@ -165,7 +165,7 @@ impl Driver for BackgroundTab {
                 self.filled.push("direct".into());
                 ok(json!("set"))
             }
-            "eval" if expr.contains("requestAnimationFrame") => ok(json!({"connected": true, "visible": true, "enabled": true, "uncovered": true, "stable": true, "frames": self.frames})),
+            "eval" if expr.contains("requestAnimationFrame") => ok(json!({"connected": true, "visible": true, "enabled": true, "uncovered": true, "stable": true, "frames": self.frames, "needs_trusted": self.frames})),
             "eval" if expr.contains("__pertinaxHits||0") => {
                 self.hit_refs.push(args["ref"].as_str().unwrap_or_default().to_string());
                 ok(json!(self.frame_hits))
@@ -645,7 +645,7 @@ fn unrelated_risky_sibling_does_not_block_safe_pick() {
                     if expr.contains("location.href") {
                         json!({"value": if self.clicked.is_some() { "https://pypi.org/project/fastapi/" } else { "https://pypi.org/search/" }})
                     } else {
-                        json!({"value": {"connected": true, "visible": true, "enabled": true, "uncovered": true, "stable": true, "frames": true}})
+                        json!({"value": {"connected": true, "visible": true, "enabled": true, "uncovered": true, "stable": true, "frames": true, "needs_trusted": true}})
                     }
                 }
                 _ => json!({"ok": true}),
@@ -741,7 +741,7 @@ fn unconfirmed_query_grounds_would_pick_and_confirmed_executes_safely() {
                     Ok(ToolOutput { text: String::new(), structured: Some(json!({"filled": [{"target": "x"}], "url": self.url})), is_error: false })
                 }
                 "eval" if expr.contains("autocomplete") => ok(json!({"type": "password", "autocomplete": "current-password", "name": "password", "id": "pw", "label": "Password", "role": "textbox", "form_method": "post", "form_action": "/login"})),
-                "eval" if expr.contains("requestAnimationFrame") => ok(json!({"connected": true, "visible": true, "enabled": true, "uncovered": true, "stable": true, "frames": true})),
+                "eval" if expr.contains("requestAnimationFrame") => ok(json!({"connected": true, "visible": true, "enabled": true, "uncovered": true, "stable": true, "frames": true, "needs_trusted": true})),
                 "eval" if expr.contains("HTMLInputElement.prototype") => ok(json!("ok")),
                 "eval" if expr.contains("location.href") => ok(json!(self.url)),
                 _ => ok(json!(true)),
@@ -829,7 +829,7 @@ fn allowed_cross_origin_click_succeeds_while_disallowed_halts() {
                     self.url = "https://accounts.google.com/signin";
                     ok(json!({"clicked": "button", "url": self.url, "urlChanged": true}))
                 }
-                "eval" if expr.contains("requestAnimationFrame") => ok(json!({"connected": true, "visible": true, "enabled": true, "uncovered": true, "stable": true, "frames": true})),
+                "eval" if expr.contains("requestAnimationFrame") => ok(json!({"connected": true, "visible": true, "enabled": true, "uncovered": true, "stable": true, "frames": true, "needs_trusted": true})),
                 "eval" if expr.contains("HTMLInputElement.prototype") => ok(json!("ok")),
                 "eval" if expr.contains("location.href") => ok(json!(self.url)),
                 _ => ok(json!(true)),
@@ -869,7 +869,7 @@ fn loading_spa_retries_and_finds_hydrated_button() {
                     Ok(ToolOutput { text: text.into(), structured: None, is_error: false })
                 }
                 "click" => ok(json!({"clicked": "button", "url": "https://app.test/card"})),
-                "eval" if expr.contains("requestAnimationFrame") => ok(json!({"connected": true, "visible": true, "enabled": true, "uncovered": true, "stable": true, "frames": true})),
+                "eval" if expr.contains("requestAnimationFrame") => ok(json!({"connected": true, "visible": true, "enabled": true, "uncovered": true, "stable": true, "frames": true, "needs_trusted": true})),
                 "eval" if expr.contains("location.href") => ok(json!("https://app.test/card")),
                 _ => ok(json!(true)),
             }
@@ -1067,7 +1067,7 @@ fn async_spa_click_settles_on_reobserve_without_false_no_effect_or_redeliver() {
                     Ok(ToolOutput { text: String::new(), structured: Some(json!({"clicked": "button", "url": URL})), is_error: false })
                 }
                 "eval" if args["expression"].as_str().unwrap_or_default().contains("requestAnimationFrame") => {
-                    ok(json!({"connected": true, "visible": true, "enabled": true, "uncovered": true, "stable": true, "frames": true}))
+                    ok(json!({"connected": true, "visible": true, "enabled": true, "uncovered": true, "stable": true, "frames": true, "needs_trusted": true}))
                 }
                 "eval" => ok(json!(URL)),
                 other => Err(ClientError::Protocol(format!("unexpected tool {other}"))),
@@ -1100,7 +1100,7 @@ fn settle_async_effect_aborts_when_user_stops() {
                     Ok(ToolOutput { text: String::new(), structured: Some(json!({"clicked": "button", "url": URL})), is_error: false })
                 }
                 "eval" if args["expression"].as_str().unwrap_or_default().contains("requestAnimationFrame") => {
-                    ok(json!({"connected": true, "visible": true, "enabled": true, "uncovered": true, "stable": true, "frames": true}))
+                    ok(json!({"connected": true, "visible": true, "enabled": true, "uncovered": true, "stable": true, "frames": true, "needs_trusted": true}))
                 }
                 "eval" => ok(json!(URL)),
                 other => Err(ClientError::Protocol(format!("unexpected tool {other}"))),
@@ -1265,7 +1265,7 @@ fn new_tab_auto_follows_same_site_and_escalates_cross_site_with_id() {
                 "eval" if expr.contains("requestAnimationFrame") => Ok(ToolOutput {
                     text: String::new(),
                     structured: Some(json!({"value": {
-                        "connected": true, "visible": true, "enabled": true, "uncovered": true, "stable": true, "frames": true
+                        "connected": true, "visible": true, "enabled": true, "uncovered": true, "stable": true, "frames": true, "needs_trusted": true
                     }})),
                     is_error: false,
                 }),
@@ -1328,7 +1328,7 @@ fn full_auto_skips_site_confirm_but_still_blocks_captcha_and_stale_ref_recovers(
                 "eval" if expr.contains("requestAnimationFrame") => Ok(ToolOutput {
                     text: String::new(),
                     structured: Some(json!({"value": {
-                        "connected": true, "visible": true, "enabled": true, "uncovered": true, "stable": true, "frames": true
+                        "connected": true, "visible": true, "enabled": true, "uncovered": true, "stable": true, "frames": true, "needs_trusted": true
                     }})),
                     is_error: false,
                 }),

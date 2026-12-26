@@ -170,10 +170,12 @@ impl Engine<'_> {
             if let Some(win) = wins.as_deref().and_then(|ws| pick_web_window(ws, self.web_window_id)) {
                 self.web_window_id = Some(win.window_id);
                 let bounds = (win.x, win.y, win.w, win.h);
+                let cached = job.probe.and_then(|p| p.viewport_pos());
                 self.os_mouse_click_recover(
                     step,
                     ref_id,
                     &win,
+                    cached,
                     before,
                     scoped,
                     truncated,
@@ -187,6 +189,39 @@ impl Engine<'_> {
                 )?;
             }
         }
+        if *outcome == Outcome::NoEffect
+            && step.verb == Verb::Click
+            && rb.activation == Some("dom_direct")
+            && !overlay::panel::is_stopped()
+            && let Some(r) = job.ref_id
+        {
+            let act_rb = crate::browse::act::dispatch(
+                self.driver,
+                &self.tab,
+                crate::browse::act::Act { verb: Verb::Click, ref_id: Some(r), value: None, timeout_ms: job.timeout_ms, force: false },
+                before_url,
+            );
+            if act_rb.ok {
+                rb.activation = Some("trusted_fallback");
+                self.refresh_url();
+                let now = self.url.clone();
+                if expect.url.is_none()
+                    && before_url.and_then(origin) != now.as_deref().and_then(origin)
+                    && !self.click_nav_allowed(step.verb, before_url, now.as_deref())
+                {
+                    let to = now.as_deref().map(strip_url).unwrap_or_default();
+                    return Err(halt(Reason::UnexpectedNav, &format!("navigated to {to}")));
+                }
+                let (next_after, next_d) = self.observe(before, scoped, truncated, (before_url, now.as_deref()))?;
+                rb.url_changed = next_d.url_changed;
+                *outcome = diff::classify_with_before(step.verb, &expect, before_held, &next_d, rb, &next_after, now.as_deref());
+                *after = next_after;
+                *d = next_d;
+                if *outcome == Outcome::NoEffect {
+                    self.settle_async_effect(step, before, scoped, truncated, before_url, before_held, rb, after, d, outcome)?;
+                }
+            }
+        }
         Ok(())
     }
 
@@ -196,6 +231,7 @@ impl Engine<'_> {
         step: &Step,
         ref_id: &str,
         win: &DesktopWindow,
+        cached_pos: Option<ElementViewportPos>,
         before: &Snapshot,
         scoped: Option<&(Scope<'_>, Snapshot)>,
         truncated: bool,
@@ -210,7 +246,7 @@ impl Engine<'_> {
     where
         F: FnOnce(i64, i64) -> Result<(), String>,
     {
-        let Some(pos) = activate::viewport_pos(self.driver, &self.tab, ref_id) else {
+        let Some(pos) = cached_pos.or_else(|| activate::viewport_pos(self.driver, &self.tab, ref_id)) else {
             return Ok(());
         };
         let Some((sx, sy)) = screen_point_for(win, pos) else {
@@ -361,7 +397,7 @@ mod tests {
 
         assert!(
             eng.os_mouse_click_recover(
-                &step, "e5", &w, &before, None, false, Some("https://shop.test/checkout"), false,
+                &step, "e5", &w, None, &before, None, false, Some("https://shop.test/checkout"), false,
                 &mut rb, &mut after, &mut d, &mut outcome,
                 |sx, sy| {
                     clicked = Some((sx, sy));
@@ -381,7 +417,7 @@ mod tests {
         let mut outcome2 = Outcome::NoEffect;
         assert!(
             eng2.os_mouse_click_recover(
-                &step, "e5", &w, &before, None, false, Some("https://shop.test/checkout"), false,
+                &step, "e5", &w, Some(ElementViewportPos { vx: 500.0, vy: 300.0, vw: 2560.0, vh: 1305.0, w: 120.0, h: 40.0, outer_w: 2560.0 }), &before, None, false, Some("https://shop.test/checkout"), false,
                 &mut rb2, &mut after, &mut d, &mut outcome2,
                 |sx, sy| {
                     assert_eq!((sx, sy), (500, 387));

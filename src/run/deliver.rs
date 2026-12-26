@@ -44,7 +44,10 @@ impl Delivery<'_> {
     }
 
     fn direct(&self) -> bool {
-        !self.natural && self.click_ref().is_some() && self.probe.is_some_and(|p| !p.frames) && activate::may_fallback(self.role, self.probe.as_ref())
+        !self.natural
+            && self.click_ref().is_some()
+            && activate::may_fallback(self.role, self.probe.as_ref())
+            && self.probe.is_some_and(|p| !p.frames || !p.needs_trusted)
     }
 
     fn fill_direct(&self) -> Option<(&str, &str)> {
