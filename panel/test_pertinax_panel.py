@@ -71,7 +71,7 @@ class TestPertinaxPanel(unittest.TestCase):
         mid = ease_out_cubic(200, 400, 0.5)
         self.assertGreater(mid, 300)
         self.assertLess(mid, 400)
-        steps_src = (Path(__file__).resolve().parent / "panel_steps.py").read_text(encoding="utf-8")
+        steps_src = (Path(__file__).resolve().parent / "panel_steps.py").read_text(encoding="utf-8") + (Path(__file__).resolve().parent / "panel_step_rows.py").read_text(encoding="utf-8")
         self.assertIn("Gtk.Revealer" if "Gtk.Revealer" in steps_src else "gtk.Revealer", steps_src)
         self.assertIn("RevealerTransitionType.SLIDE_DOWN", steps_src)
 
@@ -188,7 +188,7 @@ class TestPertinaxPanel(unittest.TestCase):
         for cls in (".ds-pill-failed", ".ds-row-failed", ".ds-badge-failed", ".ds-sub-failed", ".ds-task-meta-failed"):
             self.assertIn(cls, css)
         import panel_glyphs
-        steps_src = (Path(__file__).resolve().parent / "panel_steps.py").read_text(encoding="utf-8")
+        steps_src = (Path(__file__).resolve().parent / "panel_steps.py").read_text(encoding="utf-8") + (Path(__file__).resolve().parent / "panel_step_rows.py").read_text(encoding="utf-8")
         self.assertIn('"failed": "fail"', steps_src)
         self.assertTrue(panel_glyphs.icon_path("fail").is_file())
         self.assertIn('auto_reveal = (i == active_task_idx) and st != "done"', steps_src)
@@ -1044,7 +1044,7 @@ class TestPertinaxPanel(unittest.TestCase):
         self.assertNotIn(b"__BRAND_LOGO_URI__", pt.PANEL_CSS)
 
         self.assertEqual(len(pg.ALL_GLYPHS), 18)
-        steps_src = (Path(__file__).resolve().parent / "panel_steps.py").read_text(encoding="utf-8")
+        steps_src = (Path(__file__).resolve().parent / "panel_steps.py").read_text(encoding="utf-8") + (Path(__file__).resolve().parent / "panel_step_rows.py").read_text(encoding="utf-8")
         self.assertNotIn("ds-spin", steps_src)
         self.assertNotIn("MOTION_BY_STATE", steps_src)
         for name in pg.ALL_GLYPHS:

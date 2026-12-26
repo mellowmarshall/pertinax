@@ -1,5 +1,5 @@
 use super::escalate::Reason;
-use crate::browse::act::{self, Driver, OpaqueSurface};
+use crate::browse::act::{self, Driver, probe::{self, OpaqueSurface}};
 use crate::browse::snapshot::Snapshot;
 use crate::dom::candidates::{self, Candidate};
 use crate::grammar::step::{Step, TargetSpec, ValueSpec, Verb};
@@ -116,7 +116,7 @@ pub fn resolve_targetless_search_enter(d: &mut dyn Driver, tab: &str, step: &Ste
     if !is_enter {
         return false;
     }
-    let Some(meta) = act::active_field_meta(d, tab) else {
+    let Some(meta) = probe::active_field_meta(d, tab) else {
         return false;
     };
     if confirm::check_field(Ask::default(), &meta).is_some() {
@@ -143,7 +143,7 @@ pub fn is_search_fill(d: &mut dyn Driver, tab: &str, step: &Step, ref_id: Option
         return true;
     }
     ref_id
-        .and_then(|r| act::field_meta(d, tab, r))
+        .and_then(|r| probe::field_meta(d, tab, r))
         .is_some_and(|m| confirm::is_safe_search_meta(&m))
 }
 
@@ -157,7 +157,7 @@ fn post_pick_confirm_for(d: &mut dyn Driver, tab: &str, step: &Step, c: &Candida
     let a = ask(step, true);
     let hit = confirm::check(step.verb, a, Some(as_target(c)));
     if step.verb == Verb::Press && a.key.is_some_and(confirm::is_activation_key) && confirm::is_input_role(&c.role) {
-        let meta = act::field_meta(d, tab, &c.id);
+        let meta = probe::field_meta(d, tab, &c.id);
         if let Some(ref m) = meta
             && let Some(fh) = confirm::check_field(a, m)
         {
@@ -179,7 +179,7 @@ fn post_pick_confirm_for(d: &mut dyn Driver, tab: &str, step: &Step, c: &Candida
     if step.verb != Verb::Fill {
         return None;
     }
-    match act::field_meta(d, tab, &c.id) {
+    match probe::field_meta(d, tab, &c.id) {
         Some(meta) => confirm::check_field(a, &meta).map(|h| Halt::confirm(h, cands)),
         None if a.explicit_ref && a.secret => None,
         None => Some(Box::new(Halt { candidates: cands.to_vec(), confirm_source: Some("field_unavailable"), ..Halt::new(Reason::ConfirmRequired, "field metadata unavailable; fail closed".to_string()) })),
@@ -320,7 +320,7 @@ pub fn resolve_with_mode(d: &mut dyn Driver, tab: &str, snap: &Snapshot, step: &
 }
 
 fn opaque_or_none(d: &mut dyn Driver, tab: &str, snap: &Snapshot, step: &Step, query: &str, full_auto: bool) -> Box<Halt> {
-    let opaque = act::opaque_surfaces(d, tab);
+    let opaque = probe::opaque_surfaces(d, tab);
     let matching: Vec<&OpaqueSurface> = opaque.iter().filter(|o| lexical::similarity(query, &o.label) >= 0.5).collect();
     let scan: Vec<&OpaqueSurface> = if matching.is_empty() && snap.interactive_count() == 0 { opaque.iter().collect() } else { matching.clone() };
     let risky = if full_auto {

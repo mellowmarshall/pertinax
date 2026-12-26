@@ -1,4 +1,4 @@
-use crate::browse::act::OpaqueSurface;
+use crate::browse::act::probe::OpaqueSurface;
 use crate::dom::candidates::Candidate;
 use crate::ledger::redact::strip_url;
 use crate::pick::gate::Pick;

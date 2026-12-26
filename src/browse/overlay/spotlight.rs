@@ -24,11 +24,11 @@ pub fn accent_color(status: &str) -> &'static str {
     }
 }
 
-pub fn paint_spotlight_ref(d: &mut dyn Driver, tab: &str, ref_id: &str, status: &str, pulse: bool, dim: bool) {
+pub fn paint_spotlight_ref(d: &mut dyn Driver, tab: &str, ref_id: &str, status: &str, pulse: bool, dim: bool, acting: bool) {
     if tab.is_empty() || ref_id.is_empty() {
         return;
     }
-    let arg = json!({"color": accent_color(status), "pulse": pulse, "dim": dim});
+    let arg = json!({"color": accent_color(status), "pulse": pulse, "dim": dim, "acting": acting});
     let _ = d.call("eval", json!({"tab": tab, "ref": ref_id, "arg": arg, "expression": SPOTLIGHT_JS, "timeout": 350}), 1_500);
 }
 
@@ -120,6 +120,7 @@ mod tests {
         assert!(SPOTLIGHT_JS.contains("adoptedStyleSheets"));
         assert!(SPOTLIGHT_JS.contains("popover"));
         assert!(SPOTLIGHT_JS.contains("requestAnimationFrame"));
+        assert!(SPOTLIGHT_JS.contains("arg.acting"));
         assert_eq!(accent_color("thinking"), "#B7791F");
         assert_eq!(accent_color("running"), "#22C55E");
         assert_eq!(accent_color("paused"), "#7C5CF0");

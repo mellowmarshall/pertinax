@@ -12,13 +12,14 @@ pub(super) enum ConfirmOutcome {
 }
 
 impl Engine<'_> {
-    pub(super) fn pulse_target_spotlight(&mut self, ref_id: Option<&str>, verb: Verb) {
+    pub(super) fn pulse_target_spotlight(&mut self, ref_id: Option<&str>, verb: Verb, acting: bool) -> bool {
         if !self.overlay || !overlay::panel::enabled() || !matches!(verb, Verb::Click | Verb::Fill | Verb::Select) {
-            return;
+            return false;
         }
-        let Some(r) = ref_id else { return };
+        let Some(r) = ref_id else { return false };
         let status = self.trail.as_ref().map(|t| t.status.as_str()).unwrap_or("active");
-        overlay::spotlight::paint_spotlight_ref(self.driver, &self.tab, r, status, true, false);
+        overlay::spotlight::paint_spotlight_ref(self.driver, &self.tab, r, status, true, false, acting);
+        true
     }
 
     pub(super) fn is_human_gate_step(&self, step: &Step, h: &Halt) -> bool {
@@ -38,7 +39,7 @@ impl Engine<'_> {
             return ConfirmOutcome::NotPrompted;
         }
         if let Some(pick) = h.would_pick.as_ref() {
-            overlay::spotlight::paint_spotlight_ref(self.driver, &self.tab, &pick.id, "confirm", false, true);
+            overlay::spotlight::paint_spotlight_ref(self.driver, &self.tab, &pick.id, "confirm", false, true, false);
         }
         let label = self
             .trail

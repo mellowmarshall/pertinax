@@ -31,6 +31,7 @@
   if(arg&&arg.clear){
     return fadeAndHide(document.getElementById(id));
   }
+  if(arg&&arg.acting){window.__pertinaxActing=true;}
   const hasEl=el&&typeof el.getBoundingClientRect==='function';
   const rawRect=hasEl?el.getBoundingClientRect():(arg&&arg.rect?arg.rect:null);
   if(!rawRect||rawRect.width<=1||rawRect.height<=1)return false;

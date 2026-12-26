@@ -220,7 +220,7 @@ impl Engine<'_> {
             }
             if !self.full_auto
                 && step.verb == Verb::Fill
-                && let Some(fm) = act::field_meta(self.driver, &self.tab, &cand.id)
+                && let Some(fm) = act::probe::field_meta(self.driver, &self.tab, &cand.id)
                 && let Some(hit) = confirm::check_field(ask, &fm)
             {
                 ctx.confirm_source = Some(hit.source);
@@ -271,10 +271,12 @@ impl Engine<'_> {
                 t.set_active(trail_start + item.pos, TrailState::Active);
             }
             if self.overlay {
-                self.paint_current_trail(Some(&item.ref_id), item.ctx.top_p);
+                let will_pulse = overlay::panel::enabled() && matches!(step.verb, Verb::Click | Verb::Fill | Verb::Select);
+                self.paint_current_trail_opts(Some(&item.ref_id), item.ctx.top_p, !will_pulse);
                 self.glide_mouse_to_ref(Some(&item.ref_id));
-                self.pulse_target_spotlight(Some(&item.ref_id), step.verb);
-                overlay::set_acting(self.driver, &self.tab, true);
+                if !self.pulse_target_spotlight(Some(&item.ref_id), step.verb, true) {
+                    overlay::set_acting(self.driver, &self.tab, true);
+                }
             }
             let probe = deliver::probe_for(self.driver, &self.tab, step.verb, Some(&item.ref_id), &item.role);
             let job = Delivery { verb: step.verb, ref_id: Some(&item.ref_id), value: item.value.as_deref(), role: &item.role, probe, timeout_ms: step.timeout(), expect_url: None, natural: self.natural_input };

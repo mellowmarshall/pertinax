@@ -97,8 +97,8 @@ fn natural_fill(d: &mut dyn Driver, tab: &str, job: &Delivery<'_>, before_url: O
             };
         }
         Some((true, existing)) => !existing.is_empty(),
-        None => act::active_field_value(d, tab)
-            .or_else(|| act::field_value(d, tab, r))
+        None => act::probe::active_field_value(d, tab)
+            .or_else(|| act::probe::field_value(d, tab, r))
             .is_some_and(|v| !v.is_empty()),
     };
     if existing_nonempty {

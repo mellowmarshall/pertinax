@@ -6,7 +6,7 @@ use crate::dom::diff::{Outcome, SnapshotDiff};
 use crate::grammar::step::{Step, TargetSpec, ValueSpec, Verb};
 use crate::handoff::packet::Packet;
 use crate::ledger::record::{self, StepRecord};
-use crate::ledger::redact::{looks_secret, redact_lines, value_shape};
+use crate::ledger::redact::{looks_secret, redact_lines, scrub_urls, value_shape};
 use crate::safety::confirm::is_activation_key;
 use crate::pick::gate::{Mode, Verdict};
 use crate::pick::wire::PickResponse;
@@ -147,6 +147,22 @@ fn loggable(text: Option<&str>, step: &Step, text_ok: bool) -> Option<String> {
     text.filter(|t| text_ok && !is_secret_step(step) && !looks_secret(t) && secret.as_deref().is_none_or(|v| !t.contains(v))).map(|t| t.chars().take(256).collect())
 }
 
+fn loggable_error(text: Option<&str>, step: &Step) -> Option<String> {
+    if is_secret_step(step) {
+        return None;
+    }
+    let mut clean = text?.to_string();
+    if let Some(v) = sensitive_value(step) {
+        scrub_text(&mut clean, &v);
+    }
+    let single: String = clean.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let trimmed = scrub_urls(&single).split_whitespace().collect::<Vec<_>>().join(" ");
+    if trimmed.is_empty() || looks_secret(&trimmed) {
+        return None;
+    }
+    Some(trimmed.chars().take(200).collect())
+}
+
 fn scrubbed(cands: &[Candidate], value: Option<&str>) -> Vec<Candidate> {
     let mut out = cands.to_vec();
     if let Some(v) = value {
@@ -204,6 +220,13 @@ pub fn record(run_id: &str, step: &Step, rep: &StepReport, reason: Option<Reason
         key: press_key(step),
         confirm_source: ctx.confirm_source,
         activation: rep.readback.as_ref().and_then(|r| r.activation),
+        error: loggable_error(
+            rep.readback
+                .as_ref()
+                .and_then(|r| r.error.as_deref())
+                .or_else(|| rep.escalation.as_ref().and_then(|e| e.detail.as_deref())),
+            step,
+        ),
         visual_ms: ctx.visual.as_ref().map(|v| v.ms),
         visual_status: ctx.visual.as_ref().map(|v| v.status.as_str()),
         surface: ctx.surface,
@@ -287,5 +310,27 @@ mod tests {
         let press = |k: &str| serde_json::from_value::<Step>(serde_json::json!({"verb": "press", "value": k})).unwrap();
         assert_eq!(press_key(&press("Enter")).as_deref(), Some("Enter"));
         assert_eq!(press_key(&press("hunter2")), None);
+    }
+
+    #[test]
+    fn error_detail_is_scrubbed_truncated_and_omitted_on_secret_steps() {
+        let fill: Step = serde_json::from_value(serde_json::json!({"verb": "fill", "target": "e3", "value": "Ada QX7"})).unwrap();
+        let mut r = rep("fill");
+        r.readback = Some(Readback { error: Some("failed on https://x.test/p?tok=9\nvalue=Ada QX7".into()), ..Readback::default() });
+        let rec = record("r", &fill, &r, Some(Reason::ToolError), &StepCtx::default(), false);
+        let err = rec.error.unwrap();
+        assert!(!err.contains("QX7") && !err.contains("tok=9") && !err.contains('\n'), "{err}");
+        assert!(err.contains("[redacted]") && err.contains("https://x.test/p"), "{err}");
+
+        let secret: Step = serde_json::from_value(serde_json::json!({"verb": "fill", "target": "e3", "value": {"secret": "pw"}})).unwrap();
+        assert!(record("r", &secret, &r, Some(Reason::ToolError), &StepCtx::default(), true).error.is_none());
+
+        let click: Step = serde_json::from_value(serde_json::json!({"verb": "click", "target": {"text": "Save"}})).unwrap();
+        let mut r2 = rep("click");
+        r2.escalation = Some(build(
+            PacketInput { run_id: "r", step_index: 0, reason: Reason::LowMargin, verb: "click", query: Some("Save"), within: None, detail: Some("x".repeat(260)), page_text: None, url: None, tab: "1", candidates: &[], probs: &[], would_pick: None, opaque: &[] },
+            &NoHint,
+        ));
+        assert_eq!(record("r", &click, &r2, Some(Reason::LowMargin), &StepCtx::default(), true).error.unwrap().chars().count(), 200);
     }
 }

@@ -5,9 +5,11 @@ use crate::browse::snapshot::Snapshot;
 use crate::bundle::manifest::sample;
 use crate::bundle::store::{Store, scratch};
 use crate::dom::candidates::Candidate;
+use crate::grammar::step::Plan;
 use crate::handoff::packet::NoHint;
-use crate::pick::gate::{Platt, Thresholds};
+use crate::pick::gate::{Mode, Platt, Thresholds};
 use crate::pick::wire::PickResponse;
+use crate::run::report::RunReport;
 use serde_json::{Value, json};
 
 const BEFORE: &str = include_str!("../../../tests/fixtures/fixture_snapshot.txt");

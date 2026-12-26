@@ -1,6 +1,6 @@
 use super::deliver::{self, Delivery};
 use super::escalate::{self, Reason};
-use super::report::{self, ResolveReport, RunReport, StepCtx, StepReport};
+use super::report::{self, ResolveReport, StepCtx, StepReport};
 use super::resolve::{self, Halt};
 use super::retry;
 use crate::browse::act::{self, Driver, Readback};
@@ -8,12 +8,12 @@ use crate::browse::overlay::{self, TrailState};
 use crate::browse::snapshot::Snapshot;
 use crate::desktop::gnome::GnomeDesktop;
 use crate::dom::diff::{self, Outcome, SnapshotDiff};
-use crate::grammar::step::{Plan, Step, TargetSpec, Verb};
+use crate::grammar::step::{Step, TargetSpec, Verb};
 use crate::handoff::packet::{self, HintEncoder, Packet, PacketInput};
 use crate::ledger::record;
 use crate::ledger::redact::{origin, strip_url};
 use crate::ledger::writer::Ledger;
-use crate::pick::gate::{self, Mode};
+use crate::pick::gate;
 use crate::pick::policy::Policy;
 use crate::pick::wire::Picker;
 use crate::visual::VisualTier;
@@ -100,71 +100,6 @@ impl<'a> Engine<'a> {
             trail: None,
             active_surface: surface::ActiveSurface::None,
         }
-    }
-
-    pub fn opened_tab(&self) -> Option<&str> {
-        self.opened.then_some(self.tab.as_str())
-    }
-
-    pub fn attach(&mut self, plan: &Plan) -> Result<(), String> {
-        self.allow_origins = plan.allow_origins.clone();
-        self.auto_accept = plan.auto_accept;
-        self.max_retries = plan.retries();
-        self.overlay = plan.overlay;
-        self.foreground = plan.foreground;
-        self.brain_summary = plan.brain_summary.clone();
-        self.overlay_hold_ms = plan.overlay_hold(); self.send_plan_goal(plan);
-        match (&plan.tab, &plan.url, &plan.app) {
-            (Some(t), _, _) => {
-                self.tab = t.clone();
-                self.url = act::current_url(self.driver, t);
-                self.active_surface = surface::ActiveSurface::Web;
-                self.raise_web_window();
-                Ok(())
-            }
-            (None, Some(u), _) => {
-                let (tab, url) = self.open_and_raise_web(u)?;
-                self.tab = tab;
-                self.opened = true;
-                self.url = Some(url);
-                self.active_surface = surface::ActiveSurface::Web;
-                Ok(())
-            }
-            (None, None, Some(app)) => {
-                let d = self.desktop.as_ref().ok_or("desktop AT-SPI socket unavailable")?;
-                let win = match d.find_window(app)? {
-                    Some(w) => w,
-                    None => d.launch_app(app, 8_000)?,
-                };
-                self.active_surface = surface::ActiveSurface::Desktop(win);
-                Ok(())
-            }
-            (None, None, None) if plan.steps.first().is_some_and(|s| s.verb.is_surface_switch()) => Ok(()),
-            (None, None, None) => Err("plan needs `url`, `tab`, `app`, or a leading open_url/launch_app/focus_app step".into()),
-        }
-    }
-
-    pub fn mode(&self) -> Mode {
-        gate::mode_for(self.auto_accept, self.url.as_deref(), &self.allow_origins)
-    }
-
-    fn refresh_url(&mut self) {
-        self.url = act::current_url(self.driver, &self.tab);
-    }
-
-    pub fn run(&mut self, plan: &Plan) -> RunReport {
-        let mut report = RunReport { run_id: self.run_id.clone(), tab: None, mode: Mode::Shadow, completed: 0, halted_at: None, steps: Vec::new(), ledger: None, error: None, user_steer: None };
-        if let Err(e) = self.attach(plan) {
-            report.error = Some(crate::ledger::redact::scrub_urls(&e));
-            return report;
-        }
-        report.tab = (!self.tab.is_empty()).then(|| self.tab.clone());
-        report.mode = self.mode();
-        self.run_steps(plan, &mut report);
-        if !self.tab.is_empty() { report.tab = Some(self.tab.clone()); }
-        if report.mode == Mode::Shadow { report.mode = self.mode(); }
-        report.ledger = self.ledger.as_ref().map(|l| l.path.display().to_string());
-        report
     }
 
     pub(super) fn step_at(&mut self, index: usize, trail_idx: usize, step: &Step) -> StepReport {
@@ -383,8 +318,9 @@ impl<'a> Engine<'a> {
             Ok(p) => p,
             Err(res) => return res,
         };
+        let will_pulse = self.overlay && overlay::panel::enabled() && resolved.ref_id.is_some() && matches!(step.verb, Verb::Click | Verb::Fill | Verb::Select);
         if self.overlay {
-            self.paint_current_trail(resolved.ref_id.as_deref(), ctx.top_p);
+            self.paint_current_trail_opts(resolved.ref_id.as_deref(), ctx.top_p, !will_pulse);
             if self.overlay_hold_ms > 0
                 && let Some(p) = self.hold_with_controls(self.overlay_hold_ms)
             {
@@ -394,8 +330,9 @@ impl<'a> Engine<'a> {
         let before_url = self.url.clone();
         if self.overlay {
             self.glide_mouse_to_ref(resolved.ref_id.as_deref());
-            self.pulse_target_spotlight(resolved.ref_id.as_deref(), step.verb);
-            overlay::set_acting(self.driver, &self.tab, true);
+            if !self.pulse_target_spotlight(resolved.ref_id.as_deref(), step.verb, true) {
+                overlay::set_acting(self.driver, &self.tab, true);
+            }
         }
         let job = Delivery { verb: step.verb, ref_id: resolved.ref_id.as_deref(), value: value.as_deref(), role: &role, probe, timeout_ms: step.timeout(), expect_url: expect.url.as_deref(), natural: self.natural_input };
         let mut rb = self.deliver_with_popup_retry(&job, before_url.as_deref());
@@ -481,6 +418,7 @@ mod control;
 mod dom_fallback;
 mod recover;
 mod scope;
+mod session;
 pub mod surface;
 mod takeover;
 mod trail;
