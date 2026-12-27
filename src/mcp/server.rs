@@ -17,8 +17,46 @@ use crate::visual::VisualTier;
 use crate::visual::deskdive::DeskDiveVisual;
 use serde_json::{Value, json};
 use std::collections::HashSet;
-use std::io::{BufRead, Write};
+use std::io::{BufRead, ErrorKind, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
+
+#[cfg(unix)]
+static TERM_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+#[cfg(unix)]
+extern "C" fn on_term_signal(_: libc::c_int) {
+    TERM_REQUESTED.store(true, Ordering::SeqCst);
+}
+
+#[cfg(unix)]
+fn install_term_handlers() {
+    if cfg!(test) {
+        return;
+    }
+    unsafe {
+        let mut sa: libc::sigaction = std::mem::zeroed();
+        sa.sa_sigaction = on_term_signal as *const () as usize;
+        libc::sigemptyset(&mut sa.sa_mask);
+        sa.sa_flags = 0;
+        libc::sigaction(libc::SIGTERM, &sa, std::ptr::null_mut());
+        libc::sigaction(libc::SIGINT, &sa, std::ptr::null_mut());
+    }
+}
+
+#[cfg(not(unix))]
+fn install_term_handlers() {}
+
+fn term_requested() -> bool {
+    #[cfg(unix)]
+    {
+        TERM_REQUESTED.load(Ordering::SeqCst)
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
 
 pub const MAX_LINE: usize = 1024 * 1024;
 pub const MAX_STEPS: usize = 32;
@@ -85,7 +123,21 @@ impl Server {
     }
 
     pub fn serve(&mut self, mut input: impl BufRead, mut output: impl Write) -> std::io::Result<()> {
-        while let Some(line) = read_line_bounded(&mut input, MAX_LINE)? {
+        install_term_handlers();
+        loop {
+            if term_requested() {
+                break;
+            }
+            let line = match read_line_bounded(&mut input, MAX_LINE) {
+                Ok(Some(l)) => l,
+                Ok(None) => break,
+                Err(e) if e.kind() == ErrorKind::Interrupted && term_requested() => break,
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(e) => {
+                    self.cleanup_owned_tabs();
+                    return Err(e);
+                }
+            };
             let resp = match line {
                 Line::Oversize => Some(error(Value::Null, -32600, "request line too large")),
                 Line::Text(t) if t.trim().is_empty() => None,
