@@ -35,6 +35,7 @@ pub struct Server {
     pub(super) stopped_until: Option<Instant>,
     pub(super) last_goal: Option<String>,
     pub(super) last_read_tab: Option<String>,
+    pub(super) owned_tabs: HashSet<String>,
     watch: WatchHook,
 }
 
@@ -78,6 +79,7 @@ impl Server {
             stopped_until: None,
             last_goal: None,
             last_read_tab: None,
+            owned_tabs: HashSet::new(),
             watch: WatchHook::new(),
         }
     }
@@ -94,7 +96,26 @@ impl Server {
                 output.flush()?;
             }
         }
+        self.cleanup_owned_tabs();
         Ok(())
+    }
+
+    pub fn cleanup_owned_tabs(&mut self) {
+        if self.owned_tabs.is_empty() {
+            return;
+        }
+        let tabs: Vec<String> = self.owned_tabs.drain().collect();
+        self.last_read_tab = None;
+        if let Some(client) = self.browse.as_mut() {
+            for t in &tabs {
+                act::close_tab(client, t);
+            }
+            if !act::has_group_tab(client, "pertinax") {
+                self.last_web_window_id = None;
+                self.last_goal = None;
+                crate::browse::overlay::panel::close();
+            }
+        }
     }
 
     pub fn handle_line(&mut self, line: &str) -> Option<Value> {
@@ -197,6 +218,10 @@ impl Server {
         if clean_close && plan.tab.as_deref().is_some_and(|t| self.stopped_tabs.contains(t)) {
             if let (Some(t), Some(client)) = (plan.tab.as_deref(), self.browse.as_mut()) {
                 act::close_tab(client, t);
+                self.owned_tabs.remove(t);
+                if self.last_read_tab.as_deref() == Some(t) {
+                    self.last_read_tab = None;
+                }
                 if !act::has_group_tab(client, "pertinax") {
                     self.last_web_window_id = None;
                     self.last_goal = None;
@@ -241,7 +266,17 @@ impl Server {
             self.latch_stopped(tab_ref.as_deref());
             report.error = Some(super::guard::STOP_MSG.into());
         }
+        if plan.tab.is_none()
+            && let Some(t) = report.tab.as_deref()
+            && !t.is_empty()
+        {
+            self.owned_tabs.insert(t.to_string());
+        }
         if close && let Some(t) = report.tab.as_deref().or(plan.tab.as_deref()) {
+            self.owned_tabs.remove(t);
+            if self.last_read_tab.as_deref() == Some(t) {
+                self.last_read_tab = None;
+            }
             let mut empty = true;
             if let Some(client) = self.browse.as_mut() {
                 act::close_tab(client, t);
@@ -367,3 +402,9 @@ impl Server {
 
 #[cfg(test)]
 mod tests;
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.cleanup_owned_tabs();
+    }
+}
