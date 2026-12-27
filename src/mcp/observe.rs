@@ -55,6 +55,8 @@ impl Server {
             })
             .unwrap_or_default();
         let client = self.browse.as_mut().ok_or("browse unavailable")?;
+        let include_snapshot = args["include_snapshot"].as_bool().unwrap_or(true);
+        let reuse_read_tab = !include_snapshot && !fg && tab_arg.is_none() && url_arg.is_some();
         let tab = if let Some(t) = tab_arg {
             let t = t.to_string();
             if let Some(url) = url_arg {
@@ -66,28 +68,49 @@ impl Server {
             t
         } else {
             let url = url_arg.ok_or("tab or url required")?;
-            let allow = self.policy.clone().unwrap_or_default();
-            let had_group = fg && act::has_group_tab(client, "pertinax");
-            let watcher = (!had_group)
-                .then(|| track_desktop.as_ref().map(|d| d.watch_maximize_new_chrome(before_chrome.clone())))
-                .flatten();
-            let opened = act::open_tab_opts(client, url, &allow, fg);
-            let watched = watcher.and_then(|w| w.finish());
-            let (t, _u) = opened?;
-            if let Some(d) = track_desktop {
-                let win = watched.or_else(|| {
-                    let title = act::tab_title(client, &t);
-                    d.find_web_window(&before_chrome, self.last_web_window_id, title.as_deref(), !had_group)
-                        .map(|found| d.maximize_window(found.window_id).unwrap_or(found))
-                });
-                if let Some(w) = win {
-                    self.last_web_window_id = Some(w.window_id);
-                    if crate::browse::overlay::panel::enabled() {
-                        crate::browse::overlay::panel::set_target_window(w.window_id, Some([w.x, w.y, w.w, w.h]));
+            let reused = if reuse_read_tab
+                && let Some(prev) = self.last_read_tab.clone()
+            {
+                match act::navigate_tab(client, &prev, url) {
+                    Ok(_) => Some(prev),
+                    Err(e) if is_stale_tab_error(&e) => {
+                        self.last_read_tab = None;
+                        None
+                    }
+                    Err(e) => return Err(e),
+                }
+            } else {
+                None
+            };
+            if let Some(t) = reused {
+                t
+            } else {
+                let allow = self.policy.clone().unwrap_or_default();
+                let had_group = fg && act::has_group_tab(client, "pertinax");
+                let watcher = (!had_group)
+                    .then(|| track_desktop.as_ref().map(|d| d.watch_maximize_new_chrome(before_chrome.clone())))
+                    .flatten();
+                let opened = act::open_tab_opts(client, url, &allow, fg);
+                let watched = watcher.and_then(|w| w.finish());
+                let (t, _u) = opened?;
+                if reuse_read_tab {
+                    self.last_read_tab = Some(t.clone());
+                }
+                if let Some(d) = track_desktop {
+                    let win = watched.or_else(|| {
+                        let title = act::tab_title(client, &t);
+                        d.find_web_window(&before_chrome, self.last_web_window_id, title.as_deref(), !had_group)
+                            .map(|found| d.maximize_window(found.window_id).unwrap_or(found))
+                    });
+                    if let Some(w) = win {
+                        self.last_web_window_id = Some(w.window_id);
+                        if crate::browse::overlay::panel::enabled() {
+                            crate::browse::overlay::panel::set_target_window(w.window_id, Some([w.x, w.y, w.w, w.h]));
+                        }
                     }
                 }
+                t
             }
-            t
         };
         self.sync_and_check_stopped(Some(&tab), false)?;
         let client = self.browse.as_mut().ok_or("browse unavailable")?;
@@ -103,6 +126,14 @@ impl Server {
         };
         if !parse_origin(&url).is_some_and(|o| o.is_web()) {
             return Err("refusing to snapshot non-web url".into());
+        }
+        if !include_snapshot {
+            let page_text = act::probe::page_text(client, &tab);
+            return Ok(json!({
+                "tab": tab,
+                "url": url,
+                "page_text": page_text,
+            }));
         }
         let compact = args["compact"].as_bool().unwrap_or(true);
         let within = args["within"].as_str().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("body");
@@ -179,3 +210,26 @@ const EXTRA_CLICKABLES_JS: &str = r#"(()=>{
   }
   return out;
 })()"#;
+
+fn is_stale_tab_error(msg: &str) -> bool {
+    let low = msg.to_ascii_lowercase();
+    low.contains("no tab")
+        || low.contains("tab not found")
+        || low.contains("closed")
+        || low.contains("no longer")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stale_tab_error_distinguishes_gone_tab_from_offline_or_timeout() {
+        assert!(is_stale_tab_error("No tab 123"));
+        assert!(is_stale_tab_error("Tab not found"));
+        assert!(is_stale_tab_error("Tab was closed"));
+        assert!(is_stale_tab_error("Target no longer exists"));
+        assert!(!is_stale_tab_error("Preferred browser is offline"));
+        assert!(!is_stale_tab_error("Timed out after 12000ms"));
+    }
+}

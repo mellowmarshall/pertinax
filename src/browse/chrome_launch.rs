@@ -5,13 +5,17 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+const NAVIGATE_TIMEOUT_MS: u64 = 12_000;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
 const POLL_STEP: Duration = Duration::from_millis(400);
 
-pub fn navigate_with_auto_launch(d: &mut dyn Driver, args: Value) -> Result<ToolOutput, ClientError> {
-    let out = d.call("navigate", args.clone(), 30_000)?;
+pub fn navigate_with_auto_launch(d: &mut dyn Driver, mut args: Value) -> Result<ToolOutput, ClientError> {
+    if args.get("timeout").is_none() {
+        args["timeout"] = json!(NAVIGATE_TIMEOUT_MS);
+    }
+    let out = d.call("navigate", args.clone(), NAVIGATE_TIMEOUT_MS + 2_000)?;
     if out.is_error && is_browser_offline_error(&out.text) && ensure_chrome_connected(d) {
-        return d.call("navigate", args, 30_000);
+        return d.call("navigate", args, NAVIGATE_TIMEOUT_MS + 2_000);
     }
     Ok(out)
 }
