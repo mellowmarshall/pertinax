@@ -34,6 +34,7 @@ pub struct Server {
     pub(super) stopped_tabs: HashSet<String>,
     pub(super) stopped_until: Option<Instant>,
     pub(super) last_goal: Option<String>,
+    pub(super) last_read_tab: Option<String>,
     watch: WatchHook,
 }
 
@@ -76,6 +77,7 @@ impl Server {
             stopped_tabs: HashSet::new(),
             stopped_until: None,
             last_goal: None,
+            last_read_tab: None,
             watch: WatchHook::new(),
         }
     }

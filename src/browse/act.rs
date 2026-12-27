@@ -85,7 +85,7 @@ pub fn tab_title(d: &mut dyn Driver, tab: &str) -> Option<String> {
 }
 
 pub fn open_tab_opts(d: &mut dyn Driver, url: &str, allow: &[String], keep_visible: bool) -> Result<(String, String), String> {
-    let mut args = json!({"url": url, "group": "pertinax", "waitUntil": "load"});
+    let mut args = json!({"url": url, "group": "pertinax", "waitUntil": "domcontentloaded"});
     if keep_visible {
         args["keepVisible"] = json!(true);
         if !has_group_tab(d, "pertinax") {
@@ -119,7 +119,7 @@ pub fn open_tab_opts(d: &mut dyn Driver, url: &str, allow: &[String], keep_visib
 }
 
 pub fn navigate_tab(d: &mut dyn Driver, tab: &str, url: &str) -> Result<String, String> {
-    let args = json!({"tab": tab, "url": url, "waitUntil": "load"});
+    let args = json!({"tab": tab, "url": url, "waitUntil": "domcontentloaded"});
     let out = super::chrome_launch::navigate_with_auto_launch(d, args).map_err(|e| e.to_string())?;
     if out.is_error {
         return Err(out.text);
