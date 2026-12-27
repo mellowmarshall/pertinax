@@ -115,6 +115,7 @@ pub fn open_tab_opts(d: &mut dyn Driver, url: &str, allow: &[String], keep_visib
         _ => return Err("navigate returned no tab".into()),
     };
     let final_url = s["url"].as_str().unwrap_or(url).to_string();
+    probe::wait_page_ready(d, &tab, 5_000);
     Ok((tab, final_url))
 }
 
@@ -125,6 +126,7 @@ pub fn navigate_tab(d: &mut dyn Driver, tab: &str, url: &str) -> Result<String, 
         return Err(out.text);
     }
     let s = out.structured.unwrap_or(Value::Null);
+    probe::wait_page_ready(d, tab, 5_000);
     Ok(s["url"].as_str().unwrap_or(url).to_string())
 }
 

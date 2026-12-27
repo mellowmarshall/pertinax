@@ -56,7 +56,8 @@ impl Server {
             .unwrap_or_default();
         let client = self.browse.as_mut().ok_or("browse unavailable")?;
         let include_snapshot = args["include_snapshot"].as_bool().unwrap_or(true);
-        let reuse_read_tab = !include_snapshot && !fg && tab_arg.is_none() && url_arg.is_some();
+        let new_tab = args["new_tab"].as_bool().unwrap_or(false);
+        let reuse_read_tab = !new_tab && !fg && tab_arg.is_none() && url_arg.is_some();
         let tab = if let Some(t) = tab_arg {
             let t = t.to_string();
             if let Some(url) = url_arg {
@@ -96,6 +97,7 @@ impl Server {
                 if reuse_read_tab {
                     self.last_read_tab = Some(t.clone());
                 }
+                self.owned_tabs.insert(t.clone());
                 if let Some(d) = track_desktop {
                     let win = watched.or_else(|| {
                         let title = act::tab_title(client, &t);

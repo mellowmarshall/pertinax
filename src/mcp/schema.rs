@@ -2,7 +2,7 @@ use serde_json::{Value, json};
 
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
 
-pub const SERVER_INSTRUCTIONS: &str = "Use Pertinax (local GPU picker) in batched plans: (1) default to background mode (foreground=false, DOM input) so you do not interrupt the user's mouse, keyboard, or active window — pass foreground=true only when the user wants visible control of their active browser; (2) pass goal/tasks on the first computer_run call (no separate planning turn needed) and batch {text, role?, within?} query steps per call (use snapshot refs like \"e12\" only after an escalation); (3) for read-only multi-URL lookups, call computer_observe with include_snapshot=false (reuses one background tab automatically and returns compact page_text without ARIA bloat), or pass tab alongside url to reuse one tab; (4) share browser tabs and keep them open — do NOT pass close_tab=true unless the user asks; call web_overlay(state=\"done\") only when the visible panel is active.";
+pub const SERVER_INSTRUCTIONS: &str = "Use Pertinax (local GPU picker) in batched plans: (1) default to background mode (foreground=false, DOM input) so you do not interrupt the user's mouse, keyboard, or active window — pass foreground=true only when the user wants visible control of their active browser; (2) pass goal/tasks on the first computer_run call (no separate planning turn needed) and batch {text, role?, within?} query steps per call (use snapshot refs like \"e12\" only after an escalation); (3) computer_observe automatically reuses one background tab across sequential URLs and Pertinax closes tabs it opened when the MCP session exits — pass include_snapshot=false for compact read-only page_text without ARIA bloat; (4) never close user-shared tabs unless asked; call web_overlay(state=\"done\") only when the visible panel is active.";
 
 fn target_schema() -> Value {
     json!({
@@ -72,16 +72,17 @@ pub fn tools() -> Value {
         },
         {
             "name": "computer_observe",
-            "description": "Observe either a live browser tab/URL (returns accessibility snapshot and/or page_text and tab id; web URLs only) or active desktop windows (and optional AT-SPI elements for `app`) via GNOME/AT-SPI. For read-only page text/price lookups, pass include_snapshot=false to return compact page_text without ARIA bloat and automatically reuse one background tab across URLs. When include_snapshot=true, pass tab alongside url to reuse one tab instead of opening many.",
+            "description": "Observe either a live browser tab/URL (returns accessibility snapshot and/or page_text and tab id; web URLs only) or active desktop windows (and optional AT-SPI elements for `app`) via GNOME/AT-SPI. Automatically reuses one background tab across sequential url calls (and cleans up Pertinax-opened tabs on session exit). Pass include_snapshot=false for compact read-only page_text without ARIA bloat.",
             "inputSchema": {"type": "object", "properties": {
                 "app": {"type": "string", "description": "Optional app name/title to snapshot AT-SPI elements for"},
                 "tab": {"type": "string", "description": "Existing browse tab id to snapshot (or pass alongside url to reuse one tab)"},
-                "url": {"type": "string", "description": "Web URL to open/navigate and inspect (reuses one background tab automatically when include_snapshot=false and tab is omitted)"},
+                "url": {"type": "string", "description": "Web URL to open/navigate and inspect (reuses one background tab by default when tab is omitted)"},
+                "new_tab": {"type": "boolean", "default": false, "description": "Set true only if you intentionally need a separate background tab kept alongside the reused observe tab"},
                 "foreground": {"type": "boolean", "description": "Open new URL tab visibly maximized and track overlay panel"},
                 "compact": {"type": "boolean", "default": true, "description": "Set false to expand collapsed snapshot regions"},
                 "within": {"type": "string", "description": "Optional selector/ref scope for web snapshots (default body)"},
                 "include_text": {"type": "boolean", "description": "Include rendered document.body.innerText (up to 6000 chars); auto-included when include_snapshot=false or when snapshot omits plain text blocks"},
-                "include_snapshot": {"type": "boolean", "default": true, "description": "Set false for read-only text lookups to skip the ARIA snapshot and reuse one background tab across URLs"}
+                "include_snapshot": {"type": "boolean", "default": true, "description": "Set false for read-only text lookups to skip the ARIA snapshot"}
             }}
         },
         {
@@ -145,7 +146,7 @@ mod tests {
             assert_eq!(t["inputSchema"]["type"], "object");
         }
         let obs = arr.as_array().unwrap().iter().find(|t| t["name"] == "computer_observe").unwrap();
-        for k in ["app", "tab", "url", "foreground", "compact", "within", "include_text", "include_snapshot"] {
+        for k in ["app", "tab", "url", "new_tab", "foreground", "compact", "within", "include_text", "include_snapshot"] {
             assert!(obs["inputSchema"]["properties"].get(k).is_some(), "missing {k}");
         }
         let ov = arr.as_array().unwrap().iter().find(|t| t["name"] == "web_overlay").unwrap();
