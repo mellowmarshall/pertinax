@@ -163,6 +163,60 @@ fn hidden_ref_skips_click_and_falls_back_to_visible_match_immediately() {
 }
 
 #[test]
+fn transient_hidden_probe_waits_for_dom_mutation_and_clicks_when_visible() {
+    struct AnimatedMenuTab {
+        probes: usize,
+        mutated: bool,
+        clicked: bool,
+    }
+    impl act::Driver for AnimatedMenuTab {
+        fn call(&mut self, tool: &str, args: Value, _: u64) -> Result<ToolOutput, ClientError> {
+            let expr = args["expression"].as_str().unwrap_or_default();
+            match tool {
+                "snapshot" => Ok(ToolOutput {
+                    text: if self.clicked { "- status \"Muted\"\n".into() } else { "- menuitem \"Mute\" [ref=e5]\n".into() },
+                    structured: None,
+                    is_error: false,
+                }),
+                "eval" if expr.contains("MutationObserver") => {
+                    self.mutated = true;
+                    Ok(ToolOutput { text: String::new(), structured: Some(json!({"value": true})), is_error: false })
+                }
+                "eval" if expr.contains("needs_trusted") => {
+                    self.probes += 1;
+                    Ok(ToolOutput {
+                        text: String::new(),
+                        structured: Some(json!({"value": {
+                            "connected": true, "visible": self.mutated, "enabled": true,
+                            "uncovered": true, "stable": true, "frames": true, "needs_trusted": false
+                        }})),
+                        is_error: false,
+                    })
+                }
+                "eval" if expr.contains("e.click()") => {
+                    self.clicked = true;
+                    Ok(ToolOutput { text: String::new(), structured: Some(json!({"value": {"res": "done", "url": "https://x.com/home"}})), is_error: false })
+                }
+                "eval" if expr == "location.href" => Ok(ToolOutput { text: String::new(), structured: Some(json!({"value": "https://x.com/home"})), is_error: false }),
+                _ => Ok(ToolOutput { text: String::new(), structured: Some(json!({"value": true})), is_error: false }),
+            }
+        }
+    }
+    assert!(should_wait_hidden("target is hidden"));
+    assert!(!should_wait_hidden("Ref e5 is hidden (waited 350 ms for it to become visible)"));
+    let mut drv = AnimatedMenuTab { probes: 0, mutated: false, clicked: false };
+    let mut pk = PickFirst;
+    let p: Plan = serde_json::from_value(json!({
+        "tab": "1", "auto_accept": true, "allow_origins": ["*"],
+        "steps": [{"verb": "click", "target": {"role": "menuitem", "text": "Mute"}}]
+    })).unwrap();
+    let r = Engine::new(&mut drv, &mut pk, &NoHint, None, Policy::builtin()).run(&p);
+    assert_eq!((r.completed, r.halted_at), (1, None), "{r:?}");
+    assert_eq!(drv.probes, 2);
+    assert!(drv.mutated && drv.clicked);
+}
+
+#[test]
 fn hidden_ref_without_visible_match_fails_fast_with_clear_detail() {
     let mut drv = HiddenOrErrorRefDriver { probe_hidden: true, has_visible_match: false, click_calls: 0, spotlight_calls: 0, clicked_fallback: false };
     let mut pk = PickFirst;

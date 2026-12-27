@@ -146,6 +146,11 @@ fn find_dom_clickable(driver: &mut dyn act::Driver, tab: &str, query: &str, with
 }
 
 const HIDDEN_DETAIL: &str = "Target is hidden inside a collapsed menu — expand it or navigate directly";
+const HIDDEN_WAIT_MS: u64 = 350;
+
+fn should_wait_hidden(msg: &str) -> bool {
+    !msg.to_ascii_lowercase().contains("waited")
+}
 
 impl Engine<'_> {
     #[allow(clippy::too_many_arguments)]
@@ -162,7 +167,26 @@ impl Engine<'_> {
         ctx: &mut StepCtx,
     ) -> Result<Option<crate::browse::activate::ClickProbe>, Result<StepOk, StepErr>> {
         if step.verb == Verb::Click && let Some(r) = ref_id {
-            return match crate::browse::activate::probe_checked(self.driver, &self.tab, r) {
+            let mut check = crate::browse::activate::probe_checked(self.driver, &self.tab, r);
+            if let crate::browse::activate::ProbeCheck::Hidden(ref msg) = check
+                && should_wait_hidden(msg)
+            {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(HIDDEN_WAIT_MS);
+                for _ in 0..2 {
+                    let left = deadline.saturating_duration_since(std::time::Instant::now()).as_millis() as u64;
+                    if left < 20 {
+                        break;
+                    }
+                    if !activate::wait_dom_mutation(self.driver, &self.tab, left) && !cfg!(test) {
+                        break;
+                    }
+                    check = crate::browse::activate::probe_checked(self.driver, &self.tab, r);
+                    if !matches!(check, crate::browse::activate::ProbeCheck::Hidden(_)) {
+                        break;
+                    }
+                }
+            }
+            return match check {
                 crate::browse::activate::ProbeCheck::Ready(p) => Ok(Some(p)),
                 crate::browse::activate::ProbeCheck::Hidden(msg) => {
                     if let Some(res) = self.try_query_click_fallback(step, mode, before, scoped, truncated, expect, ctx) {
