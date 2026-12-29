@@ -94,7 +94,7 @@ mod tests {
 
     #[test]
     fn detects_offline_browser_errors() {
-        assert!(is_browser_offline_error("Preferred browser \"chrome-logan-ms-7c56\" is offline."));
+        assert!(is_browser_offline_error("Preferred browser \"chrome-example-host\" is offline."));
         assert!(is_browser_offline_error("pairingState: paired-offline"));
         assert!(is_browser_offline_error("No connected browser"));
         assert!(!is_browser_offline_error("Tab 123 is gone"));

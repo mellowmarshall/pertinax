@@ -4,8 +4,14 @@
 /ledger
 /scratch
 .env
+.env.*
+!.env.example
 *.sock
 __pycache__/
 *.pyc
 *.safetensors
 /models
+plans/
+fleet-shape.json
+ci-hosts.json
+ci-hosts*
