@@ -1,3 +1,4 @@
+use super::reexec::{BinaryStamp, take_replay_line};
 use super::schema::{PROTOCOL_VERSION, SERVER_INSTRUCTIONS, tools};
 use super::watch::WatchHook;
 use crate::browse::act::{self, Driver};
@@ -124,24 +125,40 @@ impl Server {
 
     pub fn serve(&mut self, mut input: impl BufRead, mut output: impl Write) -> std::io::Result<()> {
         install_term_handlers();
+        let stamp = (!cfg!(test)).then(BinaryStamp::current).flatten();
+        let mut pending_replay = (!cfg!(test)).then(take_replay_line).flatten();
         loop {
             if term_requested() {
                 break;
             }
-            let line = match read_line_bounded(&mut input, MAX_LINE) {
-                Ok(Some(l)) => l,
-                Ok(None) => break,
-                Err(e) if e.kind() == ErrorKind::Interrupted && term_requested() => break,
-                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                Err(e) => {
-                    self.cleanup_owned_tabs();
-                    return Err(e);
+            let line = if let Some(t) = pending_replay.take() {
+                Line::Text(t)
+            } else {
+                match read_line_bounded(&mut input, MAX_LINE) {
+                    Ok(Some(l)) => l,
+                    Ok(None) => break,
+                    Err(e) if e.kind() == ErrorKind::Interrupted && term_requested() => break,
+                    Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                    Err(e) => {
+                        self.cleanup_owned_tabs();
+                        return Err(e);
+                    }
                 }
             };
             let resp = match line {
                 Line::Oversize => Some(error(Value::Null, -32600, "request line too large")),
                 Line::Text(t) if t.trim().is_empty() => None,
-                Line::Text(t) => self.handle_line(&t),
+                Line::Text(t) => {
+                    if let Some(ref s) = stamp
+                        && self.owned_tabs.is_empty()
+                        && BinaryStamp::can_replay_line(&t)
+                        && s.is_replaced()
+                    {
+                        self.browse = None;
+                        let _ = s.exec_with_line(&t);
+                    }
+                    self.handle_line(&t)
+                }
             };
             if let Some(resp) = resp {
                 writeln!(output, "{resp}")?;
