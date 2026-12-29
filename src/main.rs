@@ -55,12 +55,14 @@ fn verb_from(s: &str) -> Option<Verb> {
 }
 
 fn cmd_mcp() -> ExitCode {
+    let replay = mcp::take_replay_line();
     let ledger = match open_ledger() {
         Ok(l) => l,
         Err(c) => return c,
     };
     let stdin = std::io::stdin();
-    match mcp::server::Server::new(ledger, mcp::server::policy_from_env()).serve(stdin.lock(), std::io::stdout()) {
+    let mut reader = std::io::BufReader::new(stdin.lock());
+    match mcp::server::Server::new(ledger, mcp::server::policy_from_env()).serve_stdio(&mut reader, std::io::stdout(), replay) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("pertinax mcp: {e}");

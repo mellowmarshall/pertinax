@@ -96,6 +96,10 @@ impl DeskDiveVisual {
         DeskDiveVisual { spawn, child: None }
     }
 
+    pub fn shutdown(&mut self) {
+        self.child = None;
+    }
+
     fn ensure(&mut self) -> Result<&mut RpcChild, ClientError> {
         if self.child.as_ref().is_none_or(RpcChild::is_dead) {
             self.child = None;

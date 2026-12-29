@@ -26,7 +26,7 @@ fn step_schema() -> Value {
             "surface": {"type": "string", "enum": ["auto", "web", "desktop", "visual"]},
             "app": {"type": "string"},
             "target": target_schema(),
-            "value": {"description": "Literal string, or {\"secret\": NAME} read from PERTINAX_SECRET_<NAME>; never logged", "anyOf": [{"type": "string"}, {"type": "object", "properties": {"secret": {"type": "string"}}, "required": ["secret"]}]},
+            "value": {"description": "Literal string, or {\"secret\": NAME} read from PERTINAX_SECRET_<NAME>; never logged. Required for fill, select, press (key name), launch_app/focus_app (app name), and open_url (URL).", "anyOf": [{"type": "string"}, {"type": "object", "properties": {"secret": {"type": "string"}}, "required": ["secret"]}]},
             "expect": {"type": "object", "properties": {"url": {"type": "string"}, "text": {"type": "string"}, "gone": {"type": "string"}}},
             "timeout_ms": {"type": "integer", "minimum": 100, "maximum": 120000},
             "confirmed": {"type": "boolean", "description": "Set true only when the user has explicitly authorized this confirm-gated action (including user-authorized test/payment fills; fill values are always scrubbed from reports and ledgers). Never bypasses low-confidence gates."}

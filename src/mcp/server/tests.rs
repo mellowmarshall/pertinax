@@ -136,3 +136,28 @@ fn stop_locks_out_followup_calls_and_dismiss_prevents_respawn() {
     let _ = std::fs::remove_dir_all(root);
     let _ = std::fs::remove_dir_all(root2);
 }
+
+#[test]
+fn can_reexec_blocks_on_active_stop_state() {
+    let (mut s, root) = server(Some(vec!["*".into()]));
+    assert!(s.can_reexec());
+    s.owned_tabs.insert("t1".into());
+    assert!(!s.can_reexec());
+    s.owned_tabs.clear();
+    s.stopped_tabs.insert("t1".into());
+    assert!(!s.can_reexec());
+    s.stopped_tabs.clear();
+    s.stopped_until = Some(Instant::now() + std::time::Duration::from_secs(10));
+    assert!(!s.can_reexec());
+    s.stopped_until = Some(Instant::now() - std::time::Duration::from_secs(1));
+    assert!(s.can_reexec());
+    {
+        let _g = crate::browse::overlay::latch::TestLatchGuard::stopped();
+        assert!(!s.can_reexec());
+    }
+    {
+        let _g = crate::browse::overlay::latch::TestLatchGuard::dismissed();
+        assert!(!s.can_reexec());
+    }
+    let _ = std::fs::remove_dir_all(root);
+}
