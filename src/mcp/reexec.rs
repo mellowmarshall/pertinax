@@ -29,6 +29,69 @@ fn clean_exe_path(raw: PathBuf) -> PathBuf {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn create_replay_fd(bytes: &[u8]) -> std::io::Result<libc::c_int> {
+    use std::io::{Seek, SeekFrom, Write};
+    use std::os::unix::io::{FromRawFd, IntoRawFd};
+
+    let fd = unsafe { libc::memfd_create(c"pertinax-reexec".as_ptr(), 0) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
+    file.write_all(bytes)?;
+    file.seek(SeekFrom::Start(0))?;
+    let raw = file.into_raw_fd();
+    unsafe {
+        libc::fcntl(raw, libc::F_SETFD, 0);
+    }
+    Ok(raw)
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn create_replay_fd(bytes: &[u8]) -> std::io::Result<libc::c_int> {
+    use std::io::{Seek, SeekFrom, Write};
+    use std::os::unix::io::{FromRawFd, IntoRawFd};
+
+    let template = std::env::temp_dir().join("pertinax-reexec-XXXXXX");
+    let c_tmpl = std::ffi::CString::new(template.as_os_str().as_encoded_bytes())
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "bad temp path"))?;
+    let mut buf = c_tmpl.into_bytes_with_nul();
+    let fd = unsafe { libc::mkstemp(buf.as_mut_ptr().cast()) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    unsafe {
+        libc::unlink(buf.as_ptr().cast());
+    }
+    let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
+    file.write_all(bytes)?;
+    file.seek(SeekFrom::Start(0))?;
+    let raw = file.into_raw_fd();
+    unsafe {
+        libc::fcntl(raw, libc::F_SETFD, 0);
+    }
+    Ok(raw)
+}
+
+#[cfg(unix)]
+fn read_replay_fd(fd: libc::c_int) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    use std::os::unix::io::FromRawFd;
+
+    if fd < 3 {
+        return None;
+    }
+    let mut rf = unsafe { std::fs::File::from_raw_fd(fd) };
+    let _ = rf.seek(SeekFrom::Start(0));
+    let mut buf = Vec::new();
+    if rf.take((MAX_REPLAY_BYTES + 1) as u64).read_to_end(&mut buf).is_err() || buf.is_empty() || buf.len() > MAX_REPLAY_BYTES {
+        return None;
+    }
+    let text = String::from_utf8(buf).ok()?;
+    (!text.contains('\0')).then_some(text)
+}
+
 impl BinaryStamp {
     pub fn current() -> Option<BinaryStamp> {
         let raw = std::env::current_exe().ok()?;
@@ -55,29 +118,12 @@ impl BinaryStamp {
 
     #[cfg(unix)]
     pub fn exec_with_line(&self, line: &str) -> std::io::Error {
-        use std::io::Write;
-        use std::os::unix::io::FromRawFd;
         use std::os::unix::process::CommandExt;
 
-        let mut fds = [0 as libc::c_int; 2];
-        if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
-            return std::io::Error::last_os_error();
-        }
-        let (rfd, wfd) = (fds[0], fds[1]);
-        unsafe {
-            libc::fcntl(rfd, libc::F_SETFD, 0);
-            libc::fcntl(wfd, libc::F_SETFD, libc::FD_CLOEXEC);
-        }
-        let write_res = {
-            let mut wf = unsafe { std::fs::File::from_raw_fd(wfd) };
-            wf.write_all(line.as_bytes())
+        let rfd = match create_replay_fd(line.as_bytes()) {
+            Ok(fd) => fd,
+            Err(e) => return e,
         };
-        if let Err(e) = write_res {
-            unsafe {
-                libc::close(rfd);
-            }
-            return e;
-        }
         let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
         let err = std::process::Command::new(&self.path)
             .args(args)
@@ -104,19 +150,8 @@ pub fn take_replay_line() -> Option<String> {
     }
     #[cfg(unix)]
     {
-        use std::io::Read;
-        use std::os::unix::io::FromRawFd;
         let fd: libc::c_int = raw?.trim().parse().ok()?;
-        if fd < 3 {
-            return None;
-        }
-        let rf = unsafe { std::fs::File::from_raw_fd(fd) };
-        let mut buf = Vec::new();
-        if rf.take((MAX_REPLAY_BYTES + 1) as u64).read_to_end(&mut buf).is_err() || buf.is_empty() || buf.len() > MAX_REPLAY_BYTES {
-            return None;
-        }
-        let text = String::from_utf8(buf).ok()?;
-        (!text.contains('\0')).then_some(text)
+        read_replay_fd(fd)
     }
     #[cfg(not(unix))]
     {
@@ -158,5 +193,16 @@ mod tests {
         std::fs::rename(&tmp, &file).unwrap();
         assert!(stamp.is_replaced());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replay_fd_round_trips_max_size_without_blocking() {
+        let payload = "x".repeat(MAX_REPLAY_BYTES);
+        let fd = create_replay_fd(payload.as_bytes()).unwrap();
+        assert!(fd >= 3);
+        let got = read_replay_fd(fd).unwrap();
+        assert_eq!(got.len(), MAX_REPLAY_BYTES);
+        assert_eq!(got, payload);
     }
 }

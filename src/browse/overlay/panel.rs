@@ -94,6 +94,19 @@ pub fn is_dismissed() -> bool {
     super::latch::is_dismissed()
 }
 
+static PANEL_REAP_ACTIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+struct PanelChildGuard;
+impl Drop for PanelChildGuard {
+    fn drop(&mut self) {
+        PANEL_REAP_ACTIVE.fetch_sub(1, std::sync::atomic::Ordering::Release);
+    }
+}
+
+pub fn has_live_child() -> bool {
+    PANEL_REAP_ACTIVE.load(std::sync::atomic::Ordering::Acquire) > 0
+}
+
 pub fn rotate_session() -> String {
     super::latch::rotate_session(sock_path().as_deref())
 }
@@ -124,7 +137,12 @@ fn spawn_panel(path: &Path) -> Option<()> {
         });
     }
     let mut child = cmd.spawn().ok()?;
-    std::thread::spawn(move || { let _ = child.wait(); });
+    PANEL_REAP_ACTIVE.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    let guard = PanelChildGuard;
+    std::thread::spawn(move || {
+        let _guard = guard;
+        let _ = child.wait();
+    });
     let deadline = Instant::now() + Duration::from_millis(CONNECT_WAIT_MS);
     while Instant::now() < deadline {
         if UnixStream::connect(path).is_ok() {

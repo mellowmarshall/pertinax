@@ -348,3 +348,56 @@ fn hidden_wait_aborts_immediately_when_user_stops() {
     assert_eq!(r.steps[0].escalation.as_ref().map(|e| e.reason), Some(Reason::UserStopped));
     assert_eq!((drv.probes, drv.waits, drv.fallback_clicks), (1, 1, 0));
 }
+
+#[test]
+fn dom_fallback_checks_stop_and_clears_acting_before_fallback_click() {
+    struct ActingStopTab {
+        acting_states: Vec<bool>,
+        fallback_clicks: usize,
+        stop_guard: Option<crate::browse::overlay::latch::TestLatchGuard>,
+    }
+    impl act::Driver for ActingStopTab {
+        fn call(&mut self, tool: &str, args: Value, _: u64) -> Result<ToolOutput, ClientError> {
+            let expr = args["expression"].as_str().unwrap_or_default();
+            match tool {
+                "snapshot" => Ok(ToolOutput { text: "- heading \"Start\" [level=1]\n".into(), structured: None, is_error: false }),
+                "eval" if expr.contains("FIND_DOM_CLICKABLE") || expr.contains("elementFromPoint") => Ok(ToolOutput {
+                    text: String::new(),
+                    structured: Some(json!({"value": {
+                        "text": "Change Location",
+                        "tag": "a",
+                        "role": "",
+                        "ancestor": "Start",
+                        "pos": {"vx": 100.0, "vy": 100.0, "vw": 1600.0, "vh": 900.0, "w": 160.0, "h": 28.0, "outer_w": 1600.0}
+                    }})),
+                    is_error: false,
+                }),
+                "eval" if expr.contains("__pertinaxActing") => {
+                    let on = args.get("arg").and_then(Value::as_bool).unwrap_or(false);
+                    self.acting_states.push(on);
+                    if on && self.stop_guard.is_none() {
+                        self.stop_guard = Some(crate::browse::overlay::latch::TestLatchGuard::stopped());
+                    }
+                    Ok(ToolOutput { text: String::new(), structured: Some(json!({"value": true})), is_error: false })
+                }
+                "eval" if expr.contains("e.click()") => {
+                    self.fallback_clicks += 1;
+                    Ok(ToolOutput { text: String::new(), structured: Some(json!({"value": true})), is_error: false })
+                }
+                "eval" if expr == "location.href" => Ok(ToolOutput { text: String::new(), structured: Some(json!({"value": "https://example.test/"})), is_error: false }),
+                _ => Ok(ToolOutput { text: String::new(), structured: Some(json!({"value": true})), is_error: false }),
+            }
+        }
+    }
+    let mut drv = ActingStopTab { acting_states: Vec::new(), fallback_clicks: 0, stop_guard: None };
+    let mut pk = EmptyPicker;
+    let p: Plan = serde_json::from_value(json!({
+        "tab": "1", "auto_accept": true, "allow_origins": ["*"], "overlay": true,
+        "steps": [{"verb": "click", "target": {"text": "Change Location"}}]
+    })).unwrap();
+    let r = Engine::new(&mut drv, &mut pk, &NoHint, None, Policy::builtin()).run(&p);
+    assert_eq!(r.halted_at, Some(0));
+    assert_eq!(r.steps[0].escalation.as_ref().map(|e| e.reason), Some(Reason::UserStopped));
+    assert_eq!(drv.fallback_clicks, 0);
+    assert_eq!(drv.acting_states.last().copied(), Some(false));
+}

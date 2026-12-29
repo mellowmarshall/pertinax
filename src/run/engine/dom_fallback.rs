@@ -315,6 +315,9 @@ impl Engine<'_> {
         }
 
         if overlay::panel::is_stopped() {
+            if self.overlay {
+                overlay::set_acting(self.driver, &self.tab, false);
+            }
             clear_fallback_el(self.driver, &self.tab);
             return Some(Err(Box::new((halt(Reason::UserStopped, "stopped by user"), None, None))));
         }
@@ -329,6 +332,13 @@ impl Engine<'_> {
             }
         }
         if !used_pointer {
+            if overlay::panel::is_stopped() {
+                if self.overlay {
+                    overlay::set_acting(self.driver, &self.tab, false);
+                }
+                clear_fallback_el(self.driver, &self.tab);
+                return Some(Err(Box::new((halt(Reason::UserStopped, "stopped by user"), None, None))));
+            }
             if click_fallback_el(self.driver, &self.tab) {
                 rb.ok = true;
                 rb.activation = Some("dom_text_fallback");
@@ -365,28 +375,34 @@ impl Engine<'_> {
             }
         };
 
-        if outcome == Outcome::NoEffect && used_pointer && click_fallback_el(self.driver, &self.tab) {
-            rb.activation = Some("dom_text_fallback");
-            if !cfg!(test) {
-                if overlay::panel::is_stopped() {
-                    clear_fallback_el(self.driver, &self.tab);
-                    return Some(Err(Box::new((halt(Reason::UserStopped, "stopped by user"), Some(rb), Some(d)))));
-                }
-                activate::wait_dom_mutation(self.driver, &self.tab, 250);
-                if overlay::panel::is_stopped() {
-                    clear_fallback_el(self.driver, &self.tab);
-                    return Some(Err(Box::new((halt(Reason::UserStopped, "stopped by user"), Some(rb), Some(d)))));
-                }
+        if outcome == Outcome::NoEffect && used_pointer {
+            if overlay::panel::is_stopped() {
+                clear_fallback_el(self.driver, &self.tab);
+                return Some(Err(Box::new((halt(Reason::UserStopped, "stopped by user"), Some(rb), Some(d)))));
             }
-            match self.observe_after_dom_fallback(step, before, scoped, truncated, before_url.as_deref(), before_held, expect, &mut rb) {
-                Ok((a2, d2, o2)) => {
-                    after = a2;
-                    d = d2;
-                    outcome = o2;
+            if click_fallback_el(self.driver, &self.tab) {
+                rb.activation = Some("dom_text_fallback");
+                if !cfg!(test) {
+                    if overlay::panel::is_stopped() {
+                        clear_fallback_el(self.driver, &self.tab);
+                        return Some(Err(Box::new((halt(Reason::UserStopped, "stopped by user"), Some(rb), Some(d)))));
+                    }
+                    activate::wait_dom_mutation(self.driver, &self.tab, 250);
+                    if overlay::panel::is_stopped() {
+                        clear_fallback_el(self.driver, &self.tab);
+                        return Some(Err(Box::new((halt(Reason::UserStopped, "stopped by user"), Some(rb), Some(d)))));
+                    }
                 }
-                Err(h) => {
-                    clear_fallback_el(self.driver, &self.tab);
-                    return Some(Err(Box::new((h, Some(rb), Some(d)))));
+                match self.observe_after_dom_fallback(step, before, scoped, truncated, before_url.as_deref(), before_held, expect, &mut rb) {
+                    Ok((a2, d2, o2)) => {
+                        after = a2;
+                        d = d2;
+                        outcome = o2;
+                    }
+                    Err(h) => {
+                        clear_fallback_el(self.driver, &self.tab);
+                        return Some(Err(Box::new((h, Some(rb), Some(d)))));
+                    }
                 }
             }
         }

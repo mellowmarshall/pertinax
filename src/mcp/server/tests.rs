@@ -155,5 +155,9 @@ fn can_reexec_blocks_on_active_stop_state() {
         let _g = crate::browse::overlay::latch::TestLatchGuard::stopped();
         assert!(!s.can_reexec());
     }
+    {
+        let _g = crate::browse::overlay::latch::TestLatchGuard::dismissed();
+        assert!(!s.can_reexec());
+    }
     let _ = std::fs::remove_dir_all(root);
 }

@@ -93,6 +93,9 @@ impl Server {
             && self.stopped_tabs.is_empty()
             && self.stopped_until.is_none_or(|u| Instant::now() >= u)
             && !crate::browse::overlay::panel::is_stopped()
+            && !crate::browse::overlay::panel::is_dismissed()
+            && !crate::browse::overlay::panel::has_live_child()
+            && !self.watch.is_busy()
     }
 
     fn shutdown_children(&mut self) {
