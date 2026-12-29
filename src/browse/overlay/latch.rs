@@ -30,7 +30,17 @@ pub struct LatchRecord {
 }
 
 static SESSION: OnceLock<Mutex<SessionCtx>> = OnceLock::new();
+static BOOT_NONCE: OnceLock<u128> = OnceLock::new();
 static NEXT_SEQ: AtomicU64 = AtomicU64::new(2);
+
+fn boot_nonce() -> u128 {
+    *BOOT_NONCE.get_or_init(|| {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    })
+}
 
 #[cfg(test)]
 thread_local! {
@@ -41,8 +51,9 @@ thread_local! {
 fn session_lock() -> &'static Mutex<SessionCtx> {
     SESSION.get_or_init(|| {
         let pid = std::process::id();
+        let boot = boot_nonce();
         Mutex::new(SessionCtx {
-            session_id: format!("s-{pid}-1"),
+            session_id: format!("s-{pid}-{boot}-1"),
             owner_pid: pid,
             window_id: None,
         })
@@ -123,8 +134,9 @@ pub fn rotate_session(sock: Option<&Path>) -> String {
         }
     }
     let seq = NEXT_SEQ.fetch_add(1, Ordering::Relaxed);
+    let boot = boot_nonce();
     let mut guard = session_lock().lock().unwrap_or_else(|e| e.into_inner());
-    guard.session_id = format!("s-{}-{seq}", guard.owner_pid);
+    guard.session_id = format!("s-{}-{boot}-{seq}", guard.owner_pid);
     guard.window_id = None;
     guard.session_id.clone()
 }

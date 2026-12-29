@@ -2,6 +2,8 @@ use serde_json::json;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 const IDLE_REARM: Duration = Duration::from_secs(600);
@@ -9,6 +11,14 @@ const IDLE_REARM: Duration = Duration::from_secs(600);
 #[derive(Debug, Default)]
 pub struct WatchHook {
     last_notify: Option<Instant>,
+    inflight: Arc<AtomicUsize>,
+}
+
+struct InflightGuard(Arc<AtomicUsize>);
+impl Drop for InflightGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
+    }
 }
 
 fn should_notify_at(last: Option<Instant>, now: Instant) -> bool {
@@ -48,10 +58,13 @@ fn build_curl_config(url: &str, tool: &str, pid: u32) -> Option<String> {
     ))
 }
 
-fn post_async(cfg: String) {
+fn post_async(cfg: String, inflight: Arc<AtomicUsize>) {
+    inflight.fetch_add(1, Ordering::AcqRel);
+    let guard = InflightGuard(inflight);
     let _ = std::thread::Builder::new()
         .name("pertinax-watch-post".into())
         .spawn(move || {
+            let _guard = guard;
             let Ok(mut child) = Command::new("curl")
                 .args(["-K", "-"])
                 .stdin(Stdio::piped())
@@ -70,7 +83,11 @@ fn post_async(cfg: String) {
 
 impl WatchHook {
     pub fn new() -> WatchHook {
-        WatchHook { last_notify: None }
+        WatchHook { last_notify: None, inflight: Arc::new(AtomicUsize::new(0)) }
+    }
+
+    pub fn is_busy(&self) -> bool {
+        self.inflight.load(Ordering::Acquire) > 0
     }
 
     pub fn notify_open(&mut self, tool: &str) {
@@ -91,7 +108,7 @@ impl WatchHook {
         let Some(cfg) = build_curl_config(&url, tool, std::process::id()) else {
             return;
         };
-        post_async(cfg);
+        post_async(cfg, self.inflight.clone());
     }
 }
 
