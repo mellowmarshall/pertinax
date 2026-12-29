@@ -119,6 +119,12 @@ impl GnomeDesktop {
         is_executable(&bin).then(|| GnomeDesktop { bin, rpc: Arc::new(Mutex::new(None)) })
     }
 
+    pub fn shutdown(&self) {
+        if let Ok(mut guard) = self.rpc.lock() {
+            *guard = None;
+        }
+    }
+
     pub fn call(&self, tool: &str, args: Value, timeout: Duration) -> Result<Value, String> {
         let mut guard = self.rpc.lock().map_err(|_| "gnome-desktop session lock poisoned".to_string())?;
         if guard.as_ref().is_none_or(RpcChild::is_dead) {

@@ -1,5 +1,6 @@
-use super::reexec::{BinaryStamp, take_replay_line};
+use super::reexec::BinaryStamp;
 use super::schema::{PROTOCOL_VERSION, SERVER_INSTRUCTIONS, tools};
+use super::signal::{install_term_handlers, term_requested};
 use super::watch::WatchHook;
 use crate::browse::act::{self, Driver};
 use crate::browse::client::BrowseClient;
@@ -18,46 +19,10 @@ use crate::visual::VisualTier;
 use crate::visual::deskdive::DeskDiveVisual;
 use serde_json::{Value, json};
 use std::collections::HashSet;
-use std::io::{BufRead, ErrorKind, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(test)]
+use std::io::BufRead;
+use std::io::{ErrorKind, Write};
 use std::time::Instant;
-
-#[cfg(unix)]
-static TERM_REQUESTED: AtomicBool = AtomicBool::new(false);
-
-#[cfg(unix)]
-extern "C" fn on_term_signal(_: libc::c_int) {
-    TERM_REQUESTED.store(true, Ordering::SeqCst);
-}
-
-#[cfg(unix)]
-fn install_term_handlers() {
-    if cfg!(test) {
-        return;
-    }
-    unsafe {
-        let mut sa: libc::sigaction = std::mem::zeroed();
-        sa.sa_sigaction = on_term_signal as *const () as usize;
-        libc::sigemptyset(&mut sa.sa_mask);
-        sa.sa_flags = 0;
-        libc::sigaction(libc::SIGTERM, &sa, std::ptr::null_mut());
-        libc::sigaction(libc::SIGINT, &sa, std::ptr::null_mut());
-    }
-}
-
-#[cfg(not(unix))]
-fn install_term_handlers() {}
-
-fn term_requested() -> bool {
-    #[cfg(unix)]
-    {
-        TERM_REQUESTED.load(Ordering::SeqCst)
-    }
-    #[cfg(not(unix))]
-    {
-        false
-    }
-}
 
 pub const MAX_LINE: usize = 1024 * 1024;
 pub const MAX_STEPS: usize = 32;
@@ -123,47 +88,84 @@ impl Server {
         }
     }
 
-    pub fn serve(&mut self, mut input: impl BufRead, mut output: impl Write) -> std::io::Result<()> {
+    fn can_reexec(&self) -> bool {
+        self.owned_tabs.is_empty()
+            && self.stopped_tabs.is_empty()
+            && self.stopped_until.is_none_or(|u| Instant::now() >= u)
+            && !crate::browse::overlay::panel::is_stopped()
+    }
+
+    fn shutdown_children(&mut self) {
+        self.browse = None;
+        if let Some(d) = self.desktop.as_ref() {
+            d.shutdown();
+        }
+        if let Some(v) = self.visual.as_mut() {
+            v.shutdown();
+        }
+    }
+
+    #[cfg(test)]
+    pub fn serve(&mut self, mut input: impl BufRead, output: impl Write) -> std::io::Result<()> {
+        self.serve_loop(&mut input, output, None, false, || false)
+    }
+
+    pub fn serve_stdio<R: std::io::Read>(&mut self, input: &mut std::io::BufReader<R>, output: impl Write, replay: Option<String>) -> std::io::Result<()> {
+        let mut stamp = (!cfg!(test)).then(BinaryStamp::current).flatten();
         install_term_handlers();
-        let stamp = (!cfg!(test)).then(BinaryStamp::current).flatten();
-        let mut pending_replay = (!cfg!(test)).then(take_replay_line).flatten();
+        let mut pending = replay;
+        let mut out = output;
         loop {
             if term_requested() {
                 break;
             }
-            let line = if let Some(t) = pending_replay.take() {
-                Line::Text(t)
+            let (line, is_replay) = if let Some(t) = pending.take() {
+                (Line::Text(t), true)
             } else {
-                match read_line_bounded(&mut input, MAX_LINE) {
-                    Ok(Some(l)) => l,
+                match read_line_bounded(input, MAX_LINE) {
+                    Ok(Some(l)) => (l, false),
                     Ok(None) => break,
                     Err(e) if e.kind() == ErrorKind::Interrupted && term_requested() => break,
                     Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                    Err(e) => {
-                        self.cleanup_owned_tabs();
-                        return Err(e);
-                    }
+                    Err(e) => { self.cleanup_owned_tabs(); return Err(e); }
                 }
             };
             let resp = match line {
                 Line::Oversize => Some(error(Value::Null, -32600, "request line too large")),
                 Line::Text(t) if t.trim().is_empty() => None,
                 Line::Text(t) => {
-                    if let Some(ref s) = stamp
-                        && self.owned_tabs.is_empty()
-                        && BinaryStamp::can_replay_line(&t)
-                        && s.is_replaced()
+                    if !is_replay && input.buffer().is_empty() && self.can_reexec() && BinaryStamp::can_replay_line(&t)
+                        && let Some(ref mut s) = stamp && s.is_replaced()
                     {
-                        self.browse = None;
-                        let _ = s.exec_with_line(&t);
+                        self.shutdown_children();
+                        let e = s.exec_with_line(&t);
+                        eprintln!("pertinax mcp: reexec failed: {e}");
+                        s.mark_failed_current();
                     }
                     self.handle_line(&t)
                 }
             };
             if let Some(resp) = resp {
-                writeln!(output, "{resp}")?;
-                output.flush()?;
+                writeln!(out, "{resp}")?;
+                out.flush()?;
             }
+        }
+        self.cleanup_owned_tabs();
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn serve_loop(&mut self, input: &mut impl BufRead, mut output: impl Write, mut pending: Option<String>, _reexec: bool, _buf_empty: impl Fn() -> bool) -> std::io::Result<()> {
+        loop {
+            let line = if let Some(t) = pending.take() { Line::Text(t) } else {
+                match read_line_bounded(input, MAX_LINE)? { Some(l) => l, None => break }
+            };
+            let resp = match line {
+                Line::Oversize => Some(error(Value::Null, -32600, "request line too large")),
+                Line::Text(t) if t.trim().is_empty() => None,
+                Line::Text(t) => self.handle_line(&t),
+            };
+            if let Some(resp) = resp { writeln!(output, "{resp}")?; output.flush()?; }
         }
         self.cleanup_owned_tabs();
         Ok(())

@@ -149,7 +149,7 @@ const HIDDEN_DETAIL: &str = "Target is hidden inside a collapsed menu — expand
 const HIDDEN_WAIT_MS: u64 = 350;
 
 fn should_wait_hidden(msg: &str) -> bool {
-    !msg.to_ascii_lowercase().contains("waited")
+    !msg.to_ascii_lowercase().contains("(waited ")
 }
 
 impl Engine<'_> {
@@ -173,16 +173,21 @@ impl Engine<'_> {
             {
                 let deadline = std::time::Instant::now() + std::time::Duration::from_millis(HIDDEN_WAIT_MS);
                 for _ in 0..2 {
+                    if overlay::panel::is_stopped() {
+                        return Err(Err(Box::new((halt(Reason::UserStopped, "stopped by user"), None, None))));
+                    }
                     let left = deadline.saturating_duration_since(std::time::Instant::now()).as_millis() as u64;
                     if left < 20 {
                         break;
                     }
-                    if !activate::wait_dom_mutation(self.driver, &self.tab, left) && !cfg!(test) {
-                        break;
+                    let mutated = activate::wait_dom_mutation(self.driver, &self.tab, left);
+                    if overlay::panel::is_stopped() {
+                        return Err(Err(Box::new((halt(Reason::UserStopped, "stopped by user"), None, None))));
                     }
                     check = crate::browse::activate::probe_checked(self.driver, &self.tab, r);
-                    if !matches!(check, crate::browse::activate::ProbeCheck::Hidden(_)) {
-                        break;
+                    match &check {
+                        crate::browse::activate::ProbeCheck::Hidden(next) if mutated && should_wait_hidden(next) => continue,
+                        _ => break,
                     }
                 }
             }
@@ -307,6 +312,11 @@ impl Engine<'_> {
             }
             self.paint_current_trail(None, None);
             overlay::set_acting(self.driver, &self.tab, true);
+        }
+
+        if overlay::panel::is_stopped() {
+            clear_fallback_el(self.driver, &self.tab);
+            return Some(Err(Box::new((halt(Reason::UserStopped, "stopped by user"), None, None))));
         }
 
         if let Some((desktop, win, sx, sy)) = pointer_target {
