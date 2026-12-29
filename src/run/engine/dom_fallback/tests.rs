@@ -1,4 +1,7 @@
 use super::*;
+use crate::browse::act;
+use crate::run::engine::dom_fallback::hidden_probe::should_wait_hidden;
+use serde_json::json;
 use crate::browse::client::{ClientError, ToolOutput};
 use crate::dom::candidates::Candidate;
 use crate::grammar::step::Plan;

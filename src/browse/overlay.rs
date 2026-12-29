@@ -1,6 +1,7 @@
 pub mod control;
 pub mod latch;
 pub mod panel;
+pub mod panel_proc;
 pub mod prefs;
 mod script;
 pub mod spotlight;
