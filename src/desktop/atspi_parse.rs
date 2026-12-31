@@ -113,6 +113,7 @@ pub fn parse_tree_markdown(tree_md: &str) -> Vec<Candidate> {
             continue;
         }
         let order = cands.len();
+        let value = (!role.contains("password")).then_some(value).flatten();
         cands.push(Candidate {
             id: idx_str.to_string(),
             role,

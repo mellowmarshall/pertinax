@@ -16,6 +16,7 @@ impl Engine<'_> {
         self.overlay = plan.overlay;
         self.foreground = plan.foreground;
         self.brain_summary = plan.brain_summary.clone();
+        self.plan_goal = plan.goal.clone();
         self.overlay_hold_ms = if plan.overlay_hold_ms.is_none() && !self.natural_input {
             0
         } else {

@@ -246,8 +246,10 @@ pub fn current_url(d: &mut dyn Driver, tab: &str) -> Option<String> {
 fn wait_until_url_ready(d: &mut dyn Driver, tab: &str, max_ms: u64) -> bool {
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(max_ms);
     loop {
-        if current_url(d, tab).is_some() {
-            return true;
+        match current_url_result(d, tab) {
+            Ok(_) => return true,
+            Err(e) if crate::desktop::session_env::is_extension_popup_err(&e) => return false,
+            Err(_) => {}
         }
         if cfg!(test) || std::time::Instant::now() >= deadline {
             return false;

@@ -240,7 +240,7 @@ impl GnomeDesktop {
         })
     }
 
-    fn click_index(&self, idx: u64) -> Result<Value, String> {
+    pub fn click_index(&self, idx: u64) -> Result<Value, String> {
         match self.call(
             "click_atspi_element",
             json!({"index": idx, "prefer_semantic": false, "button": "left"}),
