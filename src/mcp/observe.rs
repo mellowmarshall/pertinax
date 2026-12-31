@@ -1,10 +1,48 @@
 use super::server::Server;
 use crate::browse::act;
 use crate::desktop::gnome::GnomeDesktop;
-use crate::desktop::session_env;
+use crate::desktop::{login_popup, session_env};
 use crate::ledger::redact::parse_origin;
 use serde_json::{Value, json};
 use std::collections::HashSet;
+
+fn handle_observe_popup(
+    client: &mut crate::browse::client::BrowseClient,
+    tab: &str,
+    desktop_opt: Option<&GnomeDesktop>,
+    web_window_id: Option<u64>,
+    known_url: Option<&str>,
+    foreground: bool,
+    original_err: String,
+) -> Result<(), String> {
+    if !foreground {
+        return if act::dismiss_extension_popup(client, tab, None, None, false) {
+            Ok(())
+        } else {
+            Err(original_err)
+        };
+    }
+    let mut full_auto = false;
+    match login_popup::handle_popup(
+        client,
+        tab,
+        desktop_opt,
+        web_window_id,
+        known_url,
+        None,
+        true,
+        false,
+        &mut full_auto,
+    ) {
+        login_popup::PopupOutcome::Dismissed => Ok(()),
+        login_popup::PopupOutcome::CredentialSelected => {
+            Err("password manager credential was selected; re-observe to continue".into())
+        }
+        login_popup::PopupOutcome::Stopped => Err("stopped by user".into()),
+        login_popup::PopupOutcome::Handoff(_, msg) => Err(msg),
+        login_popup::PopupOutcome::NotHandled => Err(original_err),
+    }
+}
 
 impl Server {
     pub(super) fn computer_observe(&mut self, args: &Value) -> Result<Value, String> {
@@ -118,10 +156,8 @@ impl Server {
         let client = self.browse.as_mut().ok_or("browse unavailable")?;
         let url = match act::current_url_result(client, &tab) {
             Ok(u) => u,
-            Err(e)
-                if session_env::is_extension_popup_err(&e)
-                    && act::dismiss_extension_popup(client, &tab, desktop_opt.as_ref(), self.last_web_window_id, fg) =>
-            {
+            Err(e) if session_env::is_extension_popup_err(&e) => {
+                handle_observe_popup(client, &tab, desktop_opt.as_ref(), self.last_web_window_id, None, fg, e)?;
                 act::current_url_result(client, &tab)?
             }
             Err(e) => return Err(e),
@@ -146,6 +182,9 @@ impl Server {
                 let out = cli
                     .call("snapshot", json!({"tab": tab, "within": within, "compact": compact, "maxItems": 200}), 10_000)
                     .map_err(|e| e.to_string())?;
+                if let Some(e) = act::blocked_ui_err(&out) {
+                    return Err(e);
+                }
                 if out.is_error {
                     return Err(out.text);
                 }
@@ -155,11 +194,8 @@ impl Server {
         let (snap, raw) = match run_snap(client) {
             Ok(ok) => ok,
             Err(e) if session_env::is_extension_popup_err(&e) => {
-                if act::dismiss_extension_popup(client, &tab, desktop_opt.as_ref(), self.last_web_window_id, fg) {
-                    run_snap(client)?
-                } else {
-                    return Err(e);
-                }
+                handle_observe_popup(client, &tab, desktop_opt.as_ref(), self.last_web_window_id, Some(&url), fg, e)?;
+                run_snap(client)?
             }
             Err(e) => return Err(e),
         };

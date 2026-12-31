@@ -5,11 +5,11 @@ use crate::browse::act::{self, Readback, Scope};
 use crate::browse::activate::{self, Activation};
 use crate::browse::overlay;
 use crate::browse::snapshot::Snapshot;
-use crate::desktop::session_env;
+use crate::desktop::{login_popup, session_env};
 use crate::dom::diff::{self, Outcome, SnapshotDiff};
 use crate::grammar::step::{Step, TargetSpec, Verb};
 use crate::ledger::redact::{origin, strip_url};
-use crate::run::deliver::{self, Delivery};
+use crate::run::deliver::Delivery;
 use crate::run::escalate::Reason;
 use crate::run::report::{ResolveReport, StepCtx};
 
@@ -154,7 +154,7 @@ impl Engine<'_> {
                 if url_changed && expect.url.is_none() && before_url.and_then(origin) != origin(&now) && !self.click_nav_allowed(step.verb, before_url, Some(&now)) {
                     return Err(halt(Reason::UnexpectedNav, &format!("navigated to {}", strip_url(&now))));
                 }
-                self.url = Some(now.clone());
+                self.set_url(now.clone());
                 rb.url = Some(now);
                 rb.url_changed |= url_changed;
             }
@@ -171,17 +171,7 @@ impl Engine<'_> {
         Ok(())
     }
 
-    pub(super) fn try_dismiss_extension_popup(&mut self) -> bool {
-        act::dismiss_extension_popup(
-            self.driver,
-            &self.tab,
-            self.desktop.as_ref(),
-            self.web_window_id,
-            self.foreground,
-        )
-    }
-
-    fn try_label_click(&mut self, job: &Delivery<'_>, force: bool) -> Option<Readback> {
+    pub(super) fn try_label_click(&mut self, job: &Delivery<'_>, force: bool) -> Option<Readback> {
         if job.verb != Verb::Click || !activate::is_label_choice_role(job.role) {
             return None;
         }
@@ -231,7 +221,7 @@ impl Engine<'_> {
         matches!(url.map(str::trim), None | Some("") | Some("about:blank"))
     }
 
-    fn resolve_new_tab(&mut self, job: &Delivery<'_>, before_url: Option<&str>, rb: &mut Readback) {
+    pub(super) fn resolve_new_tab(&mut self, job: &Delivery<'_>, before_url: Option<&str>, rb: &mut Readback) {
         if !rb.ok || rb.new_tabs == 0 || rb.user_stopped || rb.dialog.is_some() || rb.challenge.is_some() {
             return;
         }
@@ -266,7 +256,11 @@ impl Engine<'_> {
                 && self.click_nav_allowed(job.verb, before_url, child.url.as_deref())
             {
                 self.tab = child.tab;
-                self.url = child.url.clone();
+                if let Some(u) = child.url.clone() {
+                    self.set_url(u);
+                } else {
+                    self.clear_url(false);
+                }
                 self.raise_web_window();
                 rb.new_tabs = 0;
                 rb.url = child.url;
@@ -290,43 +284,33 @@ impl Engine<'_> {
         }
     }
 
-    pub(super) fn deliver_with_popup_retry(&mut self, job: &Delivery<'_>, before_url: Option<&str>) -> Readback {
-        if let Some(mut rb) = self.try_label_click(job, false) {
-            self.resolve_new_tab(job, before_url, &mut rb);
-            return rb;
-        }
-        let mut rb = deliver::send(self.driver, &self.tab, job, before_url);
-        if !rb.ok
-            && rb.error.as_deref().is_some_and(session_env::is_extension_popup_err)
-            && self.try_dismiss_extension_popup()
-        {
-            let mut rb2 = deliver::send(self.driver, &self.tab, job, before_url);
-            if rb2.ok || rb2.user_stopped || rb2.dialog.is_some() || rb2.challenge.is_some() {
-                self.resolve_new_tab(job, before_url, &mut rb2);
-                return rb2;
-            }
-            let mut final_rb = self.try_label_click(job, true).unwrap_or(rb2);
-            self.resolve_new_tab(job, before_url, &mut final_rb);
-            return final_rb;
-        }
-        if !rb.ok
-            && !rb.user_stopped
-            && rb.dialog.is_none()
-            && rb.challenge.is_none()
-            && let Some(mut lrb) = self.try_label_click(job, true)
-        {
-            self.resolve_new_tab(job, before_url, &mut lrb);
-            return lrb;
-        }
-        self.resolve_new_tab(job, before_url, &mut rb);
-        rb
-    }
-
     pub(super) fn snapshot(&mut self) -> Result<Snapshot, Box<Halt>> {
+        let mut recovered_from_popup = false;
         let res = match act::snapshot(self.driver, &self.tab) {
             Ok(ok) => Ok(ok),
-            Err(e) if session_env::is_extension_popup_err(&e) && self.try_dismiss_extension_popup() => {
-                act::snapshot(self.driver, &self.tab)
+            Err(e) if session_env::is_extension_popup_err(&e) => {
+                match self.try_handle_extension_popup() {
+                    login_popup::PopupOutcome::Dismissed
+                    | login_popup::PopupOutcome::CredentialSelected => {
+                        recovered_from_popup = true;
+                        act::snapshot(self.driver, &self.tab)
+                    }
+                    login_popup::PopupOutcome::Stopped => {
+                        return Err(Box::new(Halt::new(
+                            Reason::UserStopped,
+                            "stopped by user".to_string(),
+                        )));
+                    }
+                    login_popup::PopupOutcome::Handoff(reason, msg) => {
+                        return Err(Box::new(Halt {
+                            page_text: Some(e),
+                            confirm_source: (reason == Reason::ConfirmRequired)
+                                .then_some("extension_popup"),
+                            ..Halt::new(reason, msg)
+                        }));
+                    }
+                    login_popup::PopupOutcome::NotHandled => Err(e),
+                }
             }
             Err(e) if super::is_transient_snapshot_err(&e) => {
                 if self.retry_settle_ms > 0 {
@@ -341,6 +325,9 @@ impl Engine<'_> {
             Err(e) => Err(e),
         };
         let (s, raw) = res.map_err(|e| Box::new(Halt { page_text: Some(e), ..Halt::new(Reason::ToolError, "snapshot failed".to_string()) }))?;
+        if recovered_from_popup {
+            self.refresh_url();
+        }
         self.truncated = act::truncated(&raw);
         self.has_collapsed = act::has_collapsed(&raw);
         self.last_snap = Some(s.clone());
@@ -408,7 +395,7 @@ impl Engine<'_> {
                     return Err(Box::new(Halt { page_text: rb.error, ..Halt::new(r, "wait failed".to_string()) }));
                 }
                 if let Some(u) = rb.url {
-                    self.url = Some(u);
+                    self.set_url(u);
                 }
                 Ok(Outcome::Confirmed)
             }

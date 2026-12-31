@@ -16,6 +16,7 @@ impl Engine<'_> {
         self.overlay = plan.overlay;
         self.foreground = plan.foreground;
         self.brain_summary = plan.brain_summary.clone();
+        self.plan_goal = plan.goal.clone();
         self.overlay_hold_ms = if plan.overlay_hold_ms.is_none() && !self.natural_input {
             0
         } else {
@@ -25,7 +26,10 @@ impl Engine<'_> {
         match (&plan.tab, &plan.url, &plan.app) {
             (Some(t), _, _) => {
                 self.tab = t.clone();
-                self.url = act::current_url(self.driver, t);
+                match act::current_url(self.driver, t) {
+                    Some(u) => self.set_url(u),
+                    None => self.clear_url(false),
+                }
                 self.active_surface = surface::ActiveSurface::Web;
                 self.raise_web_window();
                 Ok(())
@@ -34,7 +38,7 @@ impl Engine<'_> {
                 let (tab, url) = self.open_and_raise_web(u)?;
                 self.tab = tab;
                 self.opened = true;
-                self.url = Some(url);
+                self.set_url(url);
                 self.active_surface = surface::ActiveSurface::Web;
                 Ok(())
             }
@@ -56,8 +60,28 @@ impl Engine<'_> {
         gate::mode_for(self.auto_accept, self.url.as_deref(), &self.allow_origins)
     }
 
+    pub(super) fn set_url(&mut self, url: String) {
+        self.last_known_url = (!self.tab.is_empty()).then(|| (self.tab.clone(), url.clone()));
+        self.url = Some(url);
+    }
+
+    pub(super) fn clear_url(&mut self, keep_last_known: bool) {
+        self.url = None;
+        if !keep_last_known {
+            self.last_known_url = None;
+        }
+    }
+
     pub(super) fn refresh_url(&mut self) {
-        self.url = act::current_url(self.driver, &self.tab);
+        match act::current_url_result(self.driver, &self.tab) {
+            Ok(u) => self.set_url(u),
+            Err(e) if crate::desktop::session_env::is_extension_popup_err(&e) => {
+                self.clear_url(true);
+            }
+            Err(_) => {
+                self.clear_url(false);
+            }
+        }
     }
 
     pub fn run(&mut self, plan: &Plan) -> RunReport {
