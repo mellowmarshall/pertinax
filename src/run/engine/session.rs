@@ -26,8 +26,10 @@ impl Engine<'_> {
         match (&plan.tab, &plan.url, &plan.app) {
             (Some(t), _, _) => {
                 self.tab = t.clone();
-                self.url = act::current_url(self.driver, t);
-                self.last_known_url = self.url.as_ref().map(|u| (t.clone(), u.clone()));
+                match act::current_url(self.driver, t) {
+                    Some(u) => self.set_url(u),
+                    None => self.clear_url(false),
+                }
                 self.active_surface = surface::ActiveSurface::Web;
                 self.raise_web_window();
                 Ok(())
@@ -36,8 +38,7 @@ impl Engine<'_> {
                 let (tab, url) = self.open_and_raise_web(u)?;
                 self.tab = tab;
                 self.opened = true;
-                self.last_known_url = Some((self.tab.clone(), url.clone()));
-                self.url = Some(url);
+                self.set_url(url);
                 self.active_surface = surface::ActiveSurface::Web;
                 Ok(())
             }
@@ -59,18 +60,26 @@ impl Engine<'_> {
         gate::mode_for(self.auto_accept, self.url.as_deref(), &self.allow_origins)
     }
 
+    pub(super) fn set_url(&mut self, url: String) {
+        self.last_known_url = (!self.tab.is_empty()).then(|| (self.tab.clone(), url.clone()));
+        self.url = Some(url);
+    }
+
+    pub(super) fn clear_url(&mut self, keep_last_known: bool) {
+        self.url = None;
+        if !keep_last_known {
+            self.last_known_url = None;
+        }
+    }
+
     pub(super) fn refresh_url(&mut self) {
         match act::current_url_result(self.driver, &self.tab) {
-            Ok(u) => {
-                self.last_known_url = Some((self.tab.clone(), u.clone()));
-                self.url = Some(u);
-            }
+            Ok(u) => self.set_url(u),
             Err(e) if crate::desktop::session_env::is_extension_popup_err(&e) => {
-                self.url = None;
+                self.clear_url(true);
             }
             Err(_) => {
-                self.url = None;
-                self.last_known_url = None;
+                self.clear_url(false);
             }
         }
     }

@@ -154,7 +154,7 @@ impl Engine<'_> {
                 if url_changed && expect.url.is_none() && before_url.and_then(origin) != origin(&now) && !self.click_nav_allowed(step.verb, before_url, Some(&now)) {
                     return Err(halt(Reason::UnexpectedNav, &format!("navigated to {}", strip_url(&now))));
                 }
-                self.url = Some(now.clone());
+                self.set_url(now.clone());
                 rb.url = Some(now);
                 rb.url_changed |= url_changed;
             }
@@ -256,7 +256,11 @@ impl Engine<'_> {
                 && self.click_nav_allowed(job.verb, before_url, child.url.as_deref())
             {
                 self.tab = child.tab;
-                self.url = child.url.clone();
+                if let Some(u) = child.url.clone() {
+                    self.set_url(u);
+                } else {
+                    self.clear_url(false);
+                }
                 self.raise_web_window();
                 rb.new_tabs = 0;
                 rb.url = child.url;
@@ -281,12 +285,14 @@ impl Engine<'_> {
     }
 
     pub(super) fn snapshot(&mut self) -> Result<Snapshot, Box<Halt>> {
+        let mut recovered_from_popup = false;
         let res = match act::snapshot(self.driver, &self.tab) {
             Ok(ok) => Ok(ok),
             Err(e) if session_env::is_extension_popup_err(&e) => {
                 match self.try_handle_extension_popup() {
                     login_popup::PopupOutcome::Dismissed
                     | login_popup::PopupOutcome::CredentialSelected => {
+                        recovered_from_popup = true;
                         act::snapshot(self.driver, &self.tab)
                     }
                     login_popup::PopupOutcome::Stopped => {
@@ -319,6 +325,9 @@ impl Engine<'_> {
             Err(e) => Err(e),
         };
         let (s, raw) = res.map_err(|e| Box::new(Halt { page_text: Some(e), ..Halt::new(Reason::ToolError, "snapshot failed".to_string()) }))?;
+        if recovered_from_popup {
+            self.refresh_url();
+        }
         self.truncated = act::truncated(&raw);
         self.has_collapsed = act::has_collapsed(&raw);
         self.last_snap = Some(s.clone());
@@ -386,7 +395,7 @@ impl Engine<'_> {
                     return Err(Box::new(Halt { page_text: rb.error, ..Halt::new(r, "wait failed".to_string()) }));
                 }
                 if let Some(u) = rb.url {
-                    self.url = Some(u);
+                    self.set_url(u);
                 }
                 Ok(Outcome::Confirmed)
             }

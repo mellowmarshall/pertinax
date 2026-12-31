@@ -291,4 +291,126 @@ mod tests {
         assert_eq!(reps[1].outcome, None);
         assert_eq!(reps[1].escalation.as_ref().map(|e| e.reason), Some(Reason::ConfirmRequired));
     }
+
+    #[test]
+    fn auto_accept_recovers_mode_after_snapshot_dismisses_popup() {
+        struct DismissiblePopupDriver {
+            dismissed: bool,
+            clicked: bool,
+        }
+        impl Driver for DismissiblePopupDriver {
+            fn call(&mut self, tool: &str, _args: Value, _t: u64) -> Result<ToolOutput, ClientError> {
+                match tool {
+                    "eval" if !self.dismissed => Ok(ToolOutput {
+                        text: "blocked".into(),
+                        structured: Some(json!({"tab": {"protected_ui": {"blocked": true}}})),
+                        is_error: true,
+                    }),
+                    "eval" => Ok(ToolOutput {
+                        text: String::new(),
+                        structured: Some(json!({"value": "https://example.com/page"})),
+                        is_error: false,
+                    }),
+                    "press" => {
+                        self.dismissed = true;
+                        Ok(ToolOutput { text: String::new(), structured: Some(json!({"ok": true})), is_error: false })
+                    }
+                    "snapshot" if !self.dismissed => Ok(ToolOutput {
+                        text: "blocked".into(),
+                        structured: Some(json!({"tab": {"protected_ui": {"blocked": true}}})),
+                        is_error: true,
+                    }),
+                    "snapshot" if !self.clicked => Ok(ToolOutput {
+                        text: "- button \"Continue\" [ref=e1]\n".into(),
+                        structured: None,
+                        is_error: false,
+                    }),
+                    "snapshot" => Ok(ToolOutput {
+                        text: "- heading \"Done\" [ref=e2]\n".into(),
+                        structured: None,
+                        is_error: false,
+                    }),
+                    _ => {
+                        self.clicked = true;
+                        Ok(ToolOutput {
+                            text: String::new(),
+                            structured: Some(json!({"ok": true, "url": "https://example.com/done"})),
+                            is_error: false,
+                        })
+                    }
+                }
+            }
+        }
+        struct AcceptContinue;
+        impl Picker for AcceptContinue {
+            fn name(&self) -> String {
+                "test".into()
+            }
+            fn pick(&mut self, _q: &str, cands: &[Candidate]) -> Result<PickResponse, String> {
+                Ok(PickResponse {
+                    scores: vec![0.99; cands.len()],
+                    logits: vec![10.0; cands.len()],
+                    model: "test".into(),
+                    ..PickResponse::default()
+                })
+            }
+        }
+        let mut drv = DismissiblePopupDriver { dismissed: false, clicked: false };
+        let mut pk = AcceptContinue;
+        let mut eng = Engine::new(&mut drv, &mut pk, &NoHint, None, Policy::builtin());
+        eng.tab = "1".into();
+        eng.auto_accept = true;
+        eng.full_auto = true;
+        eng.allow_origins = vec!["https://example.com".into()];
+        eng.foreground = false;
+        let step: crate::grammar::step::Step = serde_json::from_value(json!({
+            "verb": "click",
+            "target": {"text": "Continue"}
+        }))
+        .unwrap();
+        let rep = eng.step_at(0, 0, &step);
+        assert_eq!(rep.escalation.as_ref().map(|e| e.reason), None);
+        assert_eq!(rep.outcome, Some(crate::dom::diff::Outcome::Changed));
+        assert_eq!(eng.url.as_deref(), Some("https://example.com/done"));
+        assert_eq!(eng.last_known_url, Some(("1".into(), "https://example.com/done".into())));
+        assert!(drv.clicked);
+    }
+
+    #[test]
+    fn set_url_tracks_tab_and_protected_ui_checked_before_is_error() {
+        struct BlockedDriver;
+        impl Driver for BlockedDriver {
+            fn call(&mut self, tool: &str, _args: Value, _t: u64) -> Result<ToolOutput, ClientError> {
+                let is_error = tool != "click";
+                Ok(ToolOutput {
+                    text: "generic failure".into(),
+                    structured: Some(json!({"tab": {"protected_ui": {"blocked": true}}})),
+                    is_error,
+                })
+            }
+        }
+        let mut drv = BlockedDriver;
+        let err = crate::browse::act::snapshot(&mut drv, "1").unwrap_err();
+        assert!(crate::desktop::session_env::is_extension_popup_err(&err));
+        let uerr = crate::browse::act::current_url_result(&mut drv, "1").unwrap_err();
+        assert!(crate::desktop::session_env::is_extension_popup_err(&uerr));
+        assert!(crate::browse::act::scoped_snapshot(&mut drv, "1", &crate::browse::act::Scope::Ref("e1")).is_none());
+        assert!(crate::browse::act::uncollapsed_snapshot(&mut drv, "1").is_none());
+        let rb = crate::browse::act::readback(drv.call("click", json!({}), 1_000), None);
+        assert!(!rb.ok);
+        assert!(rb.error.as_deref().is_some_and(crate::desktop::session_env::is_extension_popup_err));
+
+        let mut pk = crate::pick::wire::LexicalPicker;
+        let mut eng = Engine::new(&mut drv, &mut pk, &NoHint, None, Policy::builtin());
+        eng.tab = "1".into();
+        eng.set_url("https://accounts.google.com/signin".into());
+        assert_eq!(eng.last_known_url, Some(("1".into(), "https://accounts.google.com/signin".into())));
+        eng.set_url("https://evil.example/login".into());
+        assert_eq!(eng.last_known_url, Some(("1".into(), "https://evil.example/login".into())));
+        eng.clear_url(true);
+        assert_eq!(eng.url, None);
+        assert_eq!(eng.last_known_url, Some(("1".into(), "https://evil.example/login".into())));
+        eng.clear_url(false);
+        assert_eq!(eng.last_known_url, None);
+    }
 }

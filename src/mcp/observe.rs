@@ -182,6 +182,9 @@ impl Server {
                 let out = cli
                     .call("snapshot", json!({"tab": tab, "within": within, "compact": compact, "maxItems": 200}), 10_000)
                     .map_err(|e| e.to_string())?;
+                if let Some(e) = act::blocked_ui_err(&out) {
+                    return Err(e);
+                }
                 if out.is_error {
                     return Err(out.text);
                 }

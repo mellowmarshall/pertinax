@@ -111,18 +111,18 @@ impl Engine<'_> {
     pub(super) fn run_web_batch(&mut self, start_idx: usize, trail_start: usize, steps: &[Step]) -> Vec<StepReport> {
         let t0 = Instant::now();
         self.refresh_url();
-        let before_url = self.url.clone();
-        let mode = self.mode();
         let before = match self.snapshot() {
             Ok(s) => s,
             Err(h) => {
-                let ctx = StepCtx { pre_url: before_url, mode: Some(mode), bundle_id: self.policy.bundle_id.clone(), surface: Some("web_dom"), ..StepCtx::default() };
+                let ctx = StepCtx { pre_url: self.url.clone(), mode: Some(self.mode()), bundle_id: self.policy.bundle_id.clone(), surface: Some("web_dom"), ..StepCtx::default() };
                 let mut rep = StepReport::empty(start_idx, &steps[0]);
                 rep.latency_ms = t0.elapsed().as_millis() as u64;
                 rep.escalation = Some(self.web_halt_pkt(start_idx, &steps[0], h.reason, h.detail.unwrap_or_else(|| h.reason.as_str().into()), &ctx, None));
                 return vec![self.finish_web_record(&steps[0], rep, &ctx, Some(h.reason))];
             }
         };
+        let before_url = self.url.clone();
+        let mode = self.mode();
         let truncated = self.truncated;
 
         let mut seen: HashSet<String> = HashSet::new();
@@ -258,8 +258,7 @@ impl Engine<'_> {
                     ControlAction::Takeover(actions, after_url) => {
                         self.record_takeover(item.idx, step, &actions, after_url.as_deref());
                         if let Some(u) = &after_url {
-                            self.last_known_url = Some((self.tab.clone(), u.clone()));
-                            self.url = Some(u.clone());
+                            self.set_url(u.clone());
                         }
                         let detail = format_takeover_detail(&actions, after_url.as_deref());
                         let secret = report::sensitive_value(step);
@@ -313,8 +312,7 @@ impl Engine<'_> {
                 return out;
             }
             if let Some(u) = &rb.url {
-                self.last_known_url = Some((self.tab.clone(), u.clone()));
-                self.url = Some(u.clone());
+                self.set_url(u.clone());
             }
             if rb.url_changed && before_url.as_deref().and_then(origin) != self.url.as_deref().and_then(origin) && !self.click_nav_allowed(step.verb, before_url.as_deref(), self.url.as_deref()) {
                 let to = self.url.as_deref().map(strip_url).unwrap_or_default();

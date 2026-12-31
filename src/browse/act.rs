@@ -189,15 +189,20 @@ pub fn list_child_tabs(d: &mut dyn Driver, opener_tab: &str) -> Vec<OpenedTab> {
         .collect()
 }
 
+pub(crate) fn blocked_ui_err(out: &ToolOutput) -> Option<String> {
+    crate::desktop::session_env::is_protected_ui_blocked(out.structured.as_ref())
+        .then(|| "extension popup blocked: tab.protected_ui.blocked=true".into())
+}
+
 pub fn snapshot(d: &mut dyn Driver, tab: &str) -> Result<(Snapshot, String), String> {
     let out = d
         .call("snapshot", json!({"tab": tab, "within": "body", "maxItems": 200}), 10_000)
         .map_err(|e| e.to_string())?;
+    if let Some(e) = blocked_ui_err(&out) {
+        return Err(e);
+    }
     if out.is_error {
         return Err(out.text);
-    }
-    if crate::desktop::session_env::is_protected_ui_blocked(out.structured.as_ref()) {
-        return Err("extension popup blocked: tab.protected_ui.blocked=true".into());
     }
     Ok((Snapshot::parse(&out.text), out.text))
 }
@@ -208,7 +213,7 @@ pub fn scoped_snapshot(d: &mut dyn Driver, tab: &str, scope: &Scope<'_>) -> Opti
         Scope::Find(t) => json!({"tab": tab, "within": "body", "find": t, "context": 4, "maxItems": 200}),
     };
     let out = d.call("snapshot", args, 10_000).ok()?;
-    (!out.is_error).then(|| Snapshot::parse(&out.text))
+    (!out.is_error && blocked_ui_err(&out).is_none()).then(|| Snapshot::parse(&out.text))
 }
 
 pub enum Scope<'a> {
@@ -228,16 +233,16 @@ pub fn uncollapsed_snapshot(d: &mut dyn Driver, tab: &str) -> Option<Snapshot> {
     let out = d
         .call("snapshot", json!({"tab": tab, "within": "body", "compact": false, "maxItems": 200}), 10_000)
         .ok()?;
-    (!out.is_error).then(|| Snapshot::parse(&out.text))
+    (!out.is_error && blocked_ui_err(&out).is_none()).then(|| Snapshot::parse(&out.text))
 }
 
 pub fn current_url_result(d: &mut dyn Driver, tab: &str) -> Result<String, String> {
     let out = d.call("eval", json!({"tab": tab, "expression": "location.href"}), 5_000).map_err(|e| e.to_string())?;
+    if let Some(e) = blocked_ui_err(&out) {
+        return Err(e);
+    }
     if out.is_error {
         return Err(out.text);
-    }
-    if crate::desktop::session_env::is_protected_ui_blocked(out.structured.as_ref()) {
-        return Err("extension popup blocked: tab.protected_ui.blocked=true".into());
     }
     out.structured
         .as_ref()
@@ -408,6 +413,9 @@ pub fn readback(res: Result<ToolOutput, ClientError>, before_url: Option<&str>) 
         Err(ClientError::Timeout) => return Readback { timed_out: true, error: Some("timeout".into()), ..Readback::default() },
         Err(e) => return Readback { error: Some(e.to_string()), ..Readback::default() },
     };
+    if let Some(e) = blocked_ui_err(&out) {
+        return Readback { error: Some(e), ..Readback::default() };
+    }
     if out.is_error {
         let lower = out.text.to_lowercase();
         let timed_out = lower.contains("timeout") || lower.contains("timed out");

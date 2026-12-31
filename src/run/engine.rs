@@ -280,6 +280,10 @@ impl<'a> Engine<'a> {
         }
         let t_snap = Instant::now();
         let before = self.snapshot().map_err(bare)?;
+        if ctx.pre_url.is_none() && self.url.is_some() {
+            ctx.pre_url = self.url.clone();
+            ctx.mode = Some(self.mode());
+        }
         ctx.snap_ms = Some(t_snap.elapsed().as_millis() as u64);
         self.hydrate_trail_labels(&before);
         let truncated = self.truncated;
@@ -371,7 +375,7 @@ impl<'a> Engine<'a> {
             rb.url_changed |= matches!((before_url.as_deref(), rb.url.as_deref()), (Some(b), Some(a)) if a != b);
         }
         if let Some(u) = &rb.url {
-            self.url = Some(u.clone());
+            self.set_url(u.clone());
         }
         deliver::check_fill(self.driver, &self.tab, &job, &mut rb);
         if self.overlay && rb.activation != Some("dom_direct") {
@@ -399,7 +403,7 @@ impl<'a> Engine<'a> {
             d.url_changed = before_url.as_deref() != Some(now.as_str());
             rb.url_changed |= d.url_changed;
             rb.url = Some(now.clone());
-            self.url = Some(now.clone());
+            self.set_url(now.clone());
             if expect.url.is_none() && before_url.as_deref().and_then(origin) != origin(&now) && !self.click_nav_allowed(step.verb, before_url.as_deref(), Some(&now)) {
                 self.last_filled_search = false;
                 return Err(Box::new((halt(Reason::UnexpectedNav, &format!("navigated to {}", strip_url(&now))), Some(rb), Some(d))));
