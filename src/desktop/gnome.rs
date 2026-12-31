@@ -1,4 +1,4 @@
-use super::atspi_parse::parse_tree_markdown;
+use super::atspi_parse::{AtspiNode, parse_tree_markdown, parse_tree_nodes};
 use crate::browse::client::{tool_output, tool_path};
 use crate::dom::candidates::Candidate;
 use crate::grammar::step::Verb;
@@ -219,7 +219,7 @@ impl GnomeDesktop {
         Err(format!("launched `{name}` but no matching window appeared"))
     }
 
-    pub fn snapshot_window(&self, win: &DesktopWindow) -> Result<DesktopSnapshot, String> {
+    fn raw_atspi_tree(&self, win: &DesktopWindow) -> Result<String, String> {
         let v = self.call(
             "get_window_state",
             json!({
@@ -230,8 +230,16 @@ impl GnomeDesktop {
             }),
             CALL_TIMEOUT,
         )?;
-        let tree_md = v["atspi"]["tree_markdown"].as_str().unwrap_or_default();
-        let candidates = parse_tree_markdown(tree_md);
+        Ok(v["atspi"]["tree_markdown"].as_str().unwrap_or_default().to_string())
+    }
+
+    pub fn snapshot_popup_nodes(&self, win: &DesktopWindow) -> Result<Vec<AtspiNode>, String> {
+        Ok(parse_tree_nodes(&self.raw_atspi_tree(win)?))
+    }
+
+    pub fn snapshot_window(&self, win: &DesktopWindow) -> Result<DesktopSnapshot, String> {
+        let tree_md = self.raw_atspi_tree(win)?;
+        let candidates = parse_tree_markdown(&tree_md);
         Ok(DesktopSnapshot {
             window: win.clone(),
             snapshot_id: format!("g-{}", win.window_id),

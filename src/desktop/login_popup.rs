@@ -5,12 +5,14 @@ use crate::desktop::session_env;
 use crate::ledger::redact::parse_origin;
 use crate::run::escalate::Reason;
 use classify::{
-    PopupKind, PopupProvider, classify_popup, eligible_credentials, find_popup_window,
-    select_credential,
+    PopupAction, PopupKind, PopupProvider, classify_popup_nodes, eligible_credentials,
+    popup_window_candidates, sanitize_label, select_credential,
 };
 use std::time::{Duration, Instant};
 
+mod catalog;
 mod classify;
+mod domain;
 
 const CLEAR_WAIT_MS: u64 = 1_200;
 const CLEAR_POLL_MS: u64 = 120;
@@ -18,21 +20,24 @@ const CONFIRM_WAIT_SECS: u64 = 120;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PopupOutcome {
-    Cleared,
+    Dismissed,
+    CredentialSelected,
     Stopped,
     Handoff(Reason, String),
     NotHandled,
 }
 
-fn wait_popup_cleared(d: &mut dyn Driver, tab: &str) -> Result<bool, ()> {
+fn wait_popup_cleared(d: &mut dyn Driver, tab: &str) -> Result<bool, Option<String>> {
     let deadline = Instant::now() + Duration::from_millis(CLEAR_WAIT_MS);
     loop {
         if overlay::panel::is_stopped() {
-            return Err(());
+            return Err(None);
         }
         match act::current_url_result(d, tab) {
             Ok(_) => return Ok(true),
-            Err(e) if !session_env::is_extension_popup_err(&e) => return Ok(true),
+            Err(e) if !session_env::is_extension_popup_err(&e) => {
+                return Err(Some(sanitize_label(&e)));
+            }
             Err(_) => {}
         }
         if cfg!(test) || Instant::now() >= deadline {
@@ -44,6 +49,7 @@ fn wait_popup_cleared(d: &mut dyn Driver, tab: &str) -> Result<bool, ()> {
 
 enum PromptDecision {
     Approve,
+    ApproveAndFullAuto,
     Stop,
     Decline,
 }
@@ -52,8 +58,9 @@ fn prompt_credential_confirm(
     provider: PopupProvider,
     label: &str,
     page_url: Option<&str>,
+    overlay_enabled: bool,
 ) -> PromptDecision {
-    if !overlay::panel::enabled() {
+    if !overlay_enabled || !overlay::panel::enabled() {
         return PromptDecision::Decline;
     }
     let host = page_url
@@ -75,7 +82,7 @@ fn prompt_credential_confirm(
             }
             if p.full_auto == Some(true) {
                 let _ = overlay::panel::clear_pause(Some("Switched to Full Auto"));
-                return PromptDecision::Approve;
+                return PromptDecision::ApproveAndFullAuto;
             }
             if let Some(allow) = p.confirm_decision {
                 let _ = overlay::panel::poll_consume_confirm();
@@ -88,7 +95,62 @@ fn prompt_credential_confirm(
         }
         std::thread::sleep(Duration::from_millis(150));
     }
+    let _ = overlay::panel::clear_pause(Some("Confirmation timed out"));
     PromptDecision::Decline
+}
+
+fn re_resolve_approved_option(
+    desk: &GnomeDesktop,
+    web_window_id: Option<u64>,
+    page_url: Option<&str>,
+    expected_provider: PopupProvider,
+    expected: &PopupAction,
+) -> Option<u64> {
+    let wins = desk.list_windows().ok()?;
+    for win in popup_window_candidates(&wins, web_window_id) {
+        let Ok(nodes) = desk.snapshot_popup_nodes(win) else {
+            continue;
+        };
+        let PopupKind::CredentialChoice {
+            provider,
+            options,
+            popup_has_domain_mismatch,
+        } = classify_popup_nodes(win, &nodes, page_url)
+        else {
+            continue;
+        };
+        if provider != expected_provider || popup_has_domain_mismatch {
+            return None;
+        }
+        let eligible = eligible_credentials(&options, page_url, false);
+        let matches: Vec<&&PopupAction> = eligible
+            .iter()
+            .filter(|o| {
+                o.label == expected.label
+                    && o.role == expected.role
+                    && o.domain_hints == expected.domain_hints
+            })
+            .collect();
+        return (matches.len() == 1).then(|| matches[0].index);
+    }
+    None
+}
+
+fn finish_clear_wait(
+    d: &mut dyn Driver,
+    tab: &str,
+    ok_outcome: PopupOutcome,
+    still_open_msg: String,
+) -> PopupOutcome {
+    match wait_popup_cleared(d, tab) {
+        Ok(true) => ok_outcome,
+        Ok(false) => PopupOutcome::Handoff(Reason::Challenge, still_open_msg),
+        Err(None) => PopupOutcome::Stopped,
+        Err(Some(err)) => PopupOutcome::Handoff(
+            Reason::ToolError,
+            format!("Tab became unavailable while waiting for popup to close: {err}"),
+        ),
+    }
 }
 
 fn dismiss_fallback(
@@ -98,7 +160,7 @@ fn dismiss_fallback(
     web_window_id: Option<u64>,
 ) -> PopupOutcome {
     if act::dismiss_extension_popup(d, tab, Some(desk), web_window_id, true) {
-        PopupOutcome::Cleared
+        PopupOutcome::Dismissed
     } else {
         PopupOutcome::NotHandled
     }
@@ -113,11 +175,12 @@ pub fn handle_popup(
     page_url: Option<&str>,
     preferred_hint: Option<&str>,
     foreground: bool,
-    full_auto: bool,
+    overlay_enabled: bool,
+    full_auto: &mut bool,
 ) -> PopupOutcome {
     if !foreground {
         if act::dismiss_extension_popup(d, tab, None, None, false) {
-            return PopupOutcome::Cleared;
+            return PopupOutcome::Dismissed;
         }
         return PopupOutcome::Handoff(
             Reason::ConfirmRequired,
@@ -127,7 +190,7 @@ pub fn handle_popup(
 
     let Some(desk) = desktop else {
         if act::dismiss_extension_popup(d, tab, None, None, false) {
-            return PopupOutcome::Cleared;
+            return PopupOutcome::Dismissed;
         }
         return PopupOutcome::Handoff(
             Reason::Challenge,
@@ -138,14 +201,24 @@ pub fn handle_popup(
     let Ok(wins) = desk.list_windows() else {
         return dismiss_fallback(d, tab, desk, web_window_id);
     };
-    let Some(win) = find_popup_window(&wins, web_window_id) else {
+    let candidates = popup_window_candidates(&wins, web_window_id);
+    if candidates.is_empty() {
         return dismiss_fallback(d, tab, desk, web_window_id);
-    };
-    let Ok(snap) = desk.snapshot_window(win) else {
-        return dismiss_fallback(d, tab, desk, web_window_id);
-    };
+    }
 
-    match classify_popup(win, &snap.candidates, page_url) {
+    let mut matched = PopupKind::Unknown;
+    for win in candidates {
+        let Ok(nodes) = desk.snapshot_popup_nodes(win) else {
+            continue;
+        };
+        let kind = classify_popup_nodes(win, &nodes, page_url);
+        if !matches!(kind, PopupKind::Unknown) {
+            matched = kind;
+            break;
+        }
+    }
+
+    match matched {
         PopupKind::HumanGate { detail, .. } => PopupOutcome::Handoff(Reason::Challenge, detail),
         PopupKind::Unwanted { dismiss, .. } => {
             if let Some(btn) = dismiss {
@@ -153,14 +226,12 @@ pub fn handle_popup(
             } else {
                 let _ = desk.dismiss_extension_popup(web_window_id);
             }
-            match wait_popup_cleared(d, tab) {
-                Ok(true) => PopupOutcome::Cleared,
-                Ok(false) => PopupOutcome::Handoff(
-                    Reason::Challenge,
-                    "Password manager popup is still covering the tab — dismiss it to continue".into(),
-                ),
-                Err(()) => PopupOutcome::Stopped,
-            }
+            finish_clear_wait(
+                d,
+                tab,
+                PopupOutcome::Dismissed,
+                "Password manager popup is still covering the tab — dismiss it to continue".into(),
+            )
         }
         PopupKind::CredentialChoice {
             provider,
@@ -168,29 +239,52 @@ pub fn handle_popup(
             popup_has_domain_mismatch,
         } => {
             let eligible = eligible_credentials(&options, page_url, popup_has_domain_mismatch);
-            if let Some((chosen, auto_known)) = select_credential(&eligible, preferred_hint) {
-                let approved = if auto_known || full_auto {
-                    true
+            if let Some(chosen) = select_credential(&eligible, preferred_hint, page_url) {
+                let (approved, re_snapshot) = if *full_auto {
+                    (true, false)
                 } else {
-                    match prompt_credential_confirm(provider, &chosen.label, page_url) {
-                        PromptDecision::Approve => true,
+                    match prompt_credential_confirm(
+                        provider,
+                        &chosen.label,
+                        page_url,
+                        overlay_enabled,
+                    ) {
+                        PromptDecision::Approve => (true, true),
+                        PromptDecision::ApproveAndFullAuto => {
+                            *full_auto = true;
+                            (true, true)
+                        }
                         PromptDecision::Stop => return PopupOutcome::Stopped,
-                        PromptDecision::Decline => false,
+                        PromptDecision::Decline => (false, false),
                     }
                 };
-                if approved && desk.click_index(chosen.index).is_ok() {
-                    return match wait_popup_cleared(d, tab) {
-                        Ok(true) => PopupOutcome::Cleared,
-                        Ok(false) => PopupOutcome::Handoff(
-                            Reason::Challenge,
+                if approved {
+                    let target_idx = if re_snapshot {
+                        re_resolve_approved_option(desk, web_window_id, page_url, provider, chosen)
+                    } else {
+                        Some(chosen.index)
+                    };
+                    if let Some(idx) = target_idx
+                        && desk.click_index(idx).is_ok()
+                    {
+                        return finish_clear_wait(
+                            d,
+                            tab,
+                            PopupOutcome::CredentialSelected,
                             format!(
                                 "{} prompt stayed open after selecting {} — complete sign-in to continue",
                                 provider.label(),
                                 chosen.label
                             ),
+                        );
+                    }
+                    return PopupOutcome::Handoff(
+                        Reason::ConfirmRequired,
+                        format!(
+                            "{} popup changed before confirmation completed — select the credential manually",
+                            provider.label()
                         ),
-                        Err(()) => PopupOutcome::Stopped,
-                    };
+                    );
                 }
             }
             let summary: String = eligible
@@ -199,9 +293,15 @@ pub fn handle_popup(
                 .map(|o| o.label.as_str())
                 .collect::<Vec<_>>()
                 .join(", ");
+            let page_known = page_url.and_then(parse_origin).is_some();
             let msg = if popup_has_domain_mismatch {
                 format!(
                     "{} popup domain does not match the active page — complete manually",
+                    provider.label()
+                )
+            } else if !page_known {
+                format!(
+                    "{} login prompt is open and the active page origin is unknown — complete manually",
                     provider.label()
                 )
             } else if summary.is_empty() {
@@ -219,7 +319,7 @@ pub fn handle_popup(
         }
         PopupKind::Unknown => {
             if act::dismiss_extension_popup(d, tab, Some(desk), web_window_id, true) {
-                PopupOutcome::Cleared
+                PopupOutcome::Dismissed
             } else {
                 PopupOutcome::Handoff(
                     Reason::Challenge,

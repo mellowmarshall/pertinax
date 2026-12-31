@@ -9,7 +9,7 @@ use crate::desktop::{login_popup, session_env};
 use crate::dom::diff::{self, Outcome, SnapshotDiff};
 use crate::grammar::step::{Step, TargetSpec, Verb};
 use crate::ledger::redact::{origin, strip_url};
-use crate::run::deliver::{self, Delivery};
+use crate::run::deliver::Delivery;
 use crate::run::escalate::Reason;
 use crate::run::report::{ResolveReport, StepCtx};
 
@@ -171,27 +171,7 @@ impl Engine<'_> {
         Ok(())
     }
 
-    pub(super) fn try_handle_extension_popup(&mut self) -> login_popup::PopupOutcome {
-        let hint = [self.plan_goal.as_deref(), self.brain_summary.as_deref()]
-            .into_iter()
-            .flatten()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ");
-        login_popup::handle_popup(
-            self.driver,
-            &self.tab,
-            self.desktop.as_ref(),
-            self.web_window_id,
-            self.url.as_deref(),
-            (!hint.is_empty()).then_some(hint.as_str()),
-            self.foreground,
-            self.full_auto,
-        )
-    }
-
-    fn try_label_click(&mut self, job: &Delivery<'_>, force: bool) -> Option<Readback> {
+    pub(super) fn try_label_click(&mut self, job: &Delivery<'_>, force: bool) -> Option<Readback> {
         if job.verb != Verb::Click || !activate::is_label_choice_role(job.role) {
             return None;
         }
@@ -241,7 +221,7 @@ impl Engine<'_> {
         matches!(url.map(str::trim), None | Some("") | Some("about:blank"))
     }
 
-    fn resolve_new_tab(&mut self, job: &Delivery<'_>, before_url: Option<&str>, rb: &mut Readback) {
+    pub(super) fn resolve_new_tab(&mut self, job: &Delivery<'_>, before_url: Option<&str>, rb: &mut Readback) {
         if !rb.ok || rb.new_tabs == 0 || rb.user_stopped || rb.dialog.is_some() || rb.challenge.is_some() {
             return;
         }
@@ -300,65 +280,32 @@ impl Engine<'_> {
         }
     }
 
-    pub(super) fn deliver_with_popup_retry(&mut self, job: &Delivery<'_>, before_url: Option<&str>) -> Readback {
-        if let Some(mut rb) = self.try_label_click(job, false) {
-            self.resolve_new_tab(job, before_url, &mut rb);
-            return rb;
-        }
-        let mut rb = deliver::send(self.driver, &self.tab, job, before_url);
-        if !rb.ok
-            && rb.error.as_deref().is_some_and(session_env::is_extension_popup_err)
-        {
-            match self.try_handle_extension_popup() {
-                login_popup::PopupOutcome::Cleared => {
-                    let mut rb2 = deliver::send(self.driver, &self.tab, job, before_url);
-                    if rb2.ok || rb2.user_stopped || rb2.dialog.is_some() || rb2.challenge.is_some() {
-                        self.resolve_new_tab(job, before_url, &mut rb2);
-                        return rb2;
-                    }
-                    let mut final_rb = self.try_label_click(job, true).unwrap_or(rb2);
-                    self.resolve_new_tab(job, before_url, &mut final_rb);
-                    return final_rb;
-                }
-                login_popup::PopupOutcome::Stopped => {
-                    rb.user_stopped = true;
-                    rb.error = Some("stopped by user".into());
-                    return rb;
-                }
-                login_popup::PopupOutcome::Handoff(_, msg) => {
-                    rb.challenge = Some(msg.clone());
-                    rb.error = Some(msg);
-                    return rb;
-                }
-                login_popup::PopupOutcome::NotHandled => {}
-            }
-        }
-        if !rb.ok
-            && !rb.user_stopped
-            && rb.dialog.is_none()
-            && rb.challenge.is_none()
-            && let Some(mut lrb) = self.try_label_click(job, true)
-        {
-            self.resolve_new_tab(job, before_url, &mut lrb);
-            return lrb;
-        }
-        self.resolve_new_tab(job, before_url, &mut rb);
-        rb
-    }
-
     pub(super) fn snapshot(&mut self) -> Result<Snapshot, Box<Halt>> {
         let res = match act::snapshot(self.driver, &self.tab) {
             Ok(ok) => Ok(ok),
-            Err(e) if session_env::is_extension_popup_err(&e) => match self.try_handle_extension_popup() {
-                login_popup::PopupOutcome::Cleared => act::snapshot(self.driver, &self.tab),
-                login_popup::PopupOutcome::Stopped => {
-                    return Err(Box::new(Halt::new(Reason::UserStopped, "stopped by user".to_string())));
+            Err(e) if session_env::is_extension_popup_err(&e) => {
+                match self.try_handle_extension_popup() {
+                    login_popup::PopupOutcome::Dismissed
+                    | login_popup::PopupOutcome::CredentialSelected => {
+                        act::snapshot(self.driver, &self.tab)
+                    }
+                    login_popup::PopupOutcome::Stopped => {
+                        return Err(Box::new(Halt::new(
+                            Reason::UserStopped,
+                            "stopped by user".to_string(),
+                        )));
+                    }
+                    login_popup::PopupOutcome::Handoff(reason, msg) => {
+                        return Err(Box::new(Halt {
+                            page_text: Some(e),
+                            confirm_source: (reason == Reason::ConfirmRequired)
+                                .then_some("extension_popup"),
+                            ..Halt::new(reason, msg)
+                        }));
+                    }
+                    login_popup::PopupOutcome::NotHandled => Err(e),
                 }
-                login_popup::PopupOutcome::Handoff(reason, msg) => {
-                    return Err(Box::new(Halt { page_text: Some(e), ..Halt::new(reason, msg) }));
-                }
-                login_popup::PopupOutcome::NotHandled => Err(e),
-            },
+            }
             Err(e) if super::is_transient_snapshot_err(&e) => {
                 if self.retry_settle_ms > 0 {
                     if !cfg!(test) && !self.tab.is_empty() {

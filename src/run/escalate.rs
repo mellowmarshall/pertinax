@@ -91,6 +91,8 @@ impl Reason {
 pub fn from_readback(rb: &crate::browse::act::Readback) -> Option<Reason> {
     if rb.user_stopped {
         Some(Reason::UserStopped)
+    } else if let Some((r, _)) = &rb.popup_handoff {
+        Some(*r)
     } else if rb.challenge.is_some() {
         Some(Reason::Challenge)
     } else if rb.dialog.is_some() {

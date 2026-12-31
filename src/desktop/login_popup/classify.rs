@@ -1,116 +1,24 @@
-use crate::desktop::gnome::{DesktopWindow, is_chrome_window};
+use super::catalog::{
+    DISMISS_PRIORITY, GENERIC_HINT_WORDS, HUMAN_GATE_TERMS, NEGATION_WORDS, UNWANTED_TERMS,
+    detect_provider, is_utility_label,
+};
+pub use super::catalog::PopupProvider;
+use super::domain::{extract_domain_hints, host_matches_site, site_labels};
 use crate::browse::overlay;
-use crate::dom::candidates::Candidate;
-use crate::ledger::redact::parse_origin;
+use crate::desktop::atspi_parse::AtspiNode;
+use crate::desktop::gnome::{DesktopWindow, is_chrome_window};
+use crate::ledger::redact::{looks_secret, parse_origin, scrub_urls};
 
-const HUMAN_GATE_TERMS: &[&str] = &[
-    "unlock 1password",
-    "master password",
-    "unlock vault",
-    "touch id",
-    "fingerprint",
-    "biometric",
-    "use your passkey",
-    "create a passkey",
-    "choose a passkey",
-    "insert your security key",
-    "security key",
-    "verify it's you",
-    "two-factor",
-    "2-step",
-    "verification code",
-    "one-time code",
-    "enter code",
-    "totp",
-    "mfa",
-    "2fa",
-    "captcha",
-    "not a robot",
-];
-
-const UNWANTED_TERMS: &[&str] = &[
-    "save password",
-    "save your password",
-    "update password",
-    "update your password",
-    "save login",
-    "update login",
-    "never for this site",
-    "never save",
-];
-
-const DISMISS_PRIORITY: &[&str] = &[
-    "not now",
-    "no thanks",
-    "cancel",
-    "close",
-    "dismiss",
-    "never",
-];
-
-const UTILITY_LABELS: &[&str] = &[
-    "manage passwords",
-    "password manager",
-    "settings",
-    "lock",
-    "open 1password",
-    "view in 1password",
-    "create new",
-    "new login",
-    "add login",
-    "close",
-    "cancel",
-    "dismiss",
-    "not now",
-    "no thanks",
-    "never",
-    "help",
-    "more options",
-    "search",
-    "autofill settings",
-    "never for this site",
-    "save",
-    "update",
-    "got it",
-    "edit",
-    "delete",
-    "copy password",
-    "copy username",
-    "show password",
-    "hide password",
-    "back",
-];
-
-const GENERIC_HINT_WORDS: &[&str] = &[
-    "sign", "with", "into", "from", "that", "this", "your", "login", "account", "email", "google",
-    "password", "pass", "chrome", "continue", "select", "click", "open", "user", "name", "auto",
-    "save", "gmail", "outlook", "icloud", "yahoo", "mail", "site", "page", "using", "saved",
-    "choose", "option", "item", "1password",
-];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PopupProvider {
-    OnePassword,
-    GooglePasswords,
-    BrowserPasswords,
-}
-
-impl PopupProvider {
-    pub fn label(self) -> &'static str {
-        match self {
-            PopupProvider::OnePassword => "1Password",
-            PopupProvider::GooglePasswords => "Google Password Manager",
-            PopupProvider::BrowserPasswords => "Password manager",
-        }
-    }
-}
+const COMPACT_PM_MAX_W: i64 = 600;
+const COMPACT_PM_MAX_H: i64 = 720;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PopupAction {
     pub index: u64,
     pub label: String,
     pub role: String,
-    pub domain_hint: Option<String>,
+    pub domain_hints: Vec<String>,
+    pub suspicious_homograph: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,123 +39,58 @@ pub enum PopupKind {
     Unknown,
 }
 
-fn sanitize_label(raw: &str) -> String {
-    overlay::scrub_text(raw, None, 80)
+pub fn sanitize_label(raw: &str) -> String {
+    if looks_secret(raw) {
+        return "[redacted]".into();
+    }
+    let flat = raw.replace(['\r', '\n', '\t', '`'], " ");
+    let scrubbed = scrub_urls(&flat);
+    overlay::scrub_text(&scrubbed, None, 80)
 }
 
-fn is_password_manager_window(w: &DesktopWindow) -> bool {
-    let joined = format!("{} {} {}", w.app_name, w.wm_class, w.title).to_ascii_lowercase();
+fn is_password_manager_app(w: &DesktopWindow) -> bool {
+    let joined = format!("{} {}", w.app_name, w.wm_class).to_ascii_lowercase();
     joined.contains("1password")
         || joined.contains("1pass")
         || joined.contains("google password")
         || joined.contains("password manager")
-        || joined.contains("passkey")
 }
 
-pub fn find_popup_window<'a>(
+fn is_compact_pm_window(w: &DesktopWindow) -> bool {
+    w.w > 0 && w.h > 0 && w.w <= COMPACT_PM_MAX_W && w.h <= COMPACT_PM_MAX_H
+}
+
+pub fn popup_window_candidates<'a>(
     wins: &'a [DesktopWindow],
     web_window_id: Option<u64>,
-) -> Option<&'a DesktopWindow> {
-    let pm_wins: Vec<&DesktopWindow> = wins
-        .iter()
-        .filter(|w| !w.minimized && is_password_manager_window(w))
-        .collect();
-    if let Some(w) = pm_wins.iter().copied().find(|w| w.focused) {
-        return Some(w);
-    }
-    if let Some(w) = pm_wins.first().copied() {
-        return Some(w);
+) -> Vec<&'a DesktopWindow> {
+    let mut out: Vec<&DesktopWindow> = Vec::new();
+    let mut push = |w: &'a DesktopWindow| {
+        if !out.iter().any(|existing| existing.window_id == w.window_id) {
+            out.push(w);
+        }
+    };
+    for w in wins {
+        if !w.minimized && w.focused && is_password_manager_app(w) {
+            push(w);
+        }
     }
     if let Some(wid) = web_window_id
-        && let Some(w) = wins.iter().find(|w| w.window_id == wid)
+        && let Some(w) = wins.iter().find(|w| w.window_id == wid && !w.minimized)
     {
-        return Some(w);
+        push(w);
     }
-    wins.iter()
-        .find(|w| !w.minimized && w.focused && is_chrome_window(w))
-}
-
-fn detect_provider(text: &str) -> Option<PopupProvider> {
-    let lower = text.to_ascii_lowercase();
-    if lower.contains("1password") || lower.contains("1pass") {
-        Some(PopupProvider::OnePassword)
-    } else if lower.contains("google password") {
-        Some(PopupProvider::GooglePasswords)
-    } else if lower.contains("password manager")
-        || lower.contains("saved password")
-        || lower.contains("save password")
-        || lower.contains("update password")
-        || lower.contains("use saved")
-        || lower.contains("saved login")
-        || lower.contains("passkey")
-    {
-        Some(PopupProvider::BrowserPasswords)
-    } else {
-        None
-    }
-}
-
-fn is_valid_host_token(tok: &str) -> bool {
-    let labels: Vec<&str> = tok.split('.').collect();
-    if labels.len() < 2 {
-        return false;
-    }
-    let tld = labels[labels.len() - 1];
-    if tld.len() < 2 || !tld.bytes().all(|b| b.is_ascii_alphabetic()) {
-        return false;
-    }
-    labels.iter().all(|l| {
-        !l.is_empty()
-            && !l.starts_with('-')
-            && !l.ends_with('-')
-            && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-    })
-}
-
-pub fn extract_domain_hint(text: &str) -> Option<String> {
-    for raw in text.split_whitespace() {
-        let trimmed = raw.trim_matches(|c: char| {
-            matches!(c, '(' | ')' | '[' | ']' | ',' | ';' | '"' | '\'' | ':' | '.')
-        });
-        if trimmed.is_empty() || trimmed.contains('@') {
-            continue;
-        }
-        let host = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-            parse_origin(trimmed).map(|o| o.host)
-        } else {
-            let cut = trimmed.split('/').next().unwrap_or(trimmed).to_ascii_lowercase();
-            is_valid_host_token(&cut).then_some(cut)
-        };
-        if let Some(h) = host
-            && is_valid_host_token(&h)
-        {
-            return Some(h);
+    for w in wins {
+        if !w.minimized && w.focused && is_chrome_window(w) {
+            push(w);
         }
     }
-    None
-}
-
-fn registrable_suffix(host: &str) -> &str {
-    let parts: Vec<&str> = host.split('.').collect();
-    if parts.len() <= 2 {
-        return host;
+    for w in wins {
+        if !w.minimized && !w.focused && is_password_manager_app(w) && is_compact_pm_window(w) {
+            push(w);
+        }
     }
-    let offset = host.len() - parts[parts.len() - 2].len() - parts[parts.len() - 1].len() - 1;
-    &host[offset..]
-}
-
-pub fn host_matches_site(hint: &str, page_host: &str) -> bool {
-    let (h, p) = (
-        hint.trim().to_ascii_lowercase(),
-        page_host.trim().to_ascii_lowercase(),
-    );
-    if h.is_empty() || p.is_empty() {
-        return false;
-    }
-    if h == p {
-        return true;
-    }
-    registrable_suffix(&h) == registrable_suffix(&p)
+    out
 }
 
 fn is_actionable_role(role: &str) -> bool {
@@ -264,23 +107,116 @@ fn is_actionable_role(role: &str) -> bool {
     )
 }
 
-pub fn classify_popup(
+fn is_excluded_chrome_container(role: &str) -> bool {
+    matches!(
+        role,
+        "document web"
+            | "web area"
+            | "tool bar"
+            | "page tab list"
+            | "menu bar"
+            | "status bar"
+            | "bookmark bar"
+    )
+}
+
+fn is_popup_container_role(role: &str) -> bool {
+    matches!(role, "dialog" | "alert" | "popup menu" | "menu" | "window")
+}
+
+fn under_any(path: &[u32], prefixes: &[Vec<u32>]) -> bool {
+    !path.is_empty()
+        && prefixes
+            .iter()
+            .any(|p| !p.is_empty() && p.len() <= path.len() && path.starts_with(p))
+}
+
+fn scope_chrome_nodes(nodes: &[AtspiNode]) -> Option<Vec<&AtspiNode>> {
+    let excluded: Vec<Vec<u32>> = nodes
+        .iter()
+        .filter(|n| !n.path.is_empty() && is_excluded_chrome_container(&n.role))
+        .map(|n| n.path.clone())
+        .collect();
+
+    let mut containers: Vec<&AtspiNode> = nodes
+        .iter()
+        .filter(|n| {
+            !n.path.is_empty()
+                && !under_any(&n.path, &excluded)
+                && (is_popup_container_role(&n.role)
+                    || (n.role == "panel"
+                        && !n.name.is_empty()
+                        && (detect_provider(&n.name).is_some()
+                            || HUMAN_GATE_TERMS
+                                .iter()
+                                .any(|t| n.name.to_ascii_lowercase().contains(t))
+                            || UNWANTED_TERMS
+                                .iter()
+                                .any(|t| n.name.to_ascii_lowercase().contains(t)))))
+        })
+        .collect();
+
+    containers.sort_by(|a, b| b.path.len().cmp(&a.path.len()));
+    for c in containers {
+        let scoped: Vec<&AtspiNode> = nodes
+            .iter()
+            .filter(|n| {
+                !n.path.is_empty()
+                    && !under_any(&n.path, &excluded)
+                    && n.path.len() >= c.path.len()
+                    && n.path.starts_with(&c.path)
+            })
+            .collect();
+        if scoped.is_empty() {
+            continue;
+        }
+        let text = scoped
+            .iter()
+            .filter(|n| !n.role.contains("password"))
+            .map(|n| n.name.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let low = text.to_ascii_lowercase();
+        if detect_provider(&text).is_some() || HUMAN_GATE_TERMS.iter().any(|t| low.contains(t)) {
+            return Some(scoped);
+        }
+    }
+    None
+}
+
+pub fn classify_popup_nodes(
     win: &DesktopWindow,
-    cands: &[Candidate],
+    nodes: &[AtspiNode],
     page_url: Option<&str>,
 ) -> PopupKind {
+    let is_chrome = is_chrome_window(win);
+    let scoped: Vec<&AtspiNode> = if is_chrome {
+        let Some(s) = scope_chrome_nodes(nodes) else {
+            return PopupKind::Unknown;
+        };
+        s
+    } else {
+        nodes.iter().collect()
+    };
+
     let page_host = page_url.and_then(parse_origin).map(|o| o.host);
-    let mut joined = format!("{} {} {}", win.app_name, win.wm_class, win.title);
+    let mut joined = if is_chrome {
+        String::new()
+    } else {
+        format!("{} {} {}", win.app_name, win.wm_class, win.title)
+    };
     let mut saw_password_field = false;
-    for c in cands {
-        if c.role.to_ascii_lowercase().contains("password") {
+    for n in &scoped {
+        if n.role.contains("password") {
             saw_password_field = true;
             continue;
         }
         joined.push(' ');
-        joined.push_str(&c.name);
-        joined.push(' ');
-        joined.push_str(&c.ancestor);
+        joined.push_str(&n.name);
+        if !is_chrome {
+            joined.push(' ');
+            joined.push_str(&n.ancestor);
+        }
     }
     let lower = joined.to_ascii_lowercase();
     let provider = detect_provider(&joined);
@@ -292,86 +228,109 @@ pub fn classify_popup(
             detail: format!("{who} requires unlock, passkey, or verification in the browser"),
         };
     }
-
-    if UNWANTED_TERMS.iter().any(|t| lower.contains(t)) {
-        let dismiss = DISMISS_PRIORITY.iter().find_map(|want| {
-            cands.iter().find_map(|c| {
-                let role = c.role.to_ascii_lowercase();
-                if role.contains("password") || !is_actionable_role(&role) {
-                    return None;
-                }
-                let idx: u64 = c.id.parse().ok()?;
-                let cl = c.name.trim().to_ascii_lowercase();
-                (cl == *want || cl.starts_with(want)).then(|| PopupAction {
-                    index: idx,
-                    label: sanitize_label(&c.name),
-                    role,
-                    domain_hint: None,
-                })
-            })
-        });
-        return PopupKind::Unwanted { dismiss, provider };
-    }
-
     let Some(provider) = provider else {
         return PopupKind::Unknown;
     };
-
-    let mut header_hints = Vec::new();
-    if let Some(h) = extract_domain_hint(&win.title) {
-        header_hints.push(h);
-    }
-    for c in cands {
-        let role = c.role.to_ascii_lowercase();
-        if role.contains("password") || is_actionable_role(&role) {
-            continue;
-        }
-        if let Some(h) = extract_domain_hint(&c.name) {
-            header_hints.push(h);
-        }
-    }
-    let popup_has_domain_mismatch = page_host
-        .as_deref()
-        .is_some_and(|ph| header_hints.iter().any(|h| !host_matches_site(h, ph)));
-
-    let mut options = Vec::new();
-    for c in cands {
-        let role = c.role.to_ascii_lowercase();
-        if role.contains("password") || !is_actionable_role(&role) {
-            continue;
-        }
-        let Ok(index) = c.id.parse::<u64>() else {
-            continue;
-        };
-        let label = sanitize_label(&c.name);
-        if label.is_empty() || UTILITY_LABELS.contains(&label.to_ascii_lowercase().as_str()) {
-            continue;
-        }
-        let domain_hint = extract_domain_hint(&label).or_else(|| extract_domain_hint(&c.ancestor));
-        options.push(PopupAction {
-            index,
-            label,
-            role,
-            domain_hint,
+    if UNWANTED_TERMS.iter().any(|t| lower.contains(t)) {
+        let dismiss = DISMISS_PRIORITY.iter().find_map(|want| {
+            scoped.iter().find_map(|n| {
+                if n.role.contains("password") || !is_actionable_role(&n.role) {
+                    return None;
+                }
+                let idx: u64 = n.id.parse().ok()?;
+                (n.name.trim().to_ascii_lowercase() == *want).then(|| PopupAction {
+                    index: idx,
+                    label: sanitize_label(&n.name),
+                    role: n.role.clone(),
+                    domain_hints: Vec::new(),
+                    suspicious_homograph: false,
+                })
+            })
         });
+        return PopupKind::Unwanted {
+            dismiss,
+            provider: Some(provider),
+        };
     }
 
+    let (header_hosts, header_homograph) = collect_header_hints(win, &scoped, is_chrome);
+    let popup_has_domain_mismatch = header_homograph
+        || page_host
+            .as_deref()
+            .is_some_and(|ph| header_hosts.iter().any(|h| !host_matches_site(h, ph)));
+
+    let options = collect_options(&scoped, is_chrome);
     if options.is_empty() && saw_password_field {
         return PopupKind::HumanGate {
             provider: Some(provider),
-            detail: format!("{} requires manual sign-in or unlock in the browser", provider.label()),
+            detail: format!(
+                "{} requires manual sign-in or unlock in the browser",
+                provider.label()
+            ),
         };
     }
-
     if options.is_empty() {
         return PopupKind::Unknown;
     }
-
     PopupKind::CredentialChoice {
         provider,
         options,
         popup_has_domain_mismatch,
     }
+}
+
+fn collect_header_hints(
+    win: &DesktopWindow,
+    scoped: &[&AtspiNode],
+    is_chrome: bool,
+) -> (Vec<String>, bool) {
+    let mut hosts = Vec::new();
+    let mut homograph = false;
+    if !is_chrome {
+        let dh = extract_domain_hints(&win.title);
+        homograph |= dh.suspicious_homograph;
+        hosts.extend(dh.hosts);
+    }
+    for n in scoped {
+        if n.role.contains("password") || is_actionable_role(&n.role) {
+            continue;
+        }
+        let dh = extract_domain_hints(&n.name);
+        homograph |= dh.suspicious_homograph;
+        hosts.extend(dh.hosts);
+    }
+    (hosts, homograph)
+}
+
+fn collect_options(scoped: &[&AtspiNode], is_chrome: bool) -> Vec<PopupAction> {
+    let mut options = Vec::new();
+    for n in scoped {
+        if n.role.contains("password") || !is_actionable_role(&n.role) {
+            continue;
+        }
+        let Ok(index) = n.id.parse::<u64>() else {
+            continue;
+        };
+        let label = sanitize_label(&n.name);
+        if label.is_empty() || label == "[redacted]" || is_utility_label(&label) {
+            continue;
+        }
+        let mut dh = extract_domain_hints(&n.name);
+        let anc_dh = (!is_chrome).then(|| extract_domain_hints(&n.ancestor));
+        let suspicious_homograph =
+            dh.suspicious_homograph || anc_dh.as_ref().is_some_and(|a| a.suspicious_homograph);
+        if let Some(a) = anc_dh {
+            dh.hosts.extend(a.hosts);
+        }
+        options.push(PopupAction {
+            index,
+            label,
+            role: n.role.clone(),
+            domain_hints: dh.hosts,
+            suspicious_homograph,
+        });
+    }
+    options
 }
 
 pub fn eligible_credentials<'a>(
@@ -382,12 +341,68 @@ pub fn eligible_credentials<'a>(
     if popup_has_domain_mismatch {
         return Vec::new();
     }
-    let page_host = page_url.and_then(parse_origin).map(|o| o.host);
+    let Some(page_host) = page_url.and_then(parse_origin).map(|o| o.host) else {
+        return Vec::new();
+    };
     options
         .iter()
-        .filter(|opt| match (opt.domain_hint.as_deref(), page_host.as_deref()) {
-            (Some(hint), Some(ph)) => host_matches_site(hint, ph),
-            _ => true,
+        .filter(|opt| {
+            !opt.suspicious_homograph
+                && opt
+                    .domain_hints
+                    .iter()
+                    .all(|h| host_matches_site(h, &page_host))
+        })
+        .collect()
+}
+
+fn is_word_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')
+}
+
+fn is_negated_before(haystack: &str, pos: usize) -> bool {
+    let words: Vec<&str> = haystack[..pos]
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '\'')
+        .filter(|w| !w.is_empty())
+        .collect();
+    words[words.len().saturating_sub(3)..]
+        .iter()
+        .any(|w| NEGATION_WORDS.contains(w))
+}
+
+fn contains_word_unnegated(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let hb = haystack.as_bytes();
+    let mut start = 0;
+    while let Some(rel) = haystack[start..].find(needle) {
+        let pos = start + rel;
+        let end = pos + needle.len();
+        let left_ok = pos == 0 || !is_word_byte(hb[pos - 1]);
+        let right_ok = end == hb.len() || !is_word_byte(hb[end]);
+        if left_ok && right_ok && !is_negated_before(haystack, pos) {
+            return true;
+        }
+        start = pos + 1;
+    }
+    false
+}
+
+fn tag_tokens(label: &str, site_words: &[String]) -> Vec<String> {
+    label
+        .split_whitespace()
+        .filter(|raw| !raw.contains('@') && !raw.contains("://"))
+        .flat_map(|raw| {
+            raw.to_ascii_lowercase()
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .filter(|t| {
+                    t.len() >= 3
+                        && !GENERIC_HINT_WORDS.contains(t)
+                        && !site_words.iter().any(|sw| sw == t)
+                })
+                .map(String::from)
+                .collect::<Vec<_>>()
         })
         .collect()
 }
@@ -395,12 +410,13 @@ pub fn eligible_credentials<'a>(
 pub fn select_credential<'a>(
     eligible: &[&'a PopupAction],
     preferred_hint: Option<&str>,
-) -> Option<(&'a PopupAction, bool)> {
+    page_url: Option<&str>,
+) -> Option<&'a PopupAction> {
     if eligible.is_empty() {
         return None;
     }
     if eligible.len() == 1 {
-        return Some((eligible[0], true));
+        return Some(eligible[0]);
     }
     let hint = preferred_hint.map(str::trim).filter(|s| !s.is_empty())?;
     let hint_lower = hint.to_ascii_lowercase();
@@ -409,29 +425,23 @@ pub fn select_credential<'a>(
         .copied()
         .filter(|opt| {
             let ll = opt.label.to_ascii_lowercase();
-            ll.len() >= 3 && hint_lower.contains(&ll)
+            ll.len() >= 3
+                && !GENERIC_HINT_WORDS.contains(&ll.as_str())
+                && contains_word_unnegated(&hint_lower, &ll)
         })
         .collect();
     if exact.len() == 1 {
-        return Some((exact[0], true));
+        return Some(exact[0]);
     }
-    let hint_tokens: Vec<&str> = hint_lower
-        .split(|c: char| !c.is_ascii_alphanumeric() && c != '@' && c != '.' && c != '-' && c != '_')
-        .filter(|t| t.len() >= 4 && !GENERIC_HINT_WORDS.contains(t))
-        .collect();
-    if hint_tokens.is_empty() {
-        return None;
-    }
-    let by_token: Vec<&PopupAction> = eligible
+    let site_words = site_labels(page_url);
+    let by_tag: Vec<&PopupAction> = eligible
         .iter()
         .copied()
         .filter(|opt| {
-            let ll = opt.label.to_ascii_lowercase();
-            hint_tokens.iter().any(|tok| {
-                ll.split(|c: char| !c.is_ascii_alphanumeric() && c != '@' && c != '.' && c != '-' && c != '_')
-                    .any(|part| part == *tok)
-            })
+            tag_tokens(&opt.label, &site_words)
+                .iter()
+                .any(|tok| contains_word_unnegated(&hint_lower, tok))
         })
         .collect();
-    (by_token.len() == 1).then(|| (by_token[0], true))
+    (by_tag.len() == 1).then(|| by_tag[0])
 }

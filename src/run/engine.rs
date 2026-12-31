@@ -121,7 +121,11 @@ impl<'a> Engine<'a> {
             let cur_step = if confirmed_once { let mut s = step.clone(); s.confirmed = true; std::borrow::Cow::Owned(s) } else { std::borrow::Cow::Borrowed(step) };
             let result = self.execute(&cur_step, &mut ctx);
             let result = self.visual_fallback(&cur_step, result, &mut ctx);
-            if !confirmed_once && let Err(e) = &result && e.0.reason == Reason::ConfirmRequired {
+            if !confirmed_once
+                && let Err(e) = &result
+                && e.0.reason == Reason::ConfirmRequired
+                && e.0.confirm_source != Some("extension_popup")
+            {
                 match self.wait_inline_confirm(trail_idx, &cur_step, &e.0) {
                     confirm_gate::ConfirmOutcome::Approved => { confirmed_once = true; continue; }
                     confirm_gate::ConfirmOutcome::Declined => confirm_declined = true,
@@ -437,6 +441,7 @@ mod batch;
 mod confirm_gate;
 mod control;
 mod dom_fallback;
+mod popup;
 mod recover;
 mod scope;
 mod session;

@@ -287,7 +287,14 @@ impl Engine<'_> {
                 overlay::set_acting(self.driver, &self.tab, false);
             }
             if let Some(r) = escalate::from_readback(&rb) {
-                let detail = format!("browse readback: {}", r.as_str());
+                let detail = rb
+                    .popup_handoff
+                    .as_ref()
+                    .map(|(_, d)| d.clone())
+                    .unwrap_or_else(|| format!("browse readback: {}", r.as_str()));
+                if r == Reason::ConfirmRequired && rb.popup_handoff.is_some() {
+                    item.ctx.confirm_source = Some("extension_popup");
+                }
                 let secret = report::sensitive_value(step);
                 self.paint_escalation(trail_start + item.pos, r, Some(&detail), Some(&item.ref_id), item.ctx.top_p, secret.as_deref());
                 item.rep.readback = Some(rb.clone());

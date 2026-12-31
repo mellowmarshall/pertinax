@@ -1,4 +1,16 @@
 use crate::dom::candidates::Candidate;
+use crate::ledger::redact::looks_secret;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AtspiNode {
+    pub id: String,
+    pub role: String,
+    pub name: String,
+    pub value: Option<String>,
+    pub has_actions: bool,
+    pub path: Vec<u32>,
+    pub ancestor: String,
+}
 
 fn normalize_role(role: &str) -> String {
     match role.trim().to_ascii_lowercase().as_str() {
@@ -7,6 +19,47 @@ fn normalize_role(role: &str) -> String {
         "check box" => "checkbox".into(),
         "radio button" => "radio".into(),
         other => other.into(),
+    }
+}
+
+fn is_secret_field_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    [
+        "password",
+        "passcode",
+        "passphrase",
+        "one-time",
+        "one time",
+        "verification code",
+        "security code",
+        "otp",
+        "totp",
+        "pin",
+        "cvv",
+        "cvc",
+        "api key",
+        "access token",
+        "secret",
+        "recovery code",
+    ]
+    .iter()
+    .any(|t| lower.contains(t))
+}
+
+fn redact_field_value(role: &str, name: &str, value: Option<String>) -> Option<String> {
+    let v = value?;
+    if role.contains("password") || is_secret_field_name(name) || looks_secret(&v) {
+        None
+    } else {
+        Some(v)
+    }
+}
+
+fn redact_node_name(name: String) -> String {
+    if looks_secret(&name) {
+        "[redacted]".into()
+    } else {
+        name
     }
 }
 
@@ -40,9 +93,8 @@ fn is_control_role(role: &str) -> bool {
     matches!(role, "button" | "toggle button" | "checkbox" | "radio" | "menu item" | "tab" | "link")
 }
 
-pub fn parse_tree_markdown(tree_md: &str) -> Vec<Candidate> {
-    let mut cands = Vec::new();
-    let mut controls: Vec<(Vec<u32>, String)> = Vec::new();
+pub fn parse_tree_nodes(tree_md: &str) -> Vec<AtspiNode> {
+    let mut nodes = Vec::new();
     let mut named_nodes: Vec<(Vec<u32>, String)> = Vec::new();
     for line in tree_md.lines() {
         let trimmed = line.trim_start();
@@ -84,7 +136,9 @@ pub fn parse_tree_markdown(tree_md: &str) -> Vec<Candidate> {
                 None => break,
             }
         }
-        let clean_name = name.trim().to_string();
+        let raw_name = name.trim().to_string();
+        let value = redact_field_value(&role, &raw_name, value);
+        let clean_name = redact_node_name(raw_name);
         let ancestor = named_nodes
             .iter()
             .rev()
@@ -94,33 +148,49 @@ pub fn parse_tree_markdown(tree_md: &str) -> Vec<Candidate> {
         if !clean_name.is_empty() && !path.is_empty() {
             named_nodes.push((path.clone(), clean_name.clone()));
         }
-        if matches!(role.as_str(), "application" | "frame" | "dialog") {
-            continue;
-        }
-        if role == "panel" && clean_name.is_empty() && value.is_none() {
-            continue;
-        }
-        if role == "label"
-            && !clean_name.is_empty()
-            && controls.iter().any(|(cp, cn)| !cp.is_empty() && cp.len() < path.len() && path.starts_with(cp) && *cn == clean_name)
-        {
-            continue;
-        }
-        if is_control_role(&role) && !clean_name.is_empty() && !path.is_empty() {
-            controls.push((path, clean_name.clone()));
-        }
-        if clean_name.is_empty() && value.is_none() && !has_actions {
-            continue;
-        }
-        let order = cands.len();
-        let value = (!role.contains("password")).then_some(value).flatten();
-        cands.push(Candidate {
+        nodes.push(AtspiNode {
             id: idx_str.to_string(),
             role,
             name: clean_name,
-            ancestor,
-            state: String::new(),
             value,
+            has_actions,
+            path,
+            ancestor,
+        });
+    }
+    nodes
+}
+
+pub fn parse_tree_markdown(tree_md: &str) -> Vec<Candidate> {
+    let mut cands = Vec::new();
+    let mut controls: Vec<(Vec<u32>, String)> = Vec::new();
+    for node in parse_tree_nodes(tree_md) {
+        if matches!(node.role.as_str(), "application" | "frame" | "dialog") {
+            continue;
+        }
+        if node.role == "panel" && node.name.is_empty() && node.value.is_none() {
+            continue;
+        }
+        if node.role == "label"
+            && !node.name.is_empty()
+            && controls.iter().any(|(cp, cn)| !cp.is_empty() && cp.len() < node.path.len() && node.path.starts_with(cp) && *cn == node.name)
+        {
+            continue;
+        }
+        if is_control_role(&node.role) && !node.name.is_empty() && !node.path.is_empty() {
+            controls.push((node.path, node.name.clone()));
+        }
+        if node.name.is_empty() && node.value.is_none() && !node.has_actions {
+            continue;
+        }
+        let order = cands.len();
+        cands.push(Candidate {
+            id: node.id,
+            role: node.role,
+            name: node.name,
+            ancestor: node.ancestor,
+            state: String::new(),
+            value: node.value,
             lexical: 0.0,
             order,
         });

@@ -58,7 +58,13 @@ impl Engine<'_> {
     }
 
     pub(super) fn refresh_url(&mut self) {
-        self.url = act::current_url(self.driver, &self.tab);
+        match act::current_url_result(self.driver, &self.tab) {
+            Ok(u) => self.url = Some(u),
+            Err(e) if crate::desktop::session_env::is_extension_popup_err(&e) => {
+                // Keep last known URL so domain-mismatch checks do not lose page_host.
+            }
+            Err(_) => self.url = None,
+        }
     }
 
     pub fn run(&mut self, plan: &Plan) -> RunReport {
