@@ -174,14 +174,13 @@ pub fn connect_picker_at(path: Option<PathBuf>, mode: &str) -> Box<dyn Picker> {
         return Box::new(LexicalPicker);
     };
     match UnixStream::connect(&p) {
-        Ok(stream) => Box::new(SocketPicker {
-            path: p,
-            timeout: Duration::from_millis(5000),
-            mode: mode.to_string(),
-            conn: Some(stream),
-        }),
+        Ok(_) => Box::new(SocketPicker::new(p, mode)),
         Err(e) if matches!(e.kind(), std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound) => {
-            eprintln!("pertinax: picker socket unavailable ({e}); falling back to lexical-v1");
+            if e.kind() == std::io::ErrorKind::ConnectionRefused
+                || std::env::var_os("PERTINAX_PICKER_SOCK").is_some_and(|v| !v.is_empty())
+            {
+                eprintln!("pertinax: picker socket unavailable ({e}); falling back to lexical-v1");
+            }
             Box::new(LexicalPicker)
         }
         Err(_) => Box::new(SocketPicker::new(p, mode)),
@@ -310,6 +309,47 @@ mod tests {
         drop(listener);
         assert!(sock.exists());
         assert_eq!(connect_picker_at(Some(sock.clone()), "auto").name(), "lexical-v1");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn connect_picker_at_probes_and_drops_before_pick() {
+        let out = r#"{"scores":[0.95],"logits":[2.9],"abstention":0.05,"model":"set","latency_ms":1.0}"#;
+        let reply = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{out}", out.len());
+        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("pertinax-wire-probe-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("picker.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let h = std::thread::spawn(move || {
+            let (mut probe, _) = listener.accept().unwrap();
+            let mut b = [0u8; 1];
+            assert_eq!(probe.read(&mut b).unwrap(), 0, "probe connection must close immediately");
+            drop(probe);
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(conn.try_clone().unwrap());
+            let mut first = String::new();
+            reader.read_line(&mut first).unwrap();
+            let mut len = 0usize;
+            loop {
+                let mut l = String::new();
+                reader.read_line(&mut l).unwrap();
+                if l == "\r\n" {
+                    break;
+                }
+                if let Some(v) = l.to_ascii_lowercase().strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; len];
+            reader.read_exact(&mut body).unwrap();
+            conn.write_all(reply.as_bytes()).unwrap();
+        });
+        let mut pk = connect_picker_at(Some(sock.clone()), "auto");
+        assert!(pk.name().starts_with("socket:"));
+        assert_eq!(pk.pick("Save", &[cand("e1", "Save")]).unwrap().scores, vec![0.95]);
+        h.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

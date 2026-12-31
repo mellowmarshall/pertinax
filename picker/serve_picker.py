@@ -47,15 +47,14 @@ async def _serve(app, sock_path: str) -> None:
         cleanup_unix_socket(sock_path, bound_inode)
 
 
-def _is_kfd_queue_refusal(exc: RuntimeError) -> bool:
-    return "active KFD queues" in str(exc)
+from rocm_guard import KfdQueueLimitError  # noqa: E402
 
 
 def _start_picker(device: str, tunableop_csv: Path | None, allow_cpu_fallback: bool) -> PickerEngine:
     try:
         return PickerEngine(Lock(), device=device, tunableop_csv=tunableop_csv)
-    except RuntimeError as exc:
-        if allow_cpu_fallback and device != "cpu" and _is_kfd_queue_refusal(exc):
+    except KfdQueueLimitError as exc:
+        if allow_cpu_fallback and device != "cpu":
             torch.set_num_threads(min(4, os.cpu_count() or 1))
             print(f"Picker ROCm preflight refused ({exc}); falling back to CPU", flush=True)
             return PickerEngine(Lock(), device="cpu", tunableop_csv=None)
