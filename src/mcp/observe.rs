@@ -16,7 +16,7 @@ fn handle_observe_popup(
     original_err: String,
 ) -> Result<(), String> {
     if !foreground {
-        return if act::dismiss_extension_popup(client, tab, None, None, false) {
+        return if act::popup_guard::dismiss_extension_popup(client, tab, None, None, false) {
             Ok(())
         } else {
             Err(original_err)
@@ -99,7 +99,7 @@ impl Server {
         let tab = if let Some(t) = tab_arg {
             let t = t.to_string();
             if let Some(url) = url_arg {
-                act::navigate_tab(client, &t, url)?;
+                act::tabs::navigate_tab(client, &t, url)?;
             }
             if fg {
                 self.focus_web_tab(&t, fg, desktop_opt.as_ref());
@@ -110,7 +110,7 @@ impl Server {
             let reused = if reuse_read_tab
                 && let Some(prev) = self.last_read_tab.clone()
             {
-                match act::navigate_tab(client, &prev, url) {
+                match act::tabs::navigate_tab(client, &prev, url) {
                     Ok(_) => Some(prev),
                     Err(e) if is_stale_tab_error(&e) => {
                         self.last_read_tab = None;
@@ -125,11 +125,11 @@ impl Server {
                 t
             } else {
                 let allow = self.policy.clone().unwrap_or_default();
-                let had_group = fg && act::has_group_tab(client, "pertinax");
+                let had_group = fg && act::tabs::has_group_tab(client, "pertinax");
                 let watcher = (!had_group)
                     .then(|| track_desktop.as_ref().map(|d| d.watch_maximize_new_chrome(before_chrome.clone())))
                     .flatten();
-                let opened = act::open_tab_opts(client, url, &allow, fg);
+                let opened = act::tabs::open_tab_opts(client, url, &allow, fg);
                 let watched = watcher.and_then(|w| w.finish());
                 let (t, _u) = opened?;
                 if reuse_read_tab {
@@ -138,7 +138,7 @@ impl Server {
                 self.owned_tabs.insert(t.clone());
                 if let Some(d) = track_desktop {
                     let win = watched.or_else(|| {
-                        let title = act::tab_title(client, &t);
+                        let title = act::tabs::tab_title(client, &t);
                         d.find_web_window(&before_chrome, self.last_web_window_id, title.as_deref(), !had_group)
                             .map(|found| d.maximize_window(found.window_id).unwrap_or(found))
                     });
@@ -182,7 +182,7 @@ impl Server {
                 let out = cli
                     .call("snapshot", json!({"tab": tab, "within": within, "compact": compact, "maxItems": 200}), 10_000)
                     .map_err(|e| e.to_string())?;
-                if let Some(e) = act::blocked_ui_err(&out) {
+                if let Some(e) = act::popup_guard::blocked_ui_err(&out) {
                     return Err(e);
                 }
                 if out.is_error {

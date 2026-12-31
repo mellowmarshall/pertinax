@@ -1,8 +1,10 @@
 use super::*;
+use crate::browse::act;
 use crate::browse::client::{ClientError, ToolOutput};
+use crate::dom::candidates::Candidate;
 use crate::handoff::packet::NoHint;
 use crate::pick::policy::Policy;
-use crate::pick::wire::PickResponse;
+use crate::pick::wire::{BatchQuery, PickResponse};
 use serde_json::{Value, json};
 
 struct BatchMockPicker(usize);

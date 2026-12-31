@@ -1,4 +1,6 @@
+pub mod popup_guard;
 pub mod probe;
+pub mod tabs;
 
 use super::client::{BrowseClient, ClientError, ToolOutput};
 use super::snapshot::Snapshot;
@@ -52,153 +54,11 @@ pub struct Readback {
     pub popup_handoff: Option<(crate::run::escalate::Reason, String)>,
 }
 
-pub fn open_tab(d: &mut dyn Driver, url: &str, allow: &[String]) -> Result<(String, String), String> {
-    open_tab_opts(d, url, allow, false)
-}
-
-pub fn has_group_tab(d: &mut dyn Driver, group: &str) -> bool {
-    let Ok(out) = d.call("tabs", json!({"action": "list", "group": group}), 3_000) else {
-        return false;
-    };
-    !out.is_error
-        && out
-            .structured
-            .as_ref()
-            .and_then(|s| s.get("tabs"))
-            .and_then(Value::as_array)
-            .is_some_and(|a| !a.is_empty())
-}
-
-pub fn tab_title(d: &mut dyn Driver, tab: &str) -> Option<String> {
-    let out = d.call("tabs", json!({"action": "list"}), 3_000).ok()?;
-    if out.is_error {
-        return None;
-    }
-    out.structured
-        .as_ref()?
-        .get("tabs")?
-        .as_array()?
-        .iter()
-        .find(|t| tab_id_str(&t["tab"]).as_deref() == Some(tab))
-        .and_then(|t| t["title"].as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from)
-}
-
-pub fn open_tab_opts(d: &mut dyn Driver, url: &str, allow: &[String], keep_visible: bool) -> Result<(String, String), String> {
-    let mut args = json!({"url": url, "group": "pertinax", "waitUntil": "domcontentloaded"});
-    if keep_visible {
-        args["keepVisible"] = json!(true);
-        if !has_group_tab(d, "pertinax") {
-            args["newWindow"] = json!(true);
-        }
-    }
-    let web_allow: Vec<&str> = if allow.iter().any(|s| s.trim() == "*") {
-        Vec::new()
-    } else {
-        allow
-            .iter()
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty() && !s.to_ascii_lowercase().starts_with("app://"))
-            .collect()
-    };
-    if !web_allow.is_empty() {
-        args["allowedOrigins"] = json!(web_allow);
-    }
-    let out = super::chrome_launch::navigate_with_auto_launch(d, args).map_err(|e| e.to_string())?;
-    if out.is_error {
-        return Err(out.text);
-    }
-    let s = out.structured.unwrap_or(Value::Null);
-    let tab = match &s["tab"] {
-        Value::Number(n) => n.to_string(),
-        Value::String(t) => t.clone(),
-        _ => return Err("navigate returned no tab".into()),
-    };
-    let final_url = s["url"].as_str().unwrap_or(url).to_string();
-    probe::wait_page_ready(d, &tab, 5_000);
-    Ok((tab, final_url))
-}
-
-pub fn navigate_tab(d: &mut dyn Driver, tab: &str, url: &str) -> Result<String, String> {
-    let args = json!({"tab": tab, "url": url, "waitUntil": "domcontentloaded"});
-    let out = super::chrome_launch::navigate_with_auto_launch(d, args).map_err(|e| e.to_string())?;
-    if out.is_error {
-        return Err(out.text);
-    }
-    let s = out.structured.unwrap_or(Value::Null);
-    probe::wait_page_ready(d, tab, 5_000);
-    Ok(s["url"].as_str().unwrap_or(url).to_string())
-}
-
-pub fn close_tab(d: &mut dyn Driver, tab: &str) {
-    let _ = d.call("tabs", json!({"action": "close", "tab": tab}), 5_000);
-}
-
-fn tab_id_str(v: &Value) -> Option<String> {
-    match v {
-        Value::Number(n) => Some(n.to_string()),
-        Value::String(s) if !s.trim().is_empty() => Some(s.clone()),
-        _ => None,
-    }
-}
-
-fn parse_opened_tabs(v: &Value) -> (usize, Vec<OpenedTab>) {
-    match v {
-        Value::Array(a) => {
-            let tabs = a
-                .iter()
-                .filter_map(|item| match item {
-                    Value::Number(_) | Value::String(_) => tab_id_str(item).map(|tab| OpenedTab { tab, url: None }),
-                    Value::Object(o) => {
-                        let tab = o.get("tab").and_then(tab_id_str)?;
-                        let url = o.get("url").and_then(Value::as_str).map(String::from);
-                        Some(OpenedTab { tab, url })
-                    }
-                    _ => None,
-                })
-                .collect();
-            (a.len(), tabs)
-        }
-        Value::Number(n) => (n.as_u64().unwrap_or(0) as usize, Vec::new()),
-        _ => (0, Vec::new()),
-    }
-}
-
-pub fn list_child_tabs(d: &mut dyn Driver, opener_tab: &str) -> Vec<OpenedTab> {
-    let Ok(out) = d.call("tabs", json!({"action": "list", "group": "pertinax"}), 5_000) else {
-        return Vec::new();
-    };
-    if out.is_error {
-        return Vec::new();
-    }
-    let Some(arr) = out.structured.as_ref().and_then(|s| s.get("tabs")).and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    arr.iter()
-        .filter_map(|item| {
-            let opener = item.get("opener").and_then(tab_id_str)?;
-            if opener != opener_tab {
-                return None;
-            }
-            let tab = item.get("tab").and_then(tab_id_str)?;
-            let url = item.get("url").and_then(Value::as_str).map(String::from);
-            Some(OpenedTab { tab, url })
-        })
-        .collect()
-}
-
-pub(crate) fn blocked_ui_err(out: &ToolOutput) -> Option<String> {
-    crate::desktop::session_env::is_protected_ui_blocked(out.structured.as_ref())
-        .then(|| "extension popup blocked: tab.protected_ui.blocked=true".into())
-}
-
 pub fn snapshot(d: &mut dyn Driver, tab: &str) -> Result<(Snapshot, String), String> {
     let out = d
         .call("snapshot", json!({"tab": tab, "within": "body", "maxItems": 200}), 10_000)
         .map_err(|e| e.to_string())?;
-    if let Some(e) = blocked_ui_err(&out) {
+    if let Some(e) = popup_guard::blocked_ui_err(&out) {
         return Err(e);
     }
     if out.is_error {
@@ -213,7 +73,7 @@ pub fn scoped_snapshot(d: &mut dyn Driver, tab: &str, scope: &Scope<'_>) -> Opti
         Scope::Find(t) => json!({"tab": tab, "within": "body", "find": t, "context": 4, "maxItems": 200}),
     };
     let out = d.call("snapshot", args, 10_000).ok()?;
-    (!out.is_error && blocked_ui_err(&out).is_none()).then(|| Snapshot::parse(&out.text))
+    (!out.is_error && popup_guard::blocked_ui_err(&out).is_none()).then(|| Snapshot::parse(&out.text))
 }
 
 pub enum Scope<'a> {
@@ -233,12 +93,12 @@ pub fn uncollapsed_snapshot(d: &mut dyn Driver, tab: &str) -> Option<Snapshot> {
     let out = d
         .call("snapshot", json!({"tab": tab, "within": "body", "compact": false, "maxItems": 200}), 10_000)
         .ok()?;
-    (!out.is_error && blocked_ui_err(&out).is_none()).then(|| Snapshot::parse(&out.text))
+    (!out.is_error && popup_guard::blocked_ui_err(&out).is_none()).then(|| Snapshot::parse(&out.text))
 }
 
 pub fn current_url_result(d: &mut dyn Driver, tab: &str) -> Result<String, String> {
     let out = d.call("eval", json!({"tab": tab, "expression": "location.href"}), 5_000).map_err(|e| e.to_string())?;
-    if let Some(e) = blocked_ui_err(&out) {
+    if let Some(e) = popup_guard::blocked_ui_err(&out) {
         return Err(e);
     }
     if out.is_error {
@@ -254,61 +114,6 @@ pub fn current_url_result(d: &mut dyn Driver, tab: &str) -> Result<String, Strin
 
 pub fn current_url(d: &mut dyn Driver, tab: &str) -> Option<String> {
     current_url_result(d, tab).ok()
-}
-
-fn wait_until_url_ready_opts(
-    d: &mut dyn Driver,
-    tab: &str,
-    stop_on_popup: bool,
-    delays_ms: &[u64],
-) -> bool {
-    let mut idx = 0usize;
-    loop {
-        match current_url_result(d, tab) {
-            Ok(_) => return true,
-            Err(e) if stop_on_popup && crate::desktop::session_env::is_extension_popup_err(&e) => {
-                return false;
-            }
-            Err(_) => {}
-        }
-        let Some(&delay) = delays_ms.get(idx) else {
-            return false;
-        };
-        idx += 1;
-        if delay > 0 {
-            std::thread::sleep(std::time::Duration::from_millis(delay));
-        }
-    }
-}
-
-#[cfg(test)]
-pub fn wait_until_url_ready_for_test(
-    d: &mut dyn Driver,
-    tab: &str,
-    stop_on_popup: bool,
-    delays_ms: &[u64],
-) -> bool {
-    wait_until_url_ready_opts(d, tab, stop_on_popup, delays_ms)
-}
-
-pub fn dismiss_extension_popup(
-    d: &mut dyn Driver,
-    tab: &str,
-    desktop: Option<&crate::desktop::gnome::GnomeDesktop>,
-    web_window_id: Option<u64>,
-    foreground: bool,
-) -> bool {
-    let _ = press_key(d, tab, "Escape", 3_000, None);
-    if wait_until_url_ready_opts(d, tab, true, &[]) {
-        return true;
-    }
-    if foreground && let Some(desk) = desktop {
-        let _ = desk.dismiss_extension_popup(web_window_id);
-        let _ = press_key(d, tab, "Escape", 3_000, None);
-        let delays: &[u64] = if cfg!(test) { &[0] } else { &[120, 250] };
-        return wait_until_url_ready_opts(d, tab, false, delays);
-    }
-    false
 }
 
 pub fn type_text(d: &mut dyn Driver, tab: &str, text: &str, delay_ms: Option<u64>, timeout_ms: u64, before_url: Option<&str>) -> Readback {
@@ -413,7 +218,7 @@ pub fn readback(res: Result<ToolOutput, ClientError>, before_url: Option<&str>) 
         Err(ClientError::Timeout) => return Readback { timed_out: true, error: Some("timeout".into()), ..Readback::default() },
         Err(e) => return Readback { error: Some(e.to_string()), ..Readback::default() },
     };
-    if let Some(e) = blocked_ui_err(&out) {
+    if let Some(e) = popup_guard::blocked_ui_err(&out) {
         return Readback { error: Some(e), ..Readback::default() };
     }
     if out.is_error {
@@ -426,7 +231,7 @@ pub fn readback(res: Result<ToolOutput, ClientError>, before_url: Option<&str>) 
     let url = s["url"].as_str().map(String::from);
     let url_changed = s["urlChanged"].as_bool().unwrap_or(false)
         || matches!((before_url, url.as_deref()), (Some(b), Some(a)) if b != a);
-    let (new_tabs, opened_tabs) = parse_opened_tabs(&s["newTabs"]);
+    let (new_tabs, opened_tabs) = tabs::parse_opened_tabs(&s["newTabs"]);
     Readback {
         ok: true,
         url,

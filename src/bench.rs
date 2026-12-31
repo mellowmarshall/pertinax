@@ -43,9 +43,9 @@ fn us(t: Instant) -> u64 {
 }
 
 pub fn run(d: &mut dyn Driver, url: &str, iterations: usize, query: &str) -> Result<BenchReport, String> {
-    let (tab, final_url) = act::open_tab(d, url, &[])?;
+    let (tab, final_url) = act::tabs::open_tab(d, url, &[])?;
     let result = measure(d, &tab, &final_url, iterations.max(1), query);
-    act::close_tab(d, &tab);
+    act::tabs::close_tab(d, &tab);
     result
 }
 

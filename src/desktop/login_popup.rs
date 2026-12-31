@@ -159,7 +159,7 @@ fn dismiss_fallback(
     desk: &GnomeDesktop,
     web_window_id: Option<u64>,
 ) -> PopupOutcome {
-    if act::dismiss_extension_popup(d, tab, Some(desk), web_window_id, true) {
+    if act::popup_guard::dismiss_extension_popup(d, tab, Some(desk), web_window_id, true) {
         PopupOutcome::Dismissed
     } else {
         PopupOutcome::NotHandled
@@ -179,7 +179,7 @@ pub fn handle_popup(
     full_auto: &mut bool,
 ) -> PopupOutcome {
     if !foreground {
-        if act::dismiss_extension_popup(d, tab, None, None, false) {
+        if act::popup_guard::dismiss_extension_popup(d, tab, None, None, false) {
             return PopupOutcome::Dismissed;
         }
         return PopupOutcome::Handoff(
@@ -189,7 +189,7 @@ pub fn handle_popup(
     }
 
     let Some(desk) = desktop else {
-        if act::dismiss_extension_popup(d, tab, None, None, false) {
+        if act::popup_guard::dismiss_extension_popup(d, tab, None, None, false) {
             return PopupOutcome::Dismissed;
         }
         return PopupOutcome::Handoff(
@@ -318,7 +318,7 @@ pub fn handle_popup(
             PopupOutcome::Handoff(Reason::ConfirmRequired, msg)
         }
         PopupKind::Unknown => {
-            if act::dismiss_extension_popup(d, tab, Some(desk), web_window_id, true) {
+            if act::popup_guard::dismiss_extension_popup(d, tab, Some(desk), web_window_id, true) {
                 PopupOutcome::Dismissed
             } else {
                 PopupOutcome::Handoff(
