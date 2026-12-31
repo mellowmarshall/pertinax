@@ -171,8 +171,64 @@ pub fn connect_picker(mode: &str) -> Box<dyn Picker> {
 
 pub fn connect_picker_at(path: Option<PathBuf>, mode: &str) -> Box<dyn Picker> {
     match path {
-        Some(p) if p.exists() => Box::new(SocketPicker::new(p, mode)),
+        Some(p) if p.exists() => Box::new(AutoPicker { socket: SocketPicker::new(p, mode), fell_back: false }),
         _ => Box::new(LexicalPicker),
+    }
+}
+
+fn is_stale_connect_err(err: &str) -> bool {
+    err.starts_with("connect: ")
+        && (err.contains("Connection refused")
+            || err.contains("No such file")
+            || err.contains("os error 111")
+            || err.contains("os error 2"))
+}
+
+struct AutoPicker {
+    socket: SocketPicker,
+    fell_back: bool,
+}
+
+impl AutoPicker {
+    fn fallback_once(&mut self, err: &str) -> bool {
+        if !is_stale_connect_err(err) {
+            return false;
+        }
+        eprintln!("pertinax: picker socket unavailable ({err}); falling back to lexical-v1");
+        self.fell_back = true;
+        true
+    }
+}
+
+impl Picker for AutoPicker {
+    fn pick(&mut self, query: &str, cands: &[Candidate]) -> Result<PickResponse, String> {
+        self.pick_with_verb(query, None, cands)
+    }
+
+    fn pick_with_verb(&mut self, query: &str, verb: Option<&str>, cands: &[Candidate]) -> Result<PickResponse, String> {
+        if self.fell_back {
+            return Ok(lexical_response(cands));
+        }
+        match self.socket.pick_with_verb(query, verb, cands) {
+            Ok(resp) => Ok(resp),
+            Err(e) if self.fallback_once(&e) => Ok(lexical_response(cands)),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn pick_batch(&mut self, queries: &[BatchQuery<'_>], cands: &[Candidate]) -> Result<Vec<PickResponse>, String> {
+        if self.fell_back {
+            return Ok(queries.iter().map(|_| lexical_response(cands)).collect());
+        }
+        match self.socket.pick_batch(queries, cands) {
+            Ok(res) => Ok(res),
+            Err(e) if self.fallback_once(&e) => Ok(queries.iter().map(|_| lexical_response(cands)).collect()),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn name(&self) -> String {
+        if self.fell_back { "lexical-v1".into() } else { self.socket.name() }
     }
 }
 
@@ -285,6 +341,60 @@ mod tests {
         assert_eq!(connect_picker_at(None, "auto").name(), "lexical-v1");
         assert_eq!(connect_picker_at(Some(PathBuf::from("/nonexistent/picker.sock")), "auto").name(), "lexical-v1");
         assert!(SocketPicker::new(PathBuf::from("/nonexistent/p.sock"), "gte").pick("x", &[cand("e1", "x")]).is_err());
+    }
+
+    #[test]
+    fn stale_socket_falls_back_to_lexical_on_first_pick() {
+        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("pertinax-wire-stale-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("picker.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        drop(listener);
+        assert!(sock.exists());
+        let mut pk = connect_picker_at(Some(sock.clone()), "auto");
+        let resp = pk.pick("Save", &[cand("e1", "Save")]).unwrap();
+        assert_eq!(resp.model, "lexical-v1");
+        assert_eq!(pk.name(), "lexical-v1");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn connect_picker_at_connects_lazily_on_first_pick() {
+        let out = r#"{"scores":[0.95],"logits":[2.9],"abstention":0.05,"model":"set","latency_ms":1.0}"#;
+        let reply = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{out}", out.len());
+        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("pertinax-wire-lazy-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("picker.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let h = std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(conn.try_clone().unwrap());
+            let mut first = String::new();
+            reader.read_line(&mut first).unwrap();
+            let mut len = 0usize;
+            loop {
+                let mut l = String::new();
+                reader.read_line(&mut l).unwrap();
+                if l == "\r\n" {
+                    break;
+                }
+                if let Some(v) = l.to_ascii_lowercase().strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; len];
+            reader.read_exact(&mut body).unwrap();
+            conn.write_all(reply.as_bytes()).unwrap();
+        });
+        let mut pk = connect_picker_at(Some(sock.clone()), "auto");
+        assert!(pk.name().starts_with("socket:"));
+        assert_eq!(pk.pick("Save", &[cand("e1", "Save")]).unwrap().scores, vec![0.95]);
+        h.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
