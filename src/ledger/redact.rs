@@ -71,12 +71,15 @@ pub fn origin(url: &str) -> Option<String> {
 }
 
 const MULTI_LABEL_SUFFIXES: &[&str] = &[
-    "co.uk", "org.uk", "gov.uk", "ac.uk", "com.au", "net.au", "org.au",
-    "co.nz", "co.jp", "ne.jp", "or.jp", "com.br", "com.mx", "co.in",
-    "com.cn", "co.za", "com.sg", "com.hk", "com.tw",
+    "co.uk", "org.uk", "gov.uk", "ac.uk", "com.au", "net.au", "org.au", "edu.au", "gov.au",
+    "co.nz", "co.jp", "ne.jp", "or.jp", "ac.jp", "co.kr", "co.il", "com.br", "com.mx",
+    "co.in", "com.cn", "co.za", "com.sg", "com.hk", "com.tw",
+    "github.io", "gitlab.io", "vercel.app", "netlify.app", "pages.dev", "web.app",
+    "firebaseapp.com", "azurewebsites.net", "cloudfront.net", "herokuapp.com",
+    "blogspot.com", "wordpress.com",
 ];
 
-fn site_key(host: &str) -> Option<&str> {
+pub fn site_key(host: &str) -> Option<&str> {
     if host.is_empty()
         || host.starts_with('[')
         || host == "localhost"

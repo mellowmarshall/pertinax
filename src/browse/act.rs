@@ -48,6 +48,8 @@ pub struct Readback {
     pub activation: Option<&'static str>,
     #[serde(skip)]
     pub user_stopped: bool,
+    #[serde(skip)]
+    pub popup_handoff: Option<(crate::run::escalate::Reason, String)>,
 }
 
 pub fn open_tab(d: &mut dyn Driver, url: &str, allow: &[String]) -> Result<(String, String), String> {
@@ -187,10 +189,18 @@ pub fn list_child_tabs(d: &mut dyn Driver, opener_tab: &str) -> Vec<OpenedTab> {
         .collect()
 }
 
+pub(crate) fn blocked_ui_err(out: &ToolOutput) -> Option<String> {
+    crate::desktop::session_env::is_protected_ui_blocked(out.structured.as_ref())
+        .then(|| "extension popup blocked: tab.protected_ui.blocked=true".into())
+}
+
 pub fn snapshot(d: &mut dyn Driver, tab: &str) -> Result<(Snapshot, String), String> {
     let out = d
         .call("snapshot", json!({"tab": tab, "within": "body", "maxItems": 200}), 10_000)
         .map_err(|e| e.to_string())?;
+    if let Some(e) = blocked_ui_err(&out) {
+        return Err(e);
+    }
     if out.is_error {
         return Err(out.text);
     }
@@ -203,7 +213,7 @@ pub fn scoped_snapshot(d: &mut dyn Driver, tab: &str, scope: &Scope<'_>) -> Opti
         Scope::Find(t) => json!({"tab": tab, "within": "body", "find": t, "context": 4, "maxItems": 200}),
     };
     let out = d.call("snapshot", args, 10_000).ok()?;
-    (!out.is_error).then(|| Snapshot::parse(&out.text))
+    (!out.is_error && blocked_ui_err(&out).is_none()).then(|| Snapshot::parse(&out.text))
 }
 
 pub enum Scope<'a> {
@@ -223,11 +233,14 @@ pub fn uncollapsed_snapshot(d: &mut dyn Driver, tab: &str) -> Option<Snapshot> {
     let out = d
         .call("snapshot", json!({"tab": tab, "within": "body", "compact": false, "maxItems": 200}), 10_000)
         .ok()?;
-    (!out.is_error).then(|| Snapshot::parse(&out.text))
+    (!out.is_error && blocked_ui_err(&out).is_none()).then(|| Snapshot::parse(&out.text))
 }
 
 pub fn current_url_result(d: &mut dyn Driver, tab: &str) -> Result<String, String> {
     let out = d.call("eval", json!({"tab": tab, "expression": "location.href"}), 5_000).map_err(|e| e.to_string())?;
+    if let Some(e) = blocked_ui_err(&out) {
+        return Err(e);
+    }
     if out.is_error {
         return Err(out.text);
     }
@@ -243,17 +256,39 @@ pub fn current_url(d: &mut dyn Driver, tab: &str) -> Option<String> {
     current_url_result(d, tab).ok()
 }
 
-fn wait_until_url_ready(d: &mut dyn Driver, tab: &str, max_ms: u64) -> bool {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(max_ms);
+fn wait_until_url_ready_opts(
+    d: &mut dyn Driver,
+    tab: &str,
+    stop_on_popup: bool,
+    delays_ms: &[u64],
+) -> bool {
+    let mut idx = 0usize;
     loop {
-        if current_url(d, tab).is_some() {
-            return true;
+        match current_url_result(d, tab) {
+            Ok(_) => return true,
+            Err(e) if stop_on_popup && crate::desktop::session_env::is_extension_popup_err(&e) => {
+                return false;
+            }
+            Err(_) => {}
         }
-        if cfg!(test) || std::time::Instant::now() >= deadline {
+        let Some(&delay) = delays_ms.get(idx) else {
             return false;
+        };
+        idx += 1;
+        if delay > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(delay));
         }
-        std::thread::sleep(std::time::Duration::from_millis(20));
     }
+}
+
+#[cfg(test)]
+pub fn wait_until_url_ready_for_test(
+    d: &mut dyn Driver,
+    tab: &str,
+    stop_on_popup: bool,
+    delays_ms: &[u64],
+) -> bool {
+    wait_until_url_ready_opts(d, tab, stop_on_popup, delays_ms)
 }
 
 pub fn dismiss_extension_popup(
@@ -263,16 +298,17 @@ pub fn dismiss_extension_popup(
     web_window_id: Option<u64>,
     foreground: bool,
 ) -> bool {
-    let rb = press_key(d, tab, "Escape", 3_000, None);
-    if wait_until_url_ready(d, tab, 250) {
+    let _ = press_key(d, tab, "Escape", 3_000, None);
+    if wait_until_url_ready_opts(d, tab, true, &[]) {
         return true;
     }
     if foreground && let Some(desk) = desktop {
-        let desk_ok = desk.dismiss_extension_popup(web_window_id);
-        let rb2 = press_key(d, tab, "Escape", 3_000, None);
-        return desk_ok || rb2.ok || wait_until_url_ready(d, tab, 250);
+        let _ = desk.dismiss_extension_popup(web_window_id);
+        let _ = press_key(d, tab, "Escape", 3_000, None);
+        let delays: &[u64] = if cfg!(test) { &[0] } else { &[120, 250] };
+        return wait_until_url_ready_opts(d, tab, false, delays);
     }
-    rb.ok
+    false
 }
 
 pub fn type_text(d: &mut dyn Driver, tab: &str, text: &str, delay_ms: Option<u64>, timeout_ms: u64, before_url: Option<&str>) -> Readback {
@@ -377,6 +413,9 @@ pub fn readback(res: Result<ToolOutput, ClientError>, before_url: Option<&str>) 
         Err(ClientError::Timeout) => return Readback { timed_out: true, error: Some("timeout".into()), ..Readback::default() },
         Err(e) => return Readback { error: Some(e.to_string()), ..Readback::default() },
     };
+    if let Some(e) = blocked_ui_err(&out) {
+        return Readback { error: Some(e), ..Readback::default() };
+    }
     if out.is_error {
         let lower = out.text.to_lowercase();
         let timed_out = lower.contains("timeout") || lower.contains("timed out");
@@ -406,6 +445,7 @@ pub fn readback(res: Result<ToolOutput, ClientError>, before_url: Option<&str>) 
         timed_out: false,
         activation: None,
         user_stopped: false,
+        popup_handoff: None,
     }
 }
 

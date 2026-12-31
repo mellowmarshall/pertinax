@@ -39,9 +39,11 @@ pub struct Engine<'a> {
     pub foreground: bool,
     pub natural_input: bool,
     pub brain_summary: Option<String>,
+    pub(super) plan_goal: Option<String>,
     pub overlay_hold_ms: u64,
     pub(super) tab: String,
     url: Option<String>,
+    last_known_url: Option<(String, String)>,
     opened: bool,
     truncated: bool,
     has_collapsed: bool,
@@ -91,9 +93,11 @@ impl<'a> Engine<'a> {
             overlay: false,
             foreground: false, natural_input: false,
             brain_summary: None,
+            plan_goal: None,
             overlay_hold_ms: 250,
             tab: String::new(),
             url: None,
+            last_known_url: None,
             opened: false,
             truncated: false,
             has_collapsed: false,
@@ -119,7 +123,11 @@ impl<'a> Engine<'a> {
             let cur_step = if confirmed_once { let mut s = step.clone(); s.confirmed = true; std::borrow::Cow::Owned(s) } else { std::borrow::Cow::Borrowed(step) };
             let result = self.execute(&cur_step, &mut ctx);
             let result = self.visual_fallback(&cur_step, result, &mut ctx);
-            if !confirmed_once && let Err(e) = &result && e.0.reason == Reason::ConfirmRequired {
+            if !confirmed_once
+                && let Err(e) = &result
+                && e.0.reason == Reason::ConfirmRequired
+                && e.0.confirm_source != Some("extension_popup")
+            {
                 match self.wait_inline_confirm(trail_idx, &cur_step, &e.0) {
                     confirm_gate::ConfirmOutcome::Approved => { confirmed_once = true; continue; }
                     confirm_gate::ConfirmOutcome::Declined => confirm_declined = true,
@@ -272,6 +280,10 @@ impl<'a> Engine<'a> {
         }
         let t_snap = Instant::now();
         let before = self.snapshot().map_err(bare)?;
+        if ctx.pre_url.is_none() && self.url.is_some() {
+            ctx.pre_url = self.url.clone();
+            ctx.mode = Some(self.mode());
+        }
         ctx.snap_ms = Some(t_snap.elapsed().as_millis() as u64);
         self.hydrate_trail_labels(&before);
         let truncated = self.truncated;
@@ -363,7 +375,7 @@ impl<'a> Engine<'a> {
             rb.url_changed |= matches!((before_url.as_deref(), rb.url.as_deref()), (Some(b), Some(a)) if a != b);
         }
         if let Some(u) = &rb.url {
-            self.url = Some(u.clone());
+            self.set_url(u.clone());
         }
         deliver::check_fill(self.driver, &self.tab, &job, &mut rb);
         if self.overlay && rb.activation != Some("dom_direct") {
@@ -391,7 +403,7 @@ impl<'a> Engine<'a> {
             d.url_changed = before_url.as_deref() != Some(now.as_str());
             rb.url_changed |= d.url_changed;
             rb.url = Some(now.clone());
-            self.url = Some(now.clone());
+            self.set_url(now.clone());
             if expect.url.is_none() && before_url.as_deref().and_then(origin) != origin(&now) && !self.click_nav_allowed(step.verb, before_url.as_deref(), Some(&now)) {
                 self.last_filled_search = false;
                 return Err(Box::new((halt(Reason::UnexpectedNav, &format!("navigated to {}", strip_url(&now))), Some(rb), Some(d))));
@@ -435,6 +447,7 @@ mod batch;
 mod confirm_gate;
 mod control;
 mod dom_fallback;
+mod popup;
 mod recover;
 mod scope;
 mod session;

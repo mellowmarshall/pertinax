@@ -173,7 +173,7 @@ impl Engine<'_> {
                     return ControlAction::Takeover(collected, moved_url);
                 }
                 if let Some(u) = moved_url {
-                    self.url = Some(u);
+                    self.set_url(u);
                 }
                 if painted_paused && let Some(trail) = self.trail.as_mut() {
                     trail.status = "running".into();
@@ -299,7 +299,7 @@ impl Engine<'_> {
                     ControlAction::Takeover(actions, after_url) => {
                         self.record_takeover(i, step, &actions, after_url.as_deref());
                         if let Some(u) = &after_url {
-                            self.url = Some(u.clone());
+                            self.set_url(u.clone());
                         }
                         let detail = format_takeover_detail(&actions, after_url.as_deref());
                         report.steps.push(self.synthetic_halt_report(i, trail_idx, step, Reason::UserTakeover, detail));
@@ -439,7 +439,7 @@ impl Engine<'_> {
                         ControlAction::Halt(Reason::UserStopped, _) => return,
                         ControlAction::Takeover(_, after_url) => {
                             if let Some(u) = after_url {
-                                self.url = Some(u);
+                                self.set_url(u);
                             }
                             if let Some(t) = self.trail.as_mut() {
                                 t.status = "thinking".into();

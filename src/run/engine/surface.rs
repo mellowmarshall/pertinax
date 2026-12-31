@@ -234,7 +234,7 @@ impl Engine<'_> {
                 match res {
                     Ok((tab, url)) => {
                         self.tab = tab.clone();
-                        self.url = Some(url.clone());
+                        self.set_url(url.clone());
                         self.active_surface = ActiveSurface::Web;
                         let mode = self.mode();
                         switch_report(self, index, step, "web_dom", Some(url), mode, Ok((Outcome::Confirmed, Some(tab))), t0.elapsed().as_millis() as u64)

@@ -122,16 +122,23 @@ impl Engine<'_> {
             .clone()
             .or(rb.dialog.clone())
             .or(rb.challenge.clone());
-        let detail = if reason == Reason::ToolError
-            && page.as_deref().is_some_and(activate::is_hidden_error)
-        {
-            HIDDEN_DETAIL.to_string()
-        } else {
-            format!("browse readback: {}", reason.as_str())
+        let (reason, detail, confirm_source) = match rb.popup_handoff.clone() {
+            Some((hr, hd)) => (hr, hd, (hr == Reason::ConfirmRequired).then_some("extension_popup")),
+            None => {
+                let d = if reason == Reason::ToolError
+                    && page.as_deref().is_some_and(activate::is_hidden_error)
+                {
+                    HIDDEN_DETAIL.to_string()
+                } else {
+                    format!("browse readback: {}", reason.as_str())
+                };
+                (reason, d, None)
+            }
         };
         Err(Box::new((
             Box::new(Halt {
                 page_text: page,
+                confirm_source,
                 ..Halt::new(reason, detail)
             }),
             Some(rb),
