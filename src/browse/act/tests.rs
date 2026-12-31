@@ -63,7 +63,7 @@ fn readback_parses_string_and_object_new_tabs_and_lists_children() {
     }
     let mut d = TabsDriver;
     assert_eq!(
-        list_child_tabs(&mut d, "10"),
+        tabs::list_child_tabs(&mut d, "10"),
         vec![
             OpenedTab { tab: "11".into(), url: Some("https://enroll.example.gov/prescreener/".into()) },
             OpenedTab { tab: "13".into(), url: Some("https://enroll.example.gov/hix/".into()) },
@@ -90,10 +90,10 @@ impl Driver for CaptureDriver {
 #[test]
 fn open_tab_filters_desktop_and_star_origins() {
     let mut d = CaptureDriver(None);
-    open_tab_opts(&mut d, "https://httpbin.org/", &["https://httpbin.org".into(), "app://org.gnome.calculator".into()], false).unwrap();
+    tabs::open_tab_opts(&mut d, "https://httpbin.org/", &["https://httpbin.org".into(), "app://org.gnome.calculator".into()], false).unwrap();
     assert_eq!(d.0.unwrap()["allowedOrigins"], json!(["https://httpbin.org"]));
     let mut d2 = CaptureDriver(None);
-    open_tab_opts(&mut d2, "https://httpbin.org/", &["*".into(), "app://gnome-calculator".into()], true).unwrap();
+    tabs::open_tab_opts(&mut d2, "https://httpbin.org/", &["*".into(), "app://gnome-calculator".into()], true).unwrap();
     let captured = d2.0.unwrap();
     assert!(captured.get("allowedOrigins").is_none());
     assert_eq!(captured["waitUntil"], json!("domcontentloaded"));
@@ -116,7 +116,7 @@ fn open_tab_filters_desktop_and_star_origins() {
         }
     }
     let mut d3 = ExistingGroupDriver(None);
-    open_tab_opts(&mut d3, "https://httpbin.org/", &["*".into()], true).unwrap();
+    tabs::open_tab_opts(&mut d3, "https://httpbin.org/", &["*".into()], true).unwrap();
     let reused = d3.0.unwrap();
     assert_eq!(reused["keepVisible"], json!(true));
     assert!(reused.get("newWindow").is_none());
@@ -125,7 +125,7 @@ fn open_tab_filters_desktop_and_star_origins() {
 #[test]
 fn navigate_tab_reuses_existing_tab_without_new_window() {
     let mut d = CaptureDriver(None);
-    let final_url = navigate_tab(&mut d, "7", "https://docs.python.org/3/").unwrap();
+    let final_url = tabs::navigate_tab(&mut d, "7", "https://docs.python.org/3/").unwrap();
     assert_eq!(final_url, "https://httpbin.org/");
     let captured = d.0.unwrap();
     assert_eq!(captured["tab"], json!("7"));

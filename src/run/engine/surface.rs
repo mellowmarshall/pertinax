@@ -155,16 +155,16 @@ impl Engine<'_> {
             let note = self.brain_summary.as_deref().unwrap_or("Opening browser and preparing steps");
             let _ = crate::browse::overlay::panel::send_status("planning", Some(note), Some("Opening browser"));
         }
-        let had_group = self.foreground && act::has_group_tab(self.driver, "pertinax");
+        let had_group = self.foreground && act::tabs::has_group_tab(self.driver, "pertinax");
         let watcher = (self.foreground && !had_group)
             .then(|| self.desktop.as_ref().map(|d| d.watch_maximize_new_chrome(before_chrome.clone())))
             .flatten();
-        let opened = act::open_tab_opts(self.driver, url, &self.allow_origins, self.foreground);
+        let opened = act::tabs::open_tab_opts(self.driver, url, &self.allow_origins, self.foreground);
         let watched = watcher.and_then(|w| w.finish());
         let (tab, final_url) = opened?;
         if self.foreground && let Some(d) = self.desktop.clone() {
             let win = watched.or_else(|| {
-                let title = act::tab_title(self.driver, &tab);
+                let title = act::tabs::tab_title(self.driver, &tab);
                 d.find_web_window(&before_chrome, self.web_window_id, title.as_deref(), !had_group)
                     .map(|found| d.maximize_window(found.window_id).unwrap_or(found))
             });
@@ -227,7 +227,7 @@ impl Engine<'_> {
                     if matches!(self.active_surface, ActiveSurface::Desktop(_)) {
                         self.raise_web_window();
                     }
-                    act::navigate_tab(self.driver, &self.tab, &val).map(|url| (self.tab.clone(), url))
+                    act::tabs::navigate_tab(self.driver, &self.tab, &val).map(|url| (self.tab.clone(), url))
                 } else {
                     self.open_and_raise_web(&val).inspect(|_| self.opened = true)
                 };

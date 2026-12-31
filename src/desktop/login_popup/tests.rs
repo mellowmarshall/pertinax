@@ -248,7 +248,7 @@ fn wait_until_url_ready_stops_on_popup_and_retries_after_os_escape() {
         }
     }
     let mut blocked = MockTab { eval_calls: 0, clear_on_call: None, tab_closed: false };
-    assert!(!act::dismiss_extension_popup(&mut blocked, "1", None, None, false));
+    assert!(!act::popup_guard::dismiss_extension_popup(&mut blocked, "1", None, None, false));
     assert_eq!(blocked.eval_calls, 1);
 
     let mut full_auto = true;
@@ -256,11 +256,11 @@ fn wait_until_url_ready_stops_on_popup_and_retries_after_os_escape() {
     assert!(matches!(out, PopupOutcome::Handoff(Reason::ConfirmRequired, _)));
 
     let mut delayed = MockTab { eval_calls: 0, clear_on_call: Some(2), tab_closed: false };
-    assert!(act::wait_until_url_ready_for_test(&mut delayed, "1", false, &[0]));
+    assert!(act::popup_guard::wait_until_url_ready_for_test(&mut delayed, "1", false, &[0]));
     assert_eq!(delayed.eval_calls, 2);
 
     let mut capped = MockTab { eval_calls: 0, clear_on_call: None, tab_closed: false };
-    assert!(!act::wait_until_url_ready_for_test(&mut capped, "1", false, &[0, 0]));
+    assert!(!act::popup_guard::wait_until_url_ready_for_test(&mut capped, "1", false, &[0, 0]));
     assert_eq!(capped.eval_calls, 3);
 
     struct StructuredBlocked;

@@ -159,7 +159,7 @@ fn run_task(c: &mut Ctx<'_>, task: &Task) -> TaskResult {
     let report = engine.run(&plan);
     let ms = t0.elapsed().as_millis() as u64;
     if let Some(t) = &report.tab {
-        act::close_tab(c.client, t);
+        act::tabs::close_tab(c.client, t);
     }
     let ledger_new = std::fs::read(&c.ledger.path).ok().map(|b| String::from_utf8_lossy(b.get(ledger_before..).unwrap_or_default()).into_owned()).unwrap_or_default();
     let blob = format!("{}\n{ledger_new}", serde_json::to_string(&report).unwrap_or_default());

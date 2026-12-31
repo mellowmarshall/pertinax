@@ -26,12 +26,12 @@ impl Server {
         self.sync_and_check_stopped(plan.tab.as_deref(), clean_close)?;
         if clean_close && plan.tab.as_deref().is_some_and(|t| self.stopped_tabs.contains(t)) {
             if let (Some(t), Some(client)) = (plan.tab.as_deref(), self.browse.as_mut()) {
-                act::close_tab(client, t);
+                act::tabs::close_tab(client, t);
                 self.owned_tabs.remove(t);
                 if self.last_read_tab.as_deref() == Some(t) {
                     self.last_read_tab = None;
                 }
-                if !act::has_group_tab(client, "pertinax") {
+                if !act::tabs::has_group_tab(client, "pertinax") {
                     self.last_web_window_id = None;
                     self.last_goal = None;
                     crate::browse::overlay::panel::close();
@@ -103,8 +103,8 @@ impl Server {
             }
             let mut empty = true;
             if let Some(client) = self.browse.as_mut() {
-                act::close_tab(client, t);
-                empty = !act::has_group_tab(client, "pertinax");
+                act::tabs::close_tab(client, t);
+                empty = !act::tabs::has_group_tab(client, "pertinax");
             }
             if empty {
                 self.last_web_window_id = None;
@@ -131,7 +131,7 @@ impl Server {
             (engine.resolve_only(&step), engine.opened_tab().map(String::from))
         };
         if let Some(t) = opened {
-            act::close_tab(client, &t);
+            act::tabs::close_tab(client, &t);
         }
         serde_json::to_value(report).map_err(|e| e.to_string())
     }
