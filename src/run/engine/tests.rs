@@ -5,7 +5,7 @@ use crate::browse::snapshot::Snapshot;
 use crate::bundle::manifest::sample;
 use crate::bundle::store::{Store, scratch};
 use crate::dom::candidates::Candidate;
-use crate::grammar::step::Plan;
+use crate::grammar::step::{Plan, Verb};
 use crate::handoff::packet::NoHint;
 use crate::pick::gate::{Mode, Platt, Thresholds};
 use crate::pick::wire::PickResponse;

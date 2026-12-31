@@ -180,9 +180,9 @@ impl Server {
         self.last_read_tab = None;
         if let Some(client) = self.browse.as_mut() {
             for t in &tabs {
-                act::close_tab(client, t);
+                act::tabs::close_tab(client, t);
             }
-            if !act::has_group_tab(client, "pertinax") {
+            if !act::tabs::has_group_tab(client, "pertinax") {
                 self.last_web_window_id = None;
                 self.last_goal = None;
                 crate::browse::overlay::panel::close();

@@ -74,9 +74,9 @@ fn cmd_mcp() -> ExitCode {
 fn cmd_snapshot(a: &Args) -> Result<(), String> {
     let url = a.positional.first().ok_or(USAGE)?;
     let mut client = BrowseClient::spawn().map_err(|e| e.to_string())?;
-    let (tab, _) = act::open_tab(&mut client, url, &[])?;
+    let (tab, _) = act::tabs::open_tab(&mut client, url, &[])?;
     let res = act::snapshot(&mut client, &tab);
-    act::close_tab(&mut client, &tab);
+    act::tabs::close_tab(&mut client, &tab);
     let (snap, _) = res?;
     let verb = a.get("verb").and_then(verb_from).unwrap_or(Verb::Click);
     let cands = a.get("query").map(|q| {
@@ -135,7 +135,7 @@ fn cmd_run(a: &Args) -> Result<ExitCode, String> {
         engine.run(&plan)
     };
     if !a.has("keep-tab") && plan.tab.is_none() && let Some(t) = &report.tab && let Some(c) = client.as_mut() {
-        act::close_tab(c, t);
+        act::tabs::close_tab(c, t);
     }
     print_json(&report);
     Ok(match (&report.error, report.halted_at) {
@@ -173,7 +173,7 @@ fn cmd_overlay(a: &Args) -> Result<(), String> {
             .and_then(|d| d.list_windows().ok())
             .map(|ws| ws.into_iter().filter(|w| w.app_name.to_ascii_lowercase().contains("chrome") || w.wm_class.to_ascii_lowercase().contains("chrome")).map(|w| w.window_id).collect())
             .unwrap_or_default();
-        let (t, u) = act::open_tab_opts(&mut client, url, &[], fg)?;
+        let (t, u) = act::tabs::open_tab_opts(&mut client, url, &[], fg)?;
         if let Some(d) = desktop {
             let deadline = std::time::Instant::now() + std::time::Duration::from_millis(2_000);
             while std::time::Instant::now() < deadline {
