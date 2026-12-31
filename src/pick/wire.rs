@@ -170,20 +170,65 @@ pub fn connect_picker(mode: &str) -> Box<dyn Picker> {
 }
 
 pub fn connect_picker_at(path: Option<PathBuf>, mode: &str) -> Box<dyn Picker> {
-    let Some(p) = path else {
-        return Box::new(LexicalPicker);
-    };
-    match UnixStream::connect(&p) {
-        Ok(_) => Box::new(SocketPicker::new(p, mode)),
-        Err(e) if matches!(e.kind(), std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound) => {
-            if e.kind() == std::io::ErrorKind::ConnectionRefused
-                || std::env::var_os("PERTINAX_PICKER_SOCK").is_some_and(|v| !v.is_empty())
-            {
-                eprintln!("pertinax: picker socket unavailable ({e}); falling back to lexical-v1");
-            }
-            Box::new(LexicalPicker)
+    match path {
+        Some(p) if p.exists() => Box::new(AutoPicker { socket: SocketPicker::new(p, mode), fell_back: false }),
+        _ => Box::new(LexicalPicker),
+    }
+}
+
+fn is_stale_connect_err(err: &str) -> bool {
+    err.starts_with("connect: ")
+        && (err.contains("Connection refused")
+            || err.contains("No such file")
+            || err.contains("os error 111")
+            || err.contains("os error 2"))
+}
+
+struct AutoPicker {
+    socket: SocketPicker,
+    fell_back: bool,
+}
+
+impl AutoPicker {
+    fn fallback_once(&mut self, err: &str) -> bool {
+        if !is_stale_connect_err(err) {
+            return false;
         }
-        Err(_) => Box::new(SocketPicker::new(p, mode)),
+        eprintln!("pertinax: picker socket unavailable ({err}); falling back to lexical-v1");
+        self.fell_back = true;
+        true
+    }
+}
+
+impl Picker for AutoPicker {
+    fn pick(&mut self, query: &str, cands: &[Candidate]) -> Result<PickResponse, String> {
+        self.pick_with_verb(query, None, cands)
+    }
+
+    fn pick_with_verb(&mut self, query: &str, verb: Option<&str>, cands: &[Candidate]) -> Result<PickResponse, String> {
+        if self.fell_back {
+            return Ok(lexical_response(cands));
+        }
+        match self.socket.pick_with_verb(query, verb, cands) {
+            Ok(resp) => Ok(resp),
+            Err(e) if self.fallback_once(&e) => Ok(lexical_response(cands)),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn pick_batch(&mut self, queries: &[BatchQuery<'_>], cands: &[Candidate]) -> Result<Vec<PickResponse>, String> {
+        if self.fell_back {
+            return Ok(queries.iter().map(|_| lexical_response(cands)).collect());
+        }
+        match self.socket.pick_batch(queries, cands) {
+            Ok(res) => Ok(res),
+            Err(e) if self.fallback_once(&e) => Ok(queries.iter().map(|_| lexical_response(cands)).collect()),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn name(&self) -> String {
+        if self.fell_back { "lexical-v1".into() } else { self.socket.name() }
     }
 }
 
@@ -299,7 +344,7 @@ mod tests {
     }
 
     #[test]
-    fn stale_socket_falls_back_to_lexical() {
+    fn stale_socket_falls_back_to_lexical_on_first_pick() {
         let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let dir = std::env::temp_dir().join(format!("pertinax-wire-stale-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -308,25 +353,24 @@ mod tests {
         let listener = UnixListener::bind(&sock).unwrap();
         drop(listener);
         assert!(sock.exists());
-        assert_eq!(connect_picker_at(Some(sock.clone()), "auto").name(), "lexical-v1");
+        let mut pk = connect_picker_at(Some(sock.clone()), "auto");
+        let resp = pk.pick("Save", &[cand("e1", "Save")]).unwrap();
+        assert_eq!(resp.model, "lexical-v1");
+        assert_eq!(pk.name(), "lexical-v1");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn connect_picker_at_probes_and_drops_before_pick() {
+    fn connect_picker_at_connects_lazily_on_first_pick() {
         let out = r#"{"scores":[0.95],"logits":[2.9],"abstention":0.05,"model":"set","latency_ms":1.0}"#;
         let reply = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{out}", out.len());
         let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let dir = std::env::temp_dir().join(format!("pertinax-wire-probe-{}-{n}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("pertinax-wire-lazy-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let sock = dir.join("picker.sock");
         let listener = UnixListener::bind(&sock).unwrap();
         let h = std::thread::spawn(move || {
-            let (mut probe, _) = listener.accept().unwrap();
-            let mut b = [0u8; 1];
-            assert_eq!(probe.read(&mut b).unwrap(), 0, "probe connection must close immediately");
-            drop(probe);
             let (mut conn, _) = listener.accept().unwrap();
             let mut reader = BufReader::new(conn.try_clone().unwrap());
             let mut first = String::new();
