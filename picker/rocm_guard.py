@@ -65,14 +65,10 @@ def enforce_kfd_safety(device: str, force_gpu: bool) -> None:
         )
 
 
-class KfdQueueLimitError(RuntimeError):
-    """Raised when active KFD queues exceed the desktop ROCm startup limit."""
-
-
 def check_desktop_queues() -> None:
     queues, _ = inspect_kfd_queues(strict=True)
     if queues > MAX_DESKTOP_QUEUES:
-        raise KfdQueueLimitError(f"Refusing ROCm startup with {queues} active KFD queues (limit {MAX_DESKTOP_QUEUES})")
+        raise RuntimeError(f"Refusing ROCm startup with {queues} active KFD queues (limit {MAX_DESKTOP_QUEUES})")
 
 
 def resolve_training_device(requested: str) -> torch.device:

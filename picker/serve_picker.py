@@ -47,48 +47,32 @@ async def _serve(app, sock_path: str) -> None:
         cleanup_unix_socket(sock_path, bound_inode)
 
 
-from rocm_guard import KfdQueueLimitError  # noqa: E402
-
-
-def _start_picker(device: str, tunableop_csv: Path | None, allow_cpu_fallback: bool) -> PickerEngine:
-    try:
-        return PickerEngine(Lock(), device=device, tunableop_csv=tunableop_csv)
-    except KfdQueueLimitError as exc:
-        if allow_cpu_fallback and device != "cpu":
-            torch.set_num_threads(min(4, os.cpu_count() or 1))
-            print(f"Picker ROCm preflight refused ({exc}); falling back to CPU", flush=True)
-            return PickerEngine(Lock(), device="cpu", tunableop_csv=None)
-        raise
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(description="Standalone pertinax W2_Ettin picker server")
     parser.add_argument("--sock", default=_default_sock())
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--tunableop-csv", type=Path, default=Path(os.getenv("PERTINAX_TUNABLEOP_CSV")) if os.getenv("PERTINAX_TUNABLEOP_CSV", "").strip() else None)
     parser.add_argument("--no-warmup", action="store_true")
-    parser.add_argument("--no-cpu-fallback", action="store_true")
     args = parser.parse_args()
 
-    allow_cpu_fallback = not args.no_cpu_fallback and os.getenv("PERTINAX_CPU_FALLBACK", "1") != "0"
-    picker = _start_picker(args.device, args.tunableop_csv, allow_cpu_fallback)
+    picker = PickerEngine(Lock(), device=args.device, tunableop_csv=args.tunableop_csv)
     if not args.no_warmup:
         picker.warm()
-        if picker.use_gpu:
-            for count in (8, 16, 32, 48):
-                picker.pick(
-                    PickRequest(
-                        query="Click Save in dialog",
-                        candidates=[Candidate(id=f"c{i}", text=f"button 'Item {i}' region='Main'") for i in range(count)],
-                    )
+        for count in (8, 16, 32, 48):
+            picker.pick(
+                PickRequest(
+                    query="Click Save in dialog",
+                    candidates=[Candidate(id=f"c{i}", text=f"button 'Item {i}' region='Main'") for i in range(count)],
                 )
-            pick_batch(
-                picker,
-                BatchPickRequest(
-                    candidates=[{"id": f"c{i}", "text": f"button 'Item {i}' region='Main'"} for i in range(32)],
-                    queries=[BatchQuery(query=f"Click Item {j}", verb="click") for j in range(3)],
-                ),
             )
+        pick_batch(
+            picker,
+            BatchPickRequest(
+                candidates=[{"id": f"c{i}", "text": f"button 'Item {i}' region='Main'"} for i in range(32)],
+                queries=[BatchQuery(query=f"Click Item {j}", verb="click") for j in range(3)],
+            ),
+        )
+        if picker.use_gpu:
             torch.cuda.synchronize()
             torch.cuda.empty_cache()
     if picker.use_gpu:
