@@ -170,9 +170,21 @@ pub fn connect_picker(mode: &str) -> Box<dyn Picker> {
 }
 
 pub fn connect_picker_at(path: Option<PathBuf>, mode: &str) -> Box<dyn Picker> {
-    match path {
-        Some(p) if p.exists() => Box::new(SocketPicker::new(p, mode)),
-        _ => Box::new(LexicalPicker),
+    let Some(p) = path else {
+        return Box::new(LexicalPicker);
+    };
+    match UnixStream::connect(&p) {
+        Ok(stream) => Box::new(SocketPicker {
+            path: p,
+            timeout: Duration::from_millis(5000),
+            mode: mode.to_string(),
+            conn: Some(stream),
+        }),
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound) => {
+            eprintln!("pertinax: picker socket unavailable ({e}); falling back to lexical-v1");
+            Box::new(LexicalPicker)
+        }
+        Err(_) => Box::new(SocketPicker::new(p, mode)),
     }
 }
 
@@ -285,6 +297,20 @@ mod tests {
         assert_eq!(connect_picker_at(None, "auto").name(), "lexical-v1");
         assert_eq!(connect_picker_at(Some(PathBuf::from("/nonexistent/picker.sock")), "auto").name(), "lexical-v1");
         assert!(SocketPicker::new(PathBuf::from("/nonexistent/p.sock"), "gte").pick("x", &[cand("e1", "x")]).is_err());
+    }
+
+    #[test]
+    fn stale_socket_falls_back_to_lexical() {
+        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("pertinax-wire-stale-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("picker.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        drop(listener);
+        assert!(sock.exists());
+        assert_eq!(connect_picker_at(Some(sock.clone()), "auto").name(), "lexical-v1");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
