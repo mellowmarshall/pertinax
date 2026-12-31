@@ -222,7 +222,7 @@ pub fn handle_popup(
         PopupKind::HumanGate { detail, .. } => PopupOutcome::Handoff(Reason::Challenge, detail),
         PopupKind::Unwanted { dismiss, .. } => {
             if let Some(btn) = dismiss {
-                let _ = desk.click_index(btn.index);
+                let _ = desk.click_index_once(btn.index);
             } else {
                 let _ = desk.dismiss_extension_popup(web_window_id);
             }
@@ -265,7 +265,7 @@ pub fn handle_popup(
                         Some(chosen.index)
                     };
                     if let Some(idx) = target_idx
-                        && desk.click_index(idx).is_ok()
+                        && desk.click_index_once(idx).is_ok()
                     {
                         return finish_clear_wait(
                             d,

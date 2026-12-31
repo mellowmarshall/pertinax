@@ -196,6 +196,9 @@ pub fn snapshot(d: &mut dyn Driver, tab: &str) -> Result<(Snapshot, String), Str
     if out.is_error {
         return Err(out.text);
     }
+    if crate::desktop::session_env::is_protected_ui_blocked(out.structured.as_ref()) {
+        return Err("extension popup blocked: tab.protected_ui.blocked=true".into());
+    }
     Ok((Snapshot::parse(&out.text), out.text))
 }
 
@@ -233,6 +236,9 @@ pub fn current_url_result(d: &mut dyn Driver, tab: &str) -> Result<String, Strin
     if out.is_error {
         return Err(out.text);
     }
+    if crate::desktop::session_env::is_protected_ui_blocked(out.structured.as_ref()) {
+        return Err("extension popup blocked: tab.protected_ui.blocked=true".into());
+    }
     out.structured
         .as_ref()
         .and_then(|s| s.get("value"))
@@ -245,11 +251,14 @@ pub fn current_url(d: &mut dyn Driver, tab: &str) -> Option<String> {
     current_url_result(d, tab).ok()
 }
 
-fn wait_until_url_ready_opts(d: &mut dyn Driver, tab: &str, max_ms: u64, stop_on_popup: bool) -> bool {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(max_ms);
-    let mut iters = 0u8;
+fn wait_until_url_ready_opts(
+    d: &mut dyn Driver,
+    tab: &str,
+    stop_on_popup: bool,
+    delays_ms: &[u64],
+) -> bool {
+    let mut idx = 0usize;
     loop {
-        iters = iters.saturating_add(1);
         match current_url_result(d, tab) {
             Ok(_) => return true,
             Err(e) if stop_on_popup && crate::desktop::session_env::is_extension_popup_err(&e) => {
@@ -257,22 +266,24 @@ fn wait_until_url_ready_opts(d: &mut dyn Driver, tab: &str, max_ms: u64, stop_on
             }
             Err(_) => {}
         }
-        if cfg!(test) {
-            if iters >= 3 {
-                return false;
-            }
-            continue;
-        }
-        if std::time::Instant::now() >= deadline {
+        let Some(&delay) = delays_ms.get(idx) else {
             return false;
+        };
+        idx += 1;
+        if delay > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(delay));
         }
-        std::thread::sleep(std::time::Duration::from_millis(40));
     }
 }
 
 #[cfg(test)]
-pub fn wait_until_url_ready_for_test(d: &mut dyn Driver, tab: &str, max_ms: u64, stop_on_popup: bool) -> bool {
-    wait_until_url_ready_opts(d, tab, max_ms, stop_on_popup)
+pub fn wait_until_url_ready_for_test(
+    d: &mut dyn Driver,
+    tab: &str,
+    stop_on_popup: bool,
+    delays_ms: &[u64],
+) -> bool {
+    wait_until_url_ready_opts(d, tab, stop_on_popup, delays_ms)
 }
 
 pub fn dismiss_extension_popup(
@@ -283,13 +294,14 @@ pub fn dismiss_extension_popup(
     foreground: bool,
 ) -> bool {
     let _ = press_key(d, tab, "Escape", 3_000, None);
-    if wait_until_url_ready_opts(d, tab, 250, true) {
+    if wait_until_url_ready_opts(d, tab, true, &[]) {
         return true;
     }
     if foreground && let Some(desk) = desktop {
         let _ = desk.dismiss_extension_popup(web_window_id);
         let _ = press_key(d, tab, "Escape", 3_000, None);
-        return wait_until_url_ready_opts(d, tab, 400, false);
+        let delays: &[u64] = if cfg!(test) { &[0] } else { &[120, 250] };
+        return wait_until_url_ready_opts(d, tab, false, delays);
     }
     false
 }

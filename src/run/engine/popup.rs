@@ -6,18 +6,23 @@ use crate::run::escalate::Reason;
 
 impl Engine<'_> {
     pub(super) fn try_handle_extension_popup(&mut self) -> login_popup::PopupOutcome {
-        // Use explicit plan_goal only; never let LLM-generated brain_summary trigger auto-select.
         let hint = self
             .plan_goal
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty());
+        let page_url = self.url.as_deref().or_else(|| {
+            self.last_known_url
+                .as_ref()
+                .filter(|(t, _)| t == &self.tab)
+                .map(|(_, u)| u.as_str())
+        });
         login_popup::handle_popup(
             self.driver,
             &self.tab,
             self.desktop.as_ref(),
             self.web_window_id,
-            self.url.as_deref(),
+            page_url,
             hint,
             self.foreground,
             self.overlay,
@@ -58,7 +63,6 @@ impl Engine<'_> {
                     return final_rb;
                 }
                 login_popup::PopupOutcome::CredentialSelected => {
-                    // Autofill may have filled, submitted, or navigated; force caller to re-observe.
                     let msg = "Password manager credential was selected; re-observe the page before repeating the action".to_string();
                     rb.ok = false;
                     rb.popup_handoff = Some((Reason::Contradicted, msg.clone()));
@@ -147,13 +151,19 @@ mod tests {
         let mut eng = Engine::new(&mut drv, &mut pk, &NoHint, None, Policy::builtin());
         eng.tab = "1".into();
         eng.url = Some("https://accounts.google.com/signin".into());
+        eng.last_known_url = Some(("1".into(), "https://accounts.google.com/signin".into()));
         eng.refresh_url();
-        assert_eq!(eng.url.as_deref(), Some("https://accounts.google.com/signin"));
+        assert_eq!(eng.url, None);
+        assert_eq!(
+            eng.last_known_url.as_ref().map(|(t, u)| (t.as_str(), u.as_str())),
+            Some(("1", "https://accounts.google.com/signin"))
+        );
 
         let mut drv2 = UrlStateDriver { url_err: "no tab with id 1", click_err: "", snap_err: "" };
         eng.driver = &mut drv2;
         eng.refresh_url();
         assert_eq!(eng.url, None);
+        assert_eq!(eng.last_known_url, None);
     }
 
     #[test]
@@ -182,5 +192,103 @@ mod tests {
         let h = eng.snapshot().unwrap_err();
         assert_eq!(h.reason, Reason::ConfirmRequired);
         assert_eq!(h.confirm_source, Some("extension_popup"));
+    }
+
+    #[test]
+    fn batch_final_observe_preserves_popup_handoff() {
+        struct BatchPopupDriver {
+            snaps: usize,
+        }
+        impl Driver for BatchPopupDriver {
+            fn call(&mut self, tool: &str, _args: Value, _t: u64) -> Result<ToolOutput, ClientError> {
+                match tool {
+                    "snapshot" => {
+                        self.snaps += 1;
+                        if self.snaps == 1 {
+                            Ok(ToolOutput {
+                                text: "- textbox \"First name\" [ref=e1]\n- textbox \"Last name\" [ref=e2]\n".into(),
+                                structured: None,
+                                is_error: false,
+                            })
+                        } else {
+                            Ok(ToolOutput {
+                                text: "Another extension's popup (a password manager) is covering the page".into(),
+                                structured: None,
+                                is_error: true,
+                            })
+                        }
+                    }
+                    "eval" => {
+                        if self.snaps >= 2 {
+                            Ok(ToolOutput {
+                                text: "Another extension's popup (a password manager) is covering the page".into(),
+                                structured: None,
+                                is_error: true,
+                            })
+                        } else {
+                            Ok(ToolOutput {
+                                text: String::new(),
+                                structured: Some(json!({"value": "https://example.com/signup"})),
+                                is_error: false,
+                            })
+                        }
+                    }
+                    "press" => Ok(ToolOutput {
+                        text: "Another extension's popup (a password manager) is covering the page".into(),
+                        structured: None,
+                        is_error: true,
+                    }),
+                    _ => Ok(ToolOutput {
+                        text: String::new(),
+                        structured: Some(json!({"ok": true, "url": "https://example.com/signup", "filled": ["e1"]})),
+                        is_error: false,
+                    }),
+                }
+            }
+        }
+        struct PickByName;
+        impl Picker for PickByName {
+            fn name(&self) -> String {
+                "name".into()
+            }
+            fn pick_batch(&mut self, queries: &[crate::pick::wire::BatchQuery], cands: &[Candidate]) -> Result<Vec<PickResponse>, String> {
+                Ok(queries
+                    .iter()
+                    .map(|q| {
+                        let (scores, logits): (Vec<f64>, Vec<f64>) = cands
+                            .iter()
+                            .map(|c| {
+                                if c.name.eq_ignore_ascii_case(&q.query) {
+                                    (0.99, 10.0)
+                                } else {
+                                    (0.01, -10.0)
+                                }
+                            })
+                            .unzip();
+                        PickResponse { scores, logits, model: "name".into(), ..PickResponse::default() }
+                    })
+                    .collect())
+            }
+            fn pick(&mut self, _q: &str, _c: &[Candidate]) -> Result<PickResponse, String> {
+                Err("unused".into())
+            }
+        }
+        let mut drv = BatchPopupDriver { snaps: 0 };
+        let mut pk = PickByName;
+        let mut eng = Engine::new(&mut drv, &mut pk, &NoHint, None, Policy::builtin());
+        eng.tab = "1".into();
+        eng.auto_accept = true;
+        eng.full_auto = true;
+        eng.foreground = false;
+        let steps: Vec<crate::grammar::step::Step> = serde_json::from_value(json!([
+            {"verb": "fill", "target": {"text": "First name"}, "value": "A"},
+            {"verb": "fill", "target": {"text": "Last name"}, "value": "B"}
+        ]))
+        .unwrap();
+        let reps = eng.run_web_batch(0, 0, &steps);
+        assert_eq!(reps.len(), 2);
+        assert_eq!(reps[0].outcome, Some(crate::dom::diff::Outcome::Changed));
+        assert_eq!(reps[1].outcome, None);
+        assert_eq!(reps[1].escalation.as_ref().map(|e| e.reason), Some(Reason::ConfirmRequired));
     }
 }

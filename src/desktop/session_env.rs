@@ -125,9 +125,17 @@ pub fn discover() -> SessionEnv {
     SessionEnv { xdg_runtime_dir, dbus_addr, wayland_display, display, xauthority, ydotool_socket }
 }
 
+pub fn is_protected_ui_blocked(structured: Option<&serde_json::Value>) -> bool {
+    let Some(s) = structured else { return false };
+    s.pointer("/tab/protected_ui/blocked").and_then(serde_json::Value::as_bool) == Some(true)
+        || s.pointer("/protected_ui/blocked").and_then(serde_json::Value::as_bool) == Some(true)
+}
+
 pub fn is_extension_popup_err(msg: &str) -> bool {
     let lower = msg.to_ascii_lowercase();
-    lower.contains("extension's popup") || (lower.contains("extension") && lower.contains("covering the page"))
+    lower.contains("extension's popup")
+        || (lower.contains("extension") && lower.contains("covering the page"))
+        || (lower.contains("protected_ui") && lower.contains("blocked"))
 }
 
 #[cfg(test)]

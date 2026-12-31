@@ -27,6 +27,7 @@ impl Engine<'_> {
             (Some(t), _, _) => {
                 self.tab = t.clone();
                 self.url = act::current_url(self.driver, t);
+                self.last_known_url = self.url.as_ref().map(|u| (t.clone(), u.clone()));
                 self.active_surface = surface::ActiveSurface::Web;
                 self.raise_web_window();
                 Ok(())
@@ -35,6 +36,7 @@ impl Engine<'_> {
                 let (tab, url) = self.open_and_raise_web(u)?;
                 self.tab = tab;
                 self.opened = true;
+                self.last_known_url = Some((self.tab.clone(), url.clone()));
                 self.url = Some(url);
                 self.active_surface = surface::ActiveSurface::Web;
                 Ok(())
@@ -59,11 +61,17 @@ impl Engine<'_> {
 
     pub(super) fn refresh_url(&mut self) {
         match act::current_url_result(self.driver, &self.tab) {
-            Ok(u) => self.url = Some(u),
-            Err(e) if crate::desktop::session_env::is_extension_popup_err(&e) => {
-                // Keep last known URL so domain-mismatch checks do not lose page_host.
+            Ok(u) => {
+                self.last_known_url = Some((self.tab.clone(), u.clone()));
+                self.url = Some(u);
             }
-            Err(_) => self.url = None,
+            Err(e) if crate::desktop::session_env::is_extension_popup_err(&e) => {
+                self.url = None;
+            }
+            Err(_) => {
+                self.url = None;
+                self.last_known_url = None;
+            }
         }
     }
 

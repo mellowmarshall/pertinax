@@ -234,7 +234,15 @@ impl Engine<'_> {
         }
 
         let mut out = Vec::new();
+        let mut pending_last: Option<ApprovedWeb> = None;
         for mut item in approved {
+            if let Some(prev) = pending_last.take() {
+                let prev_step = &steps[prev.pos];
+                out.push(self.finish_web_record(prev_step, prev.rep, &prev.ctx, None));
+                if let Some(t) = self.trail.as_mut() {
+                    t.set_active(trail_start + prev.pos, TrailState::Done);
+                }
+            }
             let step = &steps[item.pos];
             if self.overlay && !self.tab.is_empty() {
                 let mut batch_trail = trail_start + item.pos;
@@ -250,6 +258,7 @@ impl Engine<'_> {
                     ControlAction::Takeover(actions, after_url) => {
                         self.record_takeover(item.idx, step, &actions, after_url.as_deref());
                         if let Some(u) = &after_url {
+                            self.last_known_url = Some((self.tab.clone(), u.clone()));
                             self.url = Some(u.clone());
                         }
                         let detail = format_takeover_detail(&actions, after_url.as_deref());
@@ -304,6 +313,7 @@ impl Engine<'_> {
                 return out;
             }
             if let Some(u) = &rb.url {
+                self.last_known_url = Some((self.tab.clone(), u.clone()));
                 self.url = Some(u.clone());
             }
             if rb.url_changed && before_url.as_deref().and_then(origin) != self.url.as_deref().and_then(origin) && !self.click_nav_allowed(step.verb, before_url.as_deref(), self.url.as_deref()) {
@@ -320,14 +330,27 @@ impl Engine<'_> {
             item.rep.outcome = Some(Outcome::Changed);
             item.rep.readback = Some(rb);
             item.rep.latency_ms = step_t0.elapsed().as_millis() as u64;
-            out.push(self.finish_web_record(step, item.rep, &item.ctx, None));
-            if let Some(t) = self.trail.as_mut() {
-                t.set_active(trail_start + item.pos, TrailState::Done);
-            }
+            pending_last = Some(item);
         }
-        if !out.is_empty() {
+        if let Some(mut last) = pending_last.take() {
             let after_url = self.url.clone();
-            let _ = self.observe(&before, None, truncated, (before_url.as_deref(), after_url.as_deref()));
+            let last_step = &steps[last.pos];
+            if let Err(h) = self.observe(&before, None, truncated, (before_url.as_deref(), after_url.as_deref())) {
+                let detail = h.detail.clone().unwrap_or_else(|| h.reason.as_str().into());
+                if h.confirm_source == Some("extension_popup") {
+                    last.ctx.confirm_source = Some("extension_popup");
+                }
+                let secret = report::sensitive_value(last_step);
+                self.paint_escalation(trail_start + last.pos, h.reason, Some(&detail), Some(&last.ref_id), last.ctx.top_p, secret.as_deref());
+                last.rep.outcome = None;
+                last.rep.escalation = Some(self.web_halt_pkt(last.idx, last_step, h.reason, detail, &last.ctx, None));
+                out.push(self.finish_web_record(last_step, last.rep, &last.ctx, Some(h.reason)));
+                return out;
+            }
+            out.push(self.finish_web_record(last_step, last.rep, &last.ctx, None));
+            if let Some(t) = self.trail.as_mut() {
+                t.set_active(trail_start + last.pos, TrailState::Done);
+            }
             if self.overlay && !self.tab.is_empty() {
                 self.persist_trail();
                 self.paint_current_trail(None, None);

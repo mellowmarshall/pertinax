@@ -185,6 +185,11 @@ fn select_credential_respects_word_boundaries_negation_and_site_labels() {
     assert_eq!(select_credential(&elig_tagged, Some("open console with work account"), Some("https://example.com")).map(|a| a.index), Some(10));
     assert_eq!(select_credential(&elig_tagged, Some("do not use personal account"), Some("https://example.com")), None);
 
+    let unicode = [mk(10, "caf\u{00e9}"), mk(11, "tea")];
+    let elig_uni: Vec<&PopupAction> = unicode.iter().collect();
+    assert_eq!(select_credential(&elig_uni, Some("caf\u{00e9}x and \u{00e9}caf\u{00e9} then caf\u{00e9}"), Some("https://example.com")).map(|a| a.index), Some(10));
+    assert_eq!(select_credential(&elig_uni, Some("\u{00e9}caf\u{00e9}x"), Some("https://example.com")), None);
+
     let site_named = [mk(10, "github-prod"), mk(11, "github-staging")];
     let elig_site: Vec<&PopupAction> = site_named.iter().collect();
     assert_eq!(select_credential(&elig_site, Some("open github"), Some("https://github.com/login")), None);
@@ -251,8 +256,26 @@ fn wait_until_url_ready_stops_on_popup_and_retries_after_os_escape() {
     assert!(matches!(out, PopupOutcome::Handoff(Reason::ConfirmRequired, _)));
 
     let mut delayed = MockTab { eval_calls: 0, clear_on_call: Some(2), tab_closed: false };
-    assert!(act::wait_until_url_ready_for_test(&mut delayed, "1", 400, false));
+    assert!(act::wait_until_url_ready_for_test(&mut delayed, "1", false, &[0]));
     assert_eq!(delayed.eval_calls, 2);
+
+    let mut capped = MockTab { eval_calls: 0, clear_on_call: None, tab_closed: false };
+    assert!(!act::wait_until_url_ready_for_test(&mut capped, "1", false, &[0, 0]));
+    assert_eq!(capped.eval_calls, 3);
+
+    struct StructuredBlocked;
+    impl Driver for StructuredBlocked {
+        fn call(&mut self, _tool: &str, _args: serde_json::Value, _t: u64) -> Result<ToolOutput, ClientError> {
+            Ok(ToolOutput {
+                text: String::new(),
+                structured: Some(json!({"value": "https://example.com", "tab": {"protected_ui": {"blocked": true}}})),
+                is_error: false,
+            })
+        }
+    }
+    let blocked_err = act::current_url_result(&mut StructuredBlocked, "1").unwrap_err();
+    assert!(crate::desktop::session_env::is_extension_popup_err(&blocked_err));
+    assert!(act::snapshot(&mut StructuredBlocked, "1").unwrap_err().contains("protected_ui"));
 
     let mut closed = MockTab { eval_calls: 0, clear_on_call: None, tab_closed: true };
     assert!(matches!(wait_popup_cleared(&mut closed, "1"), Err(Some(_))));

@@ -356,8 +356,8 @@ pub fn eligible_credentials<'a>(
         .collect()
 }
 
-fn is_word_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '-')
 }
 
 fn is_negated_before(haystack: &str, pos: usize) -> bool {
@@ -374,17 +374,17 @@ fn contains_word_unnegated(haystack: &str, needle: &str) -> bool {
     if needle.is_empty() {
         return false;
     }
-    let hb = haystack.as_bytes();
     let mut start = 0;
     while let Some(rel) = haystack[start..].find(needle) {
         let pos = start + rel;
         let end = pos + needle.len();
-        let left_ok = pos == 0 || !is_word_byte(hb[pos - 1]);
-        let right_ok = end == hb.len() || !is_word_byte(hb[end]);
+        let left_ok = !haystack[..pos].chars().next_back().is_some_and(is_word_char);
+        let right_ok = !haystack[end..].chars().next().is_some_and(is_word_char);
         if left_ok && right_ok && !is_negated_before(haystack, pos) {
             return true;
         }
-        start = pos + 1;
+        let step = haystack[pos..].chars().next().map_or(1, char::len_utf8);
+        start = pos + step;
     }
     false
 }
