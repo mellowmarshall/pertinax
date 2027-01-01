@@ -4,12 +4,7 @@ use serde_json::{Value, json};
 impl Server {
     pub(super) fn web_overlay(&mut self, args: &Value) -> Result<Value, String> {
         let state = args["state"].as_str().unwrap_or("thinking");
-        if ![
-            "planning", "thinking", "active", "paused", "done", "failed", "confirm", "stopped",
-            "visual", "clear",
-        ]
-        .contains(&state)
-        {
+        if !crate::mcp::schema::OVERLAY_STATES.contains(&state) {
             return Err(format!("invalid state `{state}`"));
         }
         let tab = args["tab"]

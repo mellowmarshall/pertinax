@@ -1,0 +1,178 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+PAUSE_SVC="${PERTINAX_VOICE_PAUSE_SERVICE:-}"
+PICKER_SVC="${PERTINAX_VOICE_PICKER_SERVICE:-}"
+PICKER_SOCK="${PERTINAX_PICKER_SOCK:-${XDG_RUNTIME_DIR:-/tmp}/pertinax/picker.sock}"
+LLM_BIN="${PERTINAX_VOICE_LLM_BIN:-}"
+LLM_MODEL="${PERTINAX_VOICE_LLM_MODEL:-}"
+LLM_PORT="${PERTINAX_VOICE_LLM_PORT:-18082}"
+LLM_CTX="${PERTINAX_VOICE_LLM_CTX:-4096}"
+LLM_LOG_EXPLICIT="${PERTINAX_VOICE_LLM_LOG:-}"
+TMP_LOG_DIR=""
+if [ -n "$LLM_LOG_EXPLICIT" ]; then
+  LLM_LOG="$LLM_LOG_EXPLICIT"
+elif [ -n "${XDG_RUNTIME_DIR:-}" ]; then
+  LLM_LOG="${XDG_RUNTIME_DIR}/pertinax/voice-llm.log"
+else
+  TMP_LOG_DIR="$(mktemp -d "${TMPDIR:-/tmp}/pertinax-voice.XXXXXX")"
+  LLM_LOG="${TMP_LOG_DIR}/voice-llm.log"
+fi
+WAS_ACTIVE=0
+STARTED_PICKER=0
+LLM_PID=""
+PERTINAX_PID=""
+RESTORED=0
+
+wait_stopped() {
+  local svc="$1" i=0
+  while [ "$i" -lt 50 ] && systemctl --user is-active --quiet "$svc" 2>/dev/null; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+}
+
+stop_local_llm() {
+  if [ -n "$LLM_PID" ]; then
+    kill "$LLM_PID" >/dev/null 2>&1 || true
+    local i=0
+    while [ "$i" -lt 30 ] && kill -0 "$LLM_PID" >/dev/null 2>&1; do
+      sleep 0.1
+      i=$((i + 1))
+    done
+    if kill -0 "$LLM_PID" >/dev/null 2>&1; then
+      kill -9 "$LLM_PID" >/dev/null 2>&1 || true
+    fi
+    wait "$LLM_PID" >/dev/null 2>&1 || true
+    LLM_PID=""
+  fi
+}
+
+restore_services() {
+  if [ "$RESTORED" = 1 ]; then
+    return
+  fi
+  RESTORED=1
+  if [ "$STARTED_PICKER" = 1 ] && [ -n "$PICKER_SVC" ]; then
+    systemctl --user stop --no-block "$PICKER_SVC" >/dev/null 2>&1 || true
+  fi
+  stop_local_llm
+  if [ "$STARTED_PICKER" = 1 ] && [ -n "$PICKER_SVC" ]; then
+    wait_stopped "$PICKER_SVC"
+  fi
+  if [ "$WAS_ACTIVE" = 1 ] && [ -n "$PAUSE_SVC" ]; then
+    systemctl --user reset-failed "$PAUSE_SVC" >/dev/null 2>&1 || true
+    systemctl --user start --no-block "$PAUSE_SVC" >/dev/null 2>&1 || true
+  fi
+  if [ -n "$TMP_LOG_DIR" ] && [ -d "$TMP_LOG_DIR" ]; then
+    rm -rf "$TMP_LOG_DIR" >/dev/null 2>&1 || true
+  fi
+}
+
+forward_signal() {
+  local sig="$1"
+  if [ -n "$PERTINAX_PID" ] && kill -0 "$PERTINAX_PID" >/dev/null 2>&1; then
+    kill -TERM "$PERTINAX_PID" >/dev/null 2>&1 || true
+    wait "$PERTINAX_PID" >/dev/null 2>&1 || true
+    PERTINAX_PID=""
+  fi
+  restore_services
+  trap - EXIT INT TERM
+  if [ "$sig" = "INT" ]; then
+    exit 130
+  fi
+  exit 143
+}
+
+start_local_llm() {
+  if [ -n "$PICKER_SVC" ]; then
+    local i=0 ready=0
+    while [ "$i" -lt 600 ]; do
+      if [ -S "$PICKER_SOCK" ] && curl --unix-socket "$PICKER_SOCK" -sf --max-time 0.5 http://localhost/healthz >/dev/null 2>&1; then
+        ready=1
+        break
+      fi
+      if systemctl --user is-failed --quiet "$PICKER_SVC" 2>/dev/null; then
+        exit 0
+      fi
+      sleep 0.1
+      i=$((i + 1))
+    done
+    if [ "$ready" != 1 ]; then
+      exit 0
+    fi
+  fi
+  local log_dir
+  log_dir="$(dirname "$LLM_LOG")"
+  mkdir -p -m 700 "$log_dir"
+  if [ -L "$LLM_LOG" ]; then
+    exit 0
+  fi
+  local extra=()
+  if [ -n "${PERTINAX_VOICE_LLM_EXTRA_ARGS:-}" ]; then
+    read -r -a extra <<< "${PERTINAX_VOICE_LLM_EXTRA_ARGS}"
+  fi
+  exec env \
+    GPU_MAX_HW_QUEUES="${PERTINAX_VOICE_LLM_HW_QUEUES:-2}" \
+    HSA_ENABLE_SDMA="${PERTINAX_VOICE_LLM_SDMA:-1}" \
+    "$LLM_BIN" \
+    -m "$LLM_MODEL" \
+    --host 127.0.0.1 \
+    --port "$LLM_PORT" \
+    -ngl 99 \
+    -c "$LLM_CTX" \
+    -np 1 \
+    -sps 0.1 \
+    -fa on \
+    --cache-type-k "${PERTINAX_VOICE_LLM_CTK:-q8_0}" \
+    --cache-type-v "${PERTINAX_VOICE_LLM_CTV:-q8_0}" \
+    --no-reasoning-preserve \
+    --no-webui \
+    "${extra[@]}" \
+    >"$LLM_LOG" 2>&1
+}
+
+trap restore_services EXIT
+trap 'forward_signal INT' INT
+trap 'forward_signal TERM' TERM
+
+if [ -n "$PAUSE_SVC" ] && systemctl --user is-active --quiet "$PAUSE_SVC" 2>/dev/null; then
+  WAS_ACTIVE=1
+  systemctl --user stop "$PAUSE_SVC"
+  wait_stopped "$PAUSE_SVC"
+fi
+
+if [ -n "$PICKER_SVC" ] && ! systemctl --user is-active --quiet "$PICKER_SVC" 2>/dev/null; then
+  systemctl --user reset-failed "$PICKER_SVC" >/dev/null 2>&1 || true
+  if systemctl --user start --no-block "$PICKER_SVC" >/dev/null 2>&1; then
+    STARTED_PICKER=1
+  fi
+fi
+
+if [ -n "$LLM_BIN" ] && [ -x "$LLM_BIN" ] && [ -n "$LLM_MODEL" ] && [ -f "$LLM_MODEL" ]; then
+  if [ -z "${PERTINAX_VOICE_FALLBACK_URL:-}" ]; then
+    export PERTINAX_VOICE_FALLBACK_URL="http://127.0.0.1:${LLM_PORT}/v1/chat/completions"
+  fi
+  if ! (exec 3<>"/dev/tcp/127.0.0.1/${LLM_PORT}") 2>/dev/null; then
+    start_local_llm &
+    LLM_PID="$!"
+  fi
+fi
+
+PERTINAX_BIN="${PERTINAX_BIN:-}"
+if [ -z "$PERTINAX_BIN" ]; then
+  if [ -x "$HERE/../target/release/pertinax" ]; then
+    PERTINAX_BIN="$HERE/../target/release/pertinax"
+  else
+    PERTINAX_BIN="pertinax"
+  fi
+fi
+
+export PERTINAX_VOICE_STT_BIN="${PERTINAX_VOICE_STT_BIN:-$HERE/voice_stt.py}"
+rc=0
+"$PERTINAX_BIN" voice "$@" <&0 &
+PERTINAX_PID="$!"
+wait "$PERTINAX_PID" || rc=$?
+PERTINAX_PID=""
+exit "$rc"

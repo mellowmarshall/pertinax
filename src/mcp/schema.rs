@@ -2,6 +2,20 @@ use serde_json::{Value, json};
 
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
 
+pub const OVERLAY_STATES: &[&str] = &[
+    "planning",
+    "thinking",
+    "active",
+    "listening",
+    "paused",
+    "done",
+    "failed",
+    "confirm",
+    "stopped",
+    "visual",
+    "clear",
+];
+
 pub const SERVER_INSTRUCTIONS: &str = "Use Pertinax (local GPU picker) in batched plans: (1) default to background mode (foreground=false, DOM input) so you do not interrupt the user's mouse, keyboard, or active window — pass foreground=true only when the user wants visible control of their active browser; (2) pass goal/tasks on the first computer_run call (no separate planning turn needed) and batch {text, role?, within?} query steps per call (use snapshot refs like \"e12\" only after an escalation); (3) computer_observe automatically reuses one background tab across sequential URLs and Pertinax closes tabs it opened when the MCP session exits — pass include_snapshot=false for compact read-only page_text without ARIA bloat; (4) never close user-shared tabs unless asked; call web_overlay(state=\"done\") only when the visible panel is active.";
 
 fn target_schema() -> Value {
@@ -110,7 +124,7 @@ pub fn tools() -> Value {
             "description": "Update the docked overlay panel status, objective, top-level tasks, active task, completed tasks, and live thinking text. Declare tasks once at state=\"planning\"; pass task on computer_run calls so steps nest as subtasks; pass state=\"done\" (or done_tasks) when complete. When state=\"paused\", waits for user Resume, Steer, or Stop (up to timeout_ms, default 50000ms) and returns resumed, optional user_steer, and url.",
             "inputSchema": {"type": "object", "properties": {
                 "tab": {"type": "string", "description": "Optional browse tab id (not required when native panel is active)"},
-                "state": {"type": "string", "enum": ["planning", "thinking", "active", "paused", "done", "failed", "confirm", "stopped", "visual", "clear"], "default": "thinking"},
+                "state": {"type": "string", "enum": OVERLAY_STATES, "default": "thinking"},
                 "text": {"type": "string", "description": "Live LLM thinking/output text shown in the panel"},
                 "step": {"type": "string", "description": "Optional active step label"},
                 "goal": {"type": "string", "description": "Optional objective text shown at the top of the panel"},
@@ -151,6 +165,7 @@ mod tests {
         }
         let ov = arr.as_array().unwrap().iter().find(|t| t["name"] == "web_overlay").unwrap();
         assert!(ov["inputSchema"]["properties"]["state"]["enum"].as_array().unwrap().iter().any(|v| v == "planning"));
+        assert!(ov["inputSchema"]["properties"]["state"]["enum"].as_array().unwrap().iter().any(|v| v == "listening"));
         assert!(ov["inputSchema"]["properties"].get("goal").is_some());
         assert!(ov["inputSchema"]["properties"].get("upcoming").is_some());
         assert!(ov["inputSchema"].get("required").is_none());

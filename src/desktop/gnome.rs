@@ -1,4 +1,4 @@
-use super::atspi_parse::{AtspiNode, parse_tree_markdown, parse_tree_nodes};
+use super::atspi_parse::{AtspiNode, parse_tree_markdown_with_coords, parse_tree_nodes};
 use crate::browse::client::{tool_output, tool_path};
 use crate::dom::candidates::Candidate;
 use crate::stdio_rpc::{RpcChild, strip_secrets};
@@ -38,6 +38,7 @@ pub struct DesktopSnapshot {
     pub window: DesktopWindow,
     pub snapshot_id: String,
     pub candidates: Vec<Candidate>,
+    pub coords: Vec<Option<(i64, i64)>>,
     pub truncated: bool,
 }
 
@@ -238,11 +239,12 @@ impl GnomeDesktop {
 
     pub fn snapshot_window(&self, win: &DesktopWindow) -> Result<DesktopSnapshot, String> {
         let tree_md = self.raw_atspi_tree(win)?;
-        let candidates = parse_tree_markdown(&tree_md);
+        let (candidates, coords): (Vec<_>, Vec<_>) = parse_tree_markdown_with_coords(&tree_md).into_iter().unzip();
         Ok(DesktopSnapshot {
             window: win.clone(),
             snapshot_id: format!("g-{}", win.window_id),
             candidates,
+            coords,
             truncated: false,
         })
     }
