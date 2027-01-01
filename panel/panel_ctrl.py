@@ -341,6 +341,27 @@ def apply_state_cmd(panel: Any, cmd: Any, req: dict[str, Any]) -> dict[str, Any]
             panel.paused = panel.auto_paused = False
             panel.clear_confirm_prompt()
             panel.tree.clear_paused(req.get("llm_text"))
+    elif cmd == "pause":
+        if not panel.stopped:
+            panel.paused = True
+            panel.auto_paused = False
+            if req.get("llm_text"):
+                panel.tree.llm_text = str(req.get("llm_text"))
+    elif cmd == "stop":
+        panel.do_stop()
+        return {"ok": True}
+    elif cmd == "steer":
+        text = str(req.get("text") or "").strip()
+        if not text:
+            return {"ok": False, "error": "steer text required"}
+        if not panel.stopped:
+            panel.steer = text
+            panel.clear_confirm_prompt()
+            panel.paused = panel.auto_paused = False
+            panel.tree.clear_paused(f"Steering: {text[:120]}")
+    elif cmd == "confirm_decision":
+        if panel.confirm_pending:
+            panel.decide_confirm(req.get("allow") is True)
     elif cmd == "clear_ctrl":
         req_sid = str(req.get("session_id") or "").strip()
         if panel.stopped and (not req_sid or req_sid == panel.session_id):

@@ -3,7 +3,7 @@ mod observe;
 mod reexec;
 pub mod schema;
 pub mod server;
-mod signal;
+pub mod signal;
 mod watch;
 
 pub use reexec::take_replay_line;

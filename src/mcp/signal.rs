@@ -10,7 +10,7 @@ extern "C" fn on_term_signal(_: libc::c_int) {
 }
 
 #[cfg(unix)]
-pub(super) fn install_term_handlers() {
+pub(crate) fn install_term_handlers() {
     if cfg!(test) {
         return;
     }
@@ -25,9 +25,9 @@ pub(super) fn install_term_handlers() {
 }
 
 #[cfg(not(unix))]
-pub(super) fn install_term_handlers() {}
+pub(crate) fn install_term_handlers() {}
 
-pub(super) fn term_requested() -> bool {
+pub(crate) fn term_requested() -> bool {
     #[cfg(unix)]
     {
         TERM_REQUESTED.load(Ordering::SeqCst)

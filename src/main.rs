@@ -16,6 +16,7 @@ mod run;
 mod safety;
 mod stdio_rpc;
 mod visual;
+mod voice;
 
 use args::{Args, print_json};
 use browse::act;
@@ -32,8 +33,9 @@ const USAGE: &str = "usage:
   pertinax mcp
   pertinax snapshot <url> [--query TEXT] [--verb VERB] [--within TEXT]
   pertinax run <plan.toml|plan.json> [--auto-accept] [--allow ORIGIN]... [--keep-tab] [--retries N] [--overlay] [--foreground] [--brain-summary TEXT] [--overlay-hold MS]
-  pertinax overlay [tab] [--state planning|thinking|active|paused|done|confirm|stopped|clear] [--text TEXT] [--step LABEL]
+  pertinax overlay [tab] [--state planning|thinking|active|listening|paused|done|confirm|stopped|visual|clear] [--text TEXT] [--step LABEL]
   pertinax overlay --open <url> [--foreground] [--state planning] [--text TEXT] [--step LABEL]
+  pertinax voice [--stdin | --once TEXT] [--no-panel] [--background] [--close-owned] [--allow ORIGIN]... [--fallback-url URL] [--fallback-cmd CMD] [--stt-bin PATH] [--stt-lib PATH] [--stt-model PATH] [--threads N] [--silence-ms MS]
   pertinax bench <url> [--iterations N] [--query TEXT]
   pertinax bench-suite --dir DIR [--shadow] [--auto-accept] [--lexical]
   pertinax visual-check
@@ -147,8 +149,8 @@ fn cmd_run(a: &Args) -> Result<ExitCode, String> {
 
 fn cmd_overlay(a: &Args) -> Result<(), String> {
     let state = a.get("state").unwrap_or("thinking");
-    if !["planning", "thinking", "active", "paused", "done", "confirm", "stopped", "clear", "visual"].contains(&state) {
-        return Err(format!("invalid --state `{state}`; use planning, thinking, active, paused, done, confirm, stopped, visual, or clear"));
+    if !mcp::schema::OVERLAY_STATES.contains(&state) {
+        return Err(format!("invalid --state `{state}`; use {}", mcp::schema::OVERLAY_STATES.join(", ")));
     }
     if a.get("open").is_none() && browse::overlay::panel::enabled() {
         let ok = if state == "clear" {
@@ -228,6 +230,7 @@ fn main() -> ExitCode {
         "snapshot" => cmd_snapshot(&a).map(|_| ExitCode::SUCCESS),
         "run" => cmd_run(&a),
         "overlay" => cmd_overlay(&a).map(|_| ExitCode::SUCCESS),
+        "voice" => voice::cli(&a),
         "bench" => cmd_bench(&a).map(|_| ExitCode::SUCCESS),
         "bench-suite" => bench_suite::cli(&a),
         "visual-check" => cmd_visual_check(),
