@@ -15,6 +15,7 @@ STOP_ALLOWED_STATES = (
     "planning",
     "working",
     "visual",
+    "listening",
     "thinking",
     "retrying",
     "idle",
@@ -32,6 +33,7 @@ STATE_SPEC: dict[str, dict[str, Any]] = {
     "planning":    {"header": "Planning",               "pill": "Planning",     "glyph": "work",    "motion": "ds-spin",  "ink": "blue",   "primary": None,           "ell": False},
     "working":     {"header": "Working",                "pill": "Working",      "glyph": "work",    "motion": "ds-spin",  "ink": "blue",   "primary": None,           "ell": False},
     "visual":      {"header": "Looking at the screen",  "pill": "Looking",      "glyph": "look",    "motion": "ds-pulse", "ink": "blue",   "primary": None,           "ell": False},
+    "listening":   {"header": "Listening",              "pill": "Listening",    "glyph": "active",  "motion": "ds-pulse", "ink": "green",  "primary": None,           "ell": False},
     "thinking":    {"header": "Thinking",               "pill": "Thinking",     "glyph": "work",    "motion": "ds-spin",  "ink": "yellow", "primary": None,           "ell": True},
     "retrying":    {"header": "Retrying",               "pill": "Retrying",     "glyph": "retry",   "motion": "ds-spin",  "ink": "yellow", "primary": None,           "ell": False},
     "idle":        {"header": "Waiting for assistant",  "pill": "Waiting",      "glyph": "pending", "motion": "",         "ink": "grey",   "primary": None,           "ell": False},
@@ -143,6 +145,9 @@ def slot_page_and_text(panel: Any, eff: str, now: float | None = None) -> tuple[
     if eff == "needs_input":
         msg = (tree.llm_text or "").strip() or "Input needed"
         return ("text", msg, "Answer the assistant in the chat")
+    if eff == "listening":
+        msg = (tree.llm_text or "").strip() or "Say a command"
+        return ("text", msg, "")
     if eff == "paused":
         msg = (tree.llm_text or "").strip() or "Paused"
         return ("text", msg, "Act on the page, steer, or resume")

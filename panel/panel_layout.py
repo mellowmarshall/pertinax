@@ -175,6 +175,8 @@ def should_auto_quit(
         return done_elapsed >= DONE_HOLD_SEC and not hovering
     if not owner_alive:
         return True
+    if status == "listening":
+        return False
     if not paused and idle_sec >= 600.0:
         return True
     return False

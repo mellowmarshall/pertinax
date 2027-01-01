@@ -268,7 +268,7 @@ mod control;
 mod dom_fallback;
 mod execute;
 mod popup;
-mod recover;
+pub(crate) mod recover;
 mod scope;
 mod session;
 mod settle;

@@ -95,7 +95,7 @@ tooltip decoration, tooltip box {
 .ds-pill-thinking, .ds-pill-retrying { color: @ds-yellow; }
 .ds-pill-paused, .ds-pill-takeover { color: @ds-violet; }
 .ds-pill-approve, .ds-pill-needs_input, .ds-pill-confirm, .ds-pill-step_failed, .ds-pill-failed, .ds-pill-stopped { color: @ds-coral; }
-.ds-pill-done { color: @ds-green; }
+.ds-pill-done, .ds-pill-listening { color: @ds-green; }
 .ds-pill-idle, .ds-pill-offline { color: @ds-ink-3; }
 
 .ds-glyph {
@@ -363,7 +363,7 @@ tooltip decoration, tooltip box {
     min-height: 18px;
     color: @ds-ink-3;
 }
-.ds-badge-done { color: @ds-green; }
+.ds-badge-done, .ds-badge-listening { color: @ds-green; }
 .ds-badge-inferred { color: @ds-ink-3; }
 .ds-badge-active, .ds-badge-working, .ds-badge-planning, .ds-badge-visual { color: @ds-blue; }
 .ds-badge-thinking, .ds-badge-retrying { color: @ds-yellow; }
@@ -425,7 +425,7 @@ tooltip decoration, tooltip box {
     background-color: transparent;
 }
 .ds-sub-done { color: @ds-ink-2; }
-.ds-sub-active, .ds-sub-working, .ds-sub-planning, .ds-sub-visual { color: @ds-ink-1; }
+.ds-sub-active, .ds-sub-working, .ds-sub-planning, .ds-sub-visual, .ds-sub-listening { color: @ds-ink-1; }
 .ds-sub-thinking, .ds-sub-retrying { color: @ds-ink-1; }
 .ds-sub-paused, .ds-sub-takeover { color: @ds-ink-2; }
 .ds-sub-failed, .ds-sub-confirm, .ds-sub-stopped { color: @ds-coral; }
@@ -436,7 +436,7 @@ tooltip decoration, tooltip box {
     min-height: 14px;
     color: @ds-ink-3;
 }
-.ds-sub-glyph-done { color: @ds-green; }
+.ds-sub-glyph-done, .ds-sub-glyph-listening { color: @ds-green; }
 .ds-sub-glyph-active, .ds-sub-glyph-working, .ds-sub-glyph-planning, .ds-sub-glyph-visual { color: @ds-blue; }
 .ds-sub-glyph-thinking, .ds-sub-glyph-retrying { color: @ds-yellow; }
 .ds-sub-glyph-paused, .ds-sub-glyph-takeover, .ds-sub-glyph-you { color: @ds-violet; }

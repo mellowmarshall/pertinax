@@ -18,6 +18,7 @@ STATE_META = {
     "running":     ("#7DB8FF", "Working",                False),
     "active":      ("#7DB8FF", "Working",                False),
     "visual":      ("#7DB8FF", "Looking at the screen",  False),
+    "listening":   ("#6FD9A4", "Listening",              False),
     "thinking":    ("#F2C94C", "Thinking",               True),
     "retrying":    ("#F2C94C", "Retrying",               False),
     "idle":        ("#98A2B3", "Waiting for assistant",  False),

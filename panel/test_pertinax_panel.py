@@ -1200,6 +1200,42 @@ class TestPertinaxPanel(unittest.TestCase):
         sv._on_vbar_release()
         self.assertFalse(sv._scrollbar_dragging)
 
+    def test_listening_state_and_inbound_panel_controls(self):
+        import types
+        import panel_ctrl
+        import panel_state
+
+        self.assertIn("listening", panel_state.STATE_SPEC)
+        self.assertIn("listening", panel_state.STOP_ALLOWED_STATES)
+        self.assertFalse(pt.should_auto_quit("listening", 900.0, True, False, False))
+        self.assertTrue(pt.should_auto_quit("listening", 1.0, False, False, False))
+
+        stopped_called = []
+        decided = []
+        fake = types.SimpleNamespace(
+            stopped=False,
+            paused=False,
+            auto_paused=False,
+            steer=None,
+            steer_open=False,
+            confirm_pending=True,
+            tree=TaskTree(),
+            clear_confirm_prompt=lambda: setattr(fake, "confirm_pending", False),
+            do_stop=lambda: (stopped_called.append(True), setattr(fake, "stopped", True)),
+            decide_confirm=lambda allow: decided.append(allow),
+        )
+        self.assertIsNone(panel_ctrl.apply_state_cmd(fake, "pause", {"llm_text": "Paused by voice"}))
+        self.assertTrue(fake.paused)
+        self.assertIsNone(panel_ctrl.apply_state_cmd(fake, "steer", {"text": "click second"}))
+        self.assertEqual(fake.steer, "click second")
+        self.assertFalse(fake.paused)
+        fake.confirm_pending = True
+        self.assertIsNone(panel_ctrl.apply_state_cmd(fake, "confirm_decision", {"allow": "false"}))
+        self.assertIsNone(panel_ctrl.apply_state_cmd(fake, "confirm_decision", {"allow": True}))
+        self.assertEqual(decided, [False, True])
+        self.assertEqual(panel_ctrl.apply_state_cmd(fake, "stop", {}), {"ok": True})
+        self.assertEqual(stopped_called, [True])
+
 
 if __name__ == "__main__":
     unittest.main()

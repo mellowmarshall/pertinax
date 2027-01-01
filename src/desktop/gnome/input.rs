@@ -41,10 +41,22 @@ impl GnomeDesktop {
         y: i64,
         bounds: Option<(i64, i64, i64, i64)>,
     ) -> Result<Value, String> {
+        self.click_point_opts(window_id, x, y, "left", 1, bounds)
+    }
+
+    pub fn click_point_opts(
+        &self,
+        window_id: Option<u64>,
+        x: i64,
+        y: i64,
+        button: &str,
+        count: u32,
+        bounds: Option<(i64, i64, i64, i64)>,
+    ) -> Result<Value, String> {
         let (ax1, ay1) = clamp_to_bounds(x - 32, y - 12, bounds);
         let (ax2, ay2) = clamp_to_bounds(x - 10, y - 4, bounds);
         let (tx, ty) = clamp_to_bounds(x, y, bounds);
-        let mut click_args = json!({"x": tx, "y": ty, "coord_space": "logical", "button": "left", "count": 1});
+        let mut click_args = json!({"x": tx, "y": ty, "coord_space": "logical", "button": button, "count": count.max(1)});
         if let Some(wid) = window_id {
             click_args["window_id"] = json!(wid);
         }
@@ -61,6 +73,19 @@ impl GnomeDesktop {
             json!({"tool": "click", "args": click_args}),
         ]);
         self.call("run_steps", json!({"steps": steps, "stop_on_error": true}), CALL_TIMEOUT)
+    }
+
+    pub fn type_focused(&self, window_id: Option<u64>, text: &str) -> Result<Value, String> {
+        let is_simple_ascii = text.len() <= 80 && text.chars().all(|c| c.is_ascii() && !c.is_control());
+        let (tool, mut args) = if is_simple_ascii {
+            ("type_text", json!({"text": text, "delay_ms": 2}))
+        } else {
+            ("paste_text", json!({"text": text, "restore_clipboard": true}))
+        };
+        if let Some(wid) = window_id {
+            args["window_id"] = json!(wid);
+        }
+        self.call(tool, args, CALL_TIMEOUT)
     }
 
     pub fn move_cursor_smooth(
