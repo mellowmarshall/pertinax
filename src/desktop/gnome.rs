@@ -40,6 +40,35 @@ pub struct DesktopSnapshot {
     pub candidates: Vec<Candidate>,
     pub coords: Vec<Option<(i64, i64)>>,
     pub truncated: bool,
+    pub raw_element_count: u64,
+    pub null_children: u64,
+}
+
+impl DesktopSnapshot {
+    pub fn empty_tree_reason(&self) -> &'static str {
+        if self.candidates.is_empty() && self.null_children > 0 {
+            "AT-SPI tree inactive (returned null children) — relaunch with --force-renderer-accessibility if Chromium/Electron"
+        } else if self.candidates.is_empty() && self.raw_element_count > 0 {
+            "AT-SPI tree exposed raw nodes but zero actionable candidates — relaunch with --force-renderer-accessibility if Chromium/Electron"
+        } else {
+            "no AT-SPI candidates"
+        }
+    }
+}
+
+struct RawAtspiTree {
+    tree_markdown: String,
+    element_count: u64,
+    null_children: u64,
+}
+
+fn parse_raw_atspi(v: &Value) -> RawAtspiTree {
+    let atspi = &v["atspi"];
+    RawAtspiTree {
+        tree_markdown: atspi["tree_markdown"].as_str().unwrap_or_default().to_string(),
+        element_count: atspi["element_count"].as_u64().unwrap_or(0),
+        null_children: atspi["null_children"].as_u64().unwrap_or(0),
+    }
 }
 
 #[derive(Clone)]
@@ -219,7 +248,7 @@ impl GnomeDesktop {
         Err(format!("launched `{name}` but no matching window appeared"))
     }
 
-    fn raw_atspi_tree(&self, win: &DesktopWindow) -> Result<String, String> {
+    fn raw_atspi_tree(&self, win: &DesktopWindow) -> Result<RawAtspiTree, String> {
         let v = self.call(
             "get_window_state",
             json!({
@@ -230,22 +259,24 @@ impl GnomeDesktop {
             }),
             CALL_TIMEOUT,
         )?;
-        Ok(v["atspi"]["tree_markdown"].as_str().unwrap_or_default().to_string())
+        Ok(parse_raw_atspi(&v))
     }
 
     pub fn snapshot_popup_nodes(&self, win: &DesktopWindow) -> Result<Vec<AtspiNode>, String> {
-        Ok(parse_tree_nodes(&self.raw_atspi_tree(win)?))
+        Ok(parse_tree_nodes(&self.raw_atspi_tree(win)?.tree_markdown))
     }
 
     pub fn snapshot_window(&self, win: &DesktopWindow) -> Result<DesktopSnapshot, String> {
-        let tree_md = self.raw_atspi_tree(win)?;
-        let (candidates, coords): (Vec<_>, Vec<_>) = parse_tree_markdown_with_coords(&tree_md).into_iter().unzip();
+        let raw = self.raw_atspi_tree(win)?;
+        let (candidates, coords): (Vec<_>, Vec<_>) = parse_tree_markdown_with_coords(&raw.tree_markdown).into_iter().unzip();
         Ok(DesktopSnapshot {
             window: win.clone(),
             snapshot_id: format!("g-{}", win.window_id),
             candidates,
             coords,
             truncated: false,
+            raw_element_count: raw.element_count,
+            null_children: raw.null_children,
         })
     }
 }

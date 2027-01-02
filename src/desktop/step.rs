@@ -247,7 +247,7 @@ pub fn run_desktop_step<'v, 't>(
                     rep.outcome = Some(Outcome::Changed);
                     return finish_step(exec, step, t0, &origin, &tab_label, mode, rep, ctx, None, None, None);
                 }
-                return finish_step(exec, step, t0, &origin, &tab_label, mode, rep, ctx, Some(Reason::NoCandidate), Some("no AT-SPI candidates".into()), None);
+                return finish_step(exec, step, t0, &origin, &tab_label, mode, rep, ctx, Some(Reason::NoCandidate), Some(before.empty_tree_reason().into()), None);
             }
             let pq = picker_query(text, within.as_deref());
             let pt0 = Instant::now();

@@ -271,7 +271,7 @@ mod tests {
     [4] push button \"OK\" actions=['click'] @(280,280) path=[0,2]
 ";
         let (candidates, coords): (Vec<_>, Vec<_>) = parse_tree_markdown_with_coords(tree).into_iter().unzip();
-        let snap = DesktopSnapshot { window: sample_win(), snapshot_id: "g-2".into(), candidates, coords, truncated: false };
+        let snap = DesktopSnapshot { window: sample_win(), snapshot_id: "g-2".into(), candidates, coords, truncated: false, raw_element_count: 0, null_children: 0 };
         let out = enrich_desktop_candidates(&snap, vec![json!({"id": "4", "role": "button", "name": "OK"})], "user_rejected_choices");
         assert_eq!(out.len(), 2);
         assert_eq!(out[0]["rejected"], json!(true));
@@ -294,7 +294,7 @@ mod tests {
         tree.push_str("    [40] table cell \"A1\" path=[0,20]\n");
         tree.push_str("    [41] spin button \"0\" path=[0,21]\n");
         let (candidates, coords): (Vec<_>, Vec<_>) = parse_tree_markdown_with_coords(&tree).into_iter().unzip();
-        let snap = DesktopSnapshot { window: sample_win(), snapshot_id: "g-2".into(), candidates, coords, truncated: false };
+        let snap = DesktopSnapshot { window: sample_win(), snapshot_id: "g-2".into(), candidates, coords, truncated: false, raw_element_count: 0, null_children: 0 };
         let out = enrich_desktop_candidates(&snap, Vec::new(), "no_candidate");
         assert_eq!(out.len(), MAX_FALLBACK_CANDS);
         assert_eq!(out[0]["id"], json!("40"));

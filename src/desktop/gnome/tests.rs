@@ -121,3 +121,84 @@ fn atspi_parser_preserves_password_gate_prevents_label_steal_and_resists_tail_hi
     assert_eq!(find("11").0.role, "row");
     assert_eq!(find("12").0.role, "cell");
 }
+
+#[test]
+fn empty_tree_reason_distinguishes_stub_trees_from_empty_results() {
+    let win = DesktopWindow {
+        pid: 1,
+        window_id: 2,
+        app_name: "ExampleApp".into(),
+        wm_class: "com.example.App".into(),
+        title: "ExampleApp".into(),
+        x: 0,
+        y: 0,
+        w: 800,
+        h: 600,
+        focused: true,
+        minimized: false,
+    };
+    let raw_stub = parse_raw_atspi(&json!({
+        "atspi": {
+            "tree_markdown": "[0] application \"example-app\"\n  [1] frame \"ExampleApp\"",
+            "element_count": 2,
+            "null_children": 1
+        }
+    }));
+    assert_eq!(raw_stub.element_count, 2);
+    assert_eq!(raw_stub.null_children, 1);
+    let (stub_cands, stub_coords): (Vec<_>, Vec<_>) = parse_tree_markdown_with_coords(&raw_stub.tree_markdown).into_iter().unzip();
+    assert!(stub_cands.is_empty());
+    let snap_null = DesktopSnapshot {
+        window: win.clone(),
+        snapshot_id: "g-2".into(),
+        candidates: stub_cands,
+        coords: stub_coords,
+        truncated: false,
+        raw_element_count: raw_stub.element_count,
+        null_children: raw_stub.null_children,
+    };
+    assert!(snap_null.empty_tree_reason().contains("null children"));
+    assert!(snap_null.empty_tree_reason().contains("if Chromium/Electron"));
+    let snap_raw_only = DesktopSnapshot { raw_element_count: 2, null_children: 0, ..snap_null.clone() };
+    assert!(snap_raw_only.empty_tree_reason().contains("zero actionable candidates"));
+    assert!(snap_raw_only.empty_tree_reason().contains("if Chromium/Electron"));
+    let snap_empty = DesktopSnapshot { raw_element_count: 0, null_children: 0, ..snap_null };
+    assert_eq!(snap_empty.empty_tree_reason(), "no AT-SPI candidates");
+
+    let (non_empty_cands, non_empty_coords): (Vec<_>, Vec<_>) = parse_tree_markdown_with_coords(
+        "[0] application \"example-app\"\n  [1] push button \"OK\" actions=['click'] path=[0,0]\n",
+    )
+    .into_iter()
+    .unzip();
+    assert_eq!(non_empty_cands.len(), 1);
+    let snap_populated = DesktopSnapshot {
+        window: win,
+        snapshot_id: "g-2".into(),
+        candidates: non_empty_cands,
+        coords: non_empty_coords,
+        truncated: false,
+        raw_element_count: 2,
+        null_children: 1,
+    };
+    assert_eq!(snap_populated.empty_tree_reason(), "no AT-SPI candidates");
+
+    let legacy_no_null = parse_raw_atspi(&json!({
+        "atspi": {
+            "tree_markdown": "[0] frame \"ExampleApp\"",
+            "element_count": 1
+        }
+    }));
+    assert_eq!(legacy_no_null.element_count, 1);
+    assert_eq!(legacy_no_null.null_children, 0);
+    let legacy_no_count = parse_raw_atspi(&json!({
+        "atspi": {
+            "tree_markdown": "[0] frame \"ExampleApp\""
+        }
+    }));
+    assert_eq!(legacy_no_count.element_count, 0);
+    assert_eq!(legacy_no_count.null_children, 0);
+    let legacy_missing = parse_raw_atspi(&json!({}));
+    assert!(legacy_missing.tree_markdown.is_empty());
+    assert_eq!(legacy_missing.element_count, 0);
+    assert_eq!(legacy_missing.null_children, 0);
+}
