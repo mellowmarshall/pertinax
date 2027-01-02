@@ -431,5 +431,116 @@ class TestRealSetBundle(unittest.TestCase):
                 p.requires_grad_(value)
 
 
+class TestAutoDeviceAndCpuInt8(unittest.TestCase):
+    def test_rocm_desktop_available_checks_env_and_blocks_when_kfd_busy_without_touching_cuda(self):
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": "0", "HIP_VISIBLE_DEVICES": "0", "ROCR_VISIBLE_DEVICES": "0"}))
+            stack.enter_context(mock.patch.object(torch.version, "hip", "6.4"))
+            env_chk = stack.enter_context(mock.patch.object(guard, "check_rocm_env", side_effect=RuntimeError("bad rocm env")))
+            cuda_avail = stack.enter_context(mock.patch.object(torch.cuda, "is_available", side_effect=AssertionError))
+            ok, reason = guard.rocm_desktop_available()
+            self.assertFalse(ok)
+            self.assertIn("bad rocm env", reason)
+            env_chk.assert_called_once()
+            cuda_avail.assert_not_called()
+
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": "0", "HIP_VISIBLE_DEVICES": "0", "ROCR_VISIBLE_DEVICES": "0"}))
+            stack.enter_context(mock.patch.object(torch.version, "hip", "6.4"))
+            stack.enter_context(mock.patch.object(guard, "check_rocm_env"))
+            stack.enter_context(mock.patch.object(guard, "inspect_kfd_queues", return_value=(7, {"1": 4, "2": 3})))
+            cuda_avail = stack.enter_context(mock.patch.object(torch.cuda, "is_available", side_effect=AssertionError))
+            ok, reason = guard.rocm_desktop_available()
+            self.assertFalse(ok)
+            self.assertIn("7 active KFD queues", reason)
+            cuda_avail.assert_not_called()
+
+    def test_picker_engine_auto_handles_gpu_available_and_kfd_or_preflight_fallback(self):
+        import threading
+        import pick_service
+
+        gpu_runner = mock.Mock(bundle_id="b", bundle_mode="set", model_name="ettin-400m-set", serve_dtype=torch.float16, backend="triton_flash_fused")
+        cpu_runner = mock.Mock(bundle_id="b", bundle_mode="set", model_name="ettin-400m-set", serve_dtype=torch.qint8, backend="cpu_int8")
+
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(pick_service, "is_listwise_bundle", return_value=False))
+            stack.enter_context(mock.patch.object(pick_service, "is_pointwise_bundle", return_value=False))
+            stack.enter_context(mock.patch.object(pick_service, "is_set_bundle", return_value=True))
+            stack.enter_context(mock.patch.object(pick_service, "rocm_desktop_available", return_value=(True, "ok")))
+            stack.enter_context(mock.patch.object(torch.cuda, "is_initialized", return_value=False))
+            stack.enter_context(mock.patch.object(torch.cuda, "empty_cache"))
+            preflight = stack.enter_context(mock.patch.object(pick_service, "rocm_preflight"))
+            set_runner = stack.enter_context(mock.patch.object(pick_service, "SetRunner", return_value=gpu_runner))
+
+            eng = pick_service.PickerEngine(threading.Lock(), device="auto", bundle_dir=BUNDLE)
+            self.assertEqual(eng.device, "cuda:0")
+            self.assertTrue(eng.use_gpu)
+            preflight.assert_called_once_with(CUDA)
+            self.assertEqual(set_runner.call_args.args[2:4], ("cuda:0", True))
+            self.assertTrue(set_runner.call_args.kwargs["cpu_int8"])
+
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(pick_service, "is_listwise_bundle", return_value=False))
+            stack.enter_context(mock.patch.object(pick_service, "is_pointwise_bundle", return_value=False))
+            stack.enter_context(mock.patch.object(pick_service, "is_set_bundle", return_value=True))
+            stack.enter_context(mock.patch.object(pick_service, "rocm_desktop_available", return_value=(True, "ok")))
+            stack.enter_context(mock.patch.object(torch.cuda, "is_initialized", return_value=False))
+            stack.enter_context(mock.patch.object(pick_service, "rocm_preflight", side_effect=RuntimeError("KFD raced")))
+            set_runner = stack.enter_context(mock.patch.object(pick_service, "SetRunner", return_value=cpu_runner))
+
+            eng = pick_service.PickerEngine(threading.Lock(), device="auto", bundle_dir=BUNDLE)
+            self.assertEqual(eng.device, "cpu")
+            self.assertFalse(eng.use_gpu)
+            self.assertEqual(eng.backend, "cpu_int8")
+            self.assertEqual(set_runner.call_args.args[2:4], ("cpu", False))
+
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(pick_service, "is_listwise_bundle", return_value=False))
+            stack.enter_context(mock.patch.object(pick_service, "is_pointwise_bundle", return_value=False))
+            stack.enter_context(mock.patch.object(pick_service, "is_set_bundle", return_value=True))
+            stack.enter_context(mock.patch.object(pick_service, "rocm_desktop_available", return_value=(False, "7 active KFD queues (limit 4)")))
+            preflight = stack.enter_context(mock.patch.object(pick_service, "rocm_preflight", side_effect=AssertionError))
+            set_runner = stack.enter_context(mock.patch.object(pick_service, "SetRunner", return_value=cpu_runner))
+
+            eng = pick_service.PickerEngine(threading.Lock(), device="auto", bundle_dir=BUNDLE)
+            self.assertEqual(eng.device, "cpu")
+            self.assertFalse(eng.use_gpu)
+            self.assertEqual(eng.backend, "cpu_int8")
+            self.assertEqual(eng.serve_dtype, torch.qint8)
+            preflight.assert_not_called()
+            self.assertEqual(set_runner.call_args.args[2:4], ("cpu", False))
+
+    def test_cpu_int8_quantizes_attn_and_wi_while_preserving_wo_and_health_info(self):
+        import torch.nn as nn
+        from gpu_backend import serve_health_info
+        from set_serve import _quantize_encoder_cpu_int8
+
+        class TinyMlp(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.Wi = nn.Linear(16, 32)
+                self.Wo = nn.Linear(16, 16)
+
+        class TinyLayer(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.attn = nn.Sequential(nn.Linear(16, 16))
+                self.mlp = TinyMlp()
+
+        class TinyEncoder(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.layers = nn.ModuleList([TinyLayer()])
+
+        enc = TinyEncoder()
+        if "fbgemm" in getattr(torch.backends.quantized, "supported_engines", ()):
+            self.assertTrue(_quantize_encoder_cpu_int8(enc))
+            self.assertNotIsInstance(enc.layers[0].attn[0], nn.Linear)
+            self.assertNotIsInstance(enc.layers[0].mlp.Wi, nn.Linear)
+            self.assertIsInstance(enc.layers[0].mlp.Wo, nn.Linear)
+        self.assertEqual(serve_health_info("cpu", False, "cpu_int8", torch.qint8), ("int8", "cpu_int8"))
+        self.assertEqual(serve_health_info("cpu", False), ("fp32", "cpu_fp32"))
+
+
 if __name__ == "__main__":
     unittest.main()

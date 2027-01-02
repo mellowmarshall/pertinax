@@ -13,12 +13,20 @@ LLM_LOG_EXPLICIT="${PERTINAX_VOICE_LLM_LOG:-}"
 TMP_LOG_DIR=""
 if [ -n "$LLM_LOG_EXPLICIT" ]; then
   LLM_LOG="$LLM_LOG_EXPLICIT"
+  LLM_STATUS="$(dirname "$LLM_LOG_EXPLICIT")/voice-llm.$$.status"
 elif [ -n "${XDG_RUNTIME_DIR:-}" ]; then
   LLM_LOG="${XDG_RUNTIME_DIR}/pertinax/voice-llm.log"
+  LLM_STATUS="${XDG_RUNTIME_DIR}/pertinax/voice-llm.$$.status"
 else
   TMP_LOG_DIR="$(mktemp -d "${TMPDIR:-/tmp}/pertinax-voice.XXXXXX")"
   LLM_LOG="${TMP_LOG_DIR}/voice-llm.log"
+  LLM_STATUS="${TMP_LOG_DIR}/voice-llm.$$.status"
 fi
+LLM_STATUS_EXPLICIT="${PERTINAX_VOICE_LLM_STATUS:-}"
+if [ -n "$LLM_STATUS_EXPLICIT" ]; then
+  LLM_STATUS="$LLM_STATUS_EXPLICIT"
+fi
+CREATED_LLM_STATUS=0
 WAS_ACTIVE=0
 STARTED_PICKER=0
 LLM_PID=""
@@ -65,6 +73,9 @@ restore_services() {
     systemctl --user reset-failed "$PAUSE_SVC" >/dev/null 2>&1 || true
     systemctl --user start --no-block "$PAUSE_SVC" >/dev/null 2>&1 || true
   fi
+  if [ "$CREATED_LLM_STATUS" = 1 ] && [ -n "${LLM_STATUS:-}" ] && [ -f "$LLM_STATUS" ] && [ ! -L "$LLM_STATUS" ]; then
+    rm -f "$LLM_STATUS" >/dev/null 2>&1 || true
+  fi
   if [ -n "$TMP_LOG_DIR" ] && [ -d "$TMP_LOG_DIR" ]; then
     rm -rf "$TMP_LOG_DIR" >/dev/null 2>&1 || true
   fi
@@ -85,35 +96,70 @@ forward_signal() {
   exit 143
 }
 
+write_llm_status() {
+  local msg="$1"
+  local sdir tmp
+  sdir="$(dirname "$LLM_STATUS")"
+  mkdir -p -m 700 "$sdir" 2>/dev/null || return 1
+  if [ -L "$LLM_STATUS" ] || [ -p "$LLM_STATUS" ] || [ -d "$LLM_STATUS" ]; then
+    return 1
+  fi
+  if [ "$CREATED_LLM_STATUS" = 0 ] && [ -e "$LLM_STATUS" ]; then
+    return 1
+  fi
+  tmp="$(mktemp "${sdir}/.voice-llm-status.XXXXXX" 2>/dev/null)" || return 1
+  if printf '%s\n' "$msg" >"$tmp" 2>/dev/null && mv -f "$tmp" "$LLM_STATUS" 2>/dev/null; then
+    return 0
+  fi
+  rm -f "$tmp" >/dev/null 2>&1 || true
+  return 1
+}
+
 start_local_llm() {
   if [ -n "$PICKER_SVC" ]; then
-    local i=0 ready=0
-    while [ "$i" -lt 600 ]; do
+    local i=0
+    while [ "$i" -lt 100 ]; do
       if [ -S "$PICKER_SOCK" ] && curl --unix-socket "$PICKER_SOCK" -sf --max-time 0.5 http://localhost/healthz >/dev/null 2>&1; then
-        ready=1
         break
       fi
       if systemctl --user is-failed --quiet "$PICKER_SVC" 2>/dev/null; then
-        exit 0
+        break
       fi
       sleep 0.1
       i=$((i + 1))
     done
-    if [ "$ready" != 1 ]; then
-      exit 0
-    fi
   fi
   local log_dir
   log_dir="$(dirname "$LLM_LOG")"
   mkdir -p -m 700 "$log_dir"
   if [ -L "$LLM_LOG" ]; then
+    write_llm_status "failed:refused symlink log path" || true
     exit 0
   fi
   local extra=()
   if [ -n "${PERTINAX_VOICE_LLM_EXTRA_ARGS:-}" ]; then
     read -r -a extra <<< "${PERTINAX_VOICE_LLM_EXTRA_ARGS}"
   fi
-  exec env \
+  local child_pid="" stopping=0
+  stop_llm_child() {
+    stopping=1
+    local target="${child_pid:-${!:-}}"
+    if [ -n "$target" ] && kill -0 "$target" >/dev/null 2>&1; then
+      kill "$target" >/dev/null 2>&1 || true
+      local j=0
+      while [ "$j" -lt 15 ] && kill -0 "$target" >/dev/null 2>&1; do
+        sleep 0.1
+        j=$((j + 1))
+      done
+      if kill -0 "$target" >/dev/null 2>&1; then
+        kill -9 "$target" >/dev/null 2>&1 || true
+      fi
+      wait "$target" >/dev/null 2>&1 || true
+    fi
+    exit 0
+  }
+  trap stop_llm_child INT TERM
+  env \
     GPU_MAX_HW_QUEUES="${PERTINAX_VOICE_LLM_HW_QUEUES:-2}" \
     HSA_ENABLE_SDMA="${PERTINAX_VOICE_LLM_SDMA:-1}" \
     "$LLM_BIN" \
@@ -130,7 +176,14 @@ start_local_llm() {
     --no-reasoning-preserve \
     --no-webui \
     "${extra[@]}" \
-    >"$LLM_LOG" 2>&1
+    >"$LLM_LOG" 2>&1 &
+  child_pid="$!"
+  local llm_rc=0
+  wait "$child_pid" || llm_rc=$?
+  if [ "$stopping" = 0 ] && [ "$llm_rc" != 0 ]; then
+    write_llm_status "failed:local LLM exited (code $llm_rc)" || true
+  fi
+  exit 0
 }
 
 trap restore_services EXIT
@@ -151,12 +204,21 @@ if [ -n "$PICKER_SVC" ] && ! systemctl --user is-active --quiet "$PICKER_SVC" 2>
 fi
 
 if [ -n "$LLM_BIN" ] && [ -x "$LLM_BIN" ] && [ -n "$LLM_MODEL" ] && [ -f "$LLM_MODEL" ]; then
+  local_llm_url="http://127.0.0.1:${LLM_PORT}/v1/chat/completions"
   if [ -z "${PERTINAX_VOICE_FALLBACK_URL:-}" ]; then
-    export PERTINAX_VOICE_FALLBACK_URL="http://127.0.0.1:${LLM_PORT}/v1/chat/completions"
+    export PERTINAX_VOICE_FALLBACK_URL="$local_llm_url"
   fi
-  if ! (exec 3<>"/dev/tcp/127.0.0.1/${LLM_PORT}") 2>/dev/null; then
-    start_local_llm &
-    LLM_PID="$!"
+  if [ "${PERTINAX_VOICE_FALLBACK_URL}" = "$local_llm_url" ]; then
+    if ! (exec 3<>"/dev/tcp/127.0.0.1/${LLM_PORT}") 2>/dev/null; then
+      if write_llm_status "starting"; then
+        CREATED_LLM_STATUS=1
+        export PERTINAX_VOICE_LLM_STATUS="$LLM_STATUS"
+      else
+        unset PERTINAX_VOICE_LLM_STATUS || true
+      fi
+      start_local_llm &
+      LLM_PID="$!"
+    fi
   fi
 fi
 

@@ -34,6 +34,8 @@ def gpu_serve_dtype(device: torch.device | str) -> torch.dtype:
 
 
 def dtype_name(dtype: torch.dtype) -> str:
+    if dtype == torch.qint8:
+        return "int8"
     if dtype == torch.bfloat16:
         return "bf16"
     if dtype == torch.float16:
@@ -97,7 +99,9 @@ def serve_health_info(
     dtype: torch.dtype | None = None,
 ) -> tuple[str, str]:
     if not use_gpu:
-        return "fp32", "cpu_fp32"
+        dt_name = dtype_name(dtype) if isinstance(dtype, torch.dtype) else "fp32"
+        bk_name = backend if isinstance(backend, str) and backend else "cpu_fp32"
+        return dt_name, bk_name
     dt = dtype if isinstance(dtype, torch.dtype) else gpu_serve_dtype(device)
     if isinstance(backend, str) and backend:
         return dtype_name(dt), backend

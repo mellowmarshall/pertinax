@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import contextlib
+import warnings
 from pathlib import Path
 from typing import Any, Callable
 
 import torch
+import torch.nn as nn
 
 from gpu_backend import configure_modernbert_gpu, gpu_serve_dtype, prepare_cuda_runtime, uses_rocm_triton
 from listwise_model import strip_specials
@@ -40,12 +42,34 @@ def _move_chunks(chunks: list[tuple[torch.Tensor, torch.Tensor, bool]], device: 
     ]
 
 
+def _quantize_encoder_cpu_int8(encoder: nn.Module) -> bool:
+    engines = getattr(torch.backends.quantized, "supported_engines", ())
+    if "fbgemm" not in engines:
+        return False
+    layers = getattr(encoder, "layers", None)
+    if not layers:
+        return False
+    torch.backends.quantized.engine = "fbgemm"
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        for layer in layers:
+            attn = getattr(layer, "attn", None)
+            if attn is not None:
+                layer.attn = torch.ao.quantization.quantize_dynamic(attn, {nn.Linear}, dtype=torch.qint8)
+            mlp = getattr(layer, "mlp", None)
+            wi = getattr(mlp, "Wi", None) if mlp is not None else None
+            if isinstance(wi, nn.Linear):
+                wi.qconfig = torch.ao.quantization.default_dynamic_qconfig
+                mlp.Wi = torch.ao.nn.quantized.dynamic.Linear.from_float(wi)
+    return True
+
+
 class SetRunner:
     use_triton: bool = False
 
     def __init__(
         self, bundle_dir: Path, model_root: Path, device: str, use_gpu: bool, pairs_per_chunk: int = PAIRS_PER_CHUNK,
-        *, tight_buckets: bool = False,
+        *, tight_buckets: bool = False, cpu_int8: bool = False,
     ) -> None:
         self.model, self.tok, self.specials, self.bundle_id = load_set_bundle(bundle_dir, model_root)
         self.device = torch.device(device)
@@ -63,7 +87,11 @@ class SetRunner:
             self.backend = configure_modernbert_gpu(self.model.encoder, self.device, self.serve_dtype)
         else:
             self.model.float().eval().to(self.device)
-            self.backend = "cpu_fp32"
+            if cpu_int8 and _quantize_encoder_cpu_int8(self.model.encoder):
+                self.serve_dtype = torch.qint8
+                self.backend = "cpu_int8"
+            else:
+                self.backend = "cpu_fp32"
 
     @torch.inference_mode()
     def score(

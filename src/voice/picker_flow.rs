@@ -1,9 +1,10 @@
+use super::cli::TurnOutcome;
 use super::context::ActiveTarget;
 use super::fallback::{self, FallbackRequest};
 use super::fallback_ctx;
 use super::focus_dom::{find_and_focus, press_enter_on_focused};
-use super::cli::TurnOutcome;
 use super::session::VoiceSession;
+use crate::desktop::gnome::is_chrome_window;
 use crate::grammar::step::{Step, Surface, TargetSpec, ValueSpec, Verb};
 use crate::run::escalate::Reason;
 use serde_json::{Value, json};
@@ -201,8 +202,14 @@ impl VoiceSession {
         let app_opt = self.last_desktop.as_ref().map(|w| w.app_name.clone());
         let url_opt = self.cfg.fallback_url.clone();
         let cmd_opt = self.cfg.fallback_cmd.clone();
+        let chrome_unattached = matches!(&active, ActiveTarget::Desktop(w) if is_chrome_window(w)) && candidates.is_empty();
         if url_opt.is_none() && cmd_opt.is_none() {
-            return TurnOutcome::new(raw, false, "miss", format!("Could not find \"{raw}\" ({reason})"), self.last_tab.clone(), app_opt);
+            let msg = if chrome_unattached {
+                "Chrome tab not attached to Browse — click the Browse extension icon or say 'open <site>'".into()
+            } else {
+                format!("Could not find \"{raw}\" ({reason})")
+            };
+            return TurnOutcome::new(raw, false, "miss", msg, self.last_tab.clone(), app_opt);
         }
         self.set_panel("thinking", &format!("Asking fallback for \"{raw}\""), None);
         let ctx = fallback_ctx::collect(
@@ -241,6 +248,7 @@ impl VoiceSession {
             fallback::invoke(cmd_opt.as_deref().unwrap_or_default(), &req)
         };
         let resp_app = ctx.app.or(app_opt);
+        let no_desktop_cands = req.surface == "desktop" && req.candidates.is_empty() && resp_app.is_some();
         let resp_tab = ctx.tab.or_else(|| self.last_tab.clone());
         match call_res {
             Ok(resp) if !resp.steps.is_empty() => {
@@ -264,20 +272,41 @@ impl VoiceSession {
                         TurnOutcome::new(raw, true, "llm_fallback", resp.reply.unwrap_or_else(|| format!("Fallback completed: {raw}")), rep.tab.or(resp_tab), resp_app)
                     }
                     Ok(rep) => {
-                        let msg = rep.error.unwrap_or_else(|| {
-                            rep.steps
-                                .last()
-                                .and_then(|s| s.escalation.as_ref())
-                                .map(|e| format!("Fallback halted ({})", e.reason.as_str()))
-                                .unwrap_or_else(|| "Fallback steps halted".into())
-                        });
+                        let msg = if chrome_unattached {
+                            "Chrome tab not attached to Browse — click the Browse extension icon or say 'open <site>'".into()
+                        } else {
+                            rep.error.unwrap_or_else(|| {
+                                rep.steps
+                                    .last()
+                                    .and_then(|s| s.escalation.as_ref())
+                                    .map(|e| format!("Fallback halted ({})", e.reason.as_str()))
+                                    .unwrap_or_else(|| "Fallback steps halted".into())
+                            })
+                        };
                         TurnOutcome::new(raw, false, "llm_fallback", msg, rep.tab.or(resp_tab), resp_app)
                     }
                     Err(e) => TurnOutcome::new(raw, false, "llm_fallback", e, resp_tab, resp_app),
                 }
             }
-            Ok(resp) => TurnOutcome::new(raw, false, "llm_fallback", resp.reply.unwrap_or_else(|| format!("No action for \"{raw}\"")), resp_tab, resp_app),
-            Err(e) => TurnOutcome::new(raw, false, "llm_fallback", e, resp_tab, resp_app),
+            Ok(resp) => {
+                let msg = if chrome_unattached {
+                    "Chrome tab not attached to Browse — click the Browse extension icon or say 'open <site>'".into()
+                } else {
+                    resp.reply.unwrap_or_else(|| format!("No action for \"{raw}\""))
+                };
+                TurnOutcome::new(raw, false, "llm_fallback", msg, resp_tab, resp_app)
+            }
+            Err(e) => {
+                let msg = if chrome_unattached {
+                    format!("Chrome tab not attached to Browse — click the Browse extension icon or say 'open <site>' ({e})")
+                } else if no_desktop_cands {
+                    let app_label = resp_app.as_deref().unwrap_or("focused app");
+                    format!("No accessible controls in {app_label} (AT-SPI empty); {e}")
+                } else {
+                    e
+                };
+                TurnOutcome::new(raw, false, "llm_fallback", msg, resp_tab, resp_app)
+            }
         }
     }
 }

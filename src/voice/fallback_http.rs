@@ -1,11 +1,16 @@
 use super::fallback::{FallbackRequest, FallbackResponse, MAX_FALLBACK_STEPS, SYSTEM_PROMPT, compact_user_payload, parse_chat_completion};
 use crate::pick::http::{dechunk, snippet};
+use circuit::{CircuitState, HttpOptions, acquire_circuit, configured_status_path, launcher_failure_reason, set_circuit};
 use serde_json::json;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+mod circuit;
+
 const HTTP_FALLBACK_TIMEOUT: Duration = Duration::from_secs(25);
+const HTTP_STEADY_RETRY_BUDGET: Duration = Duration::from_secs(2);
+const CIRCUIT_COOLDOWN: Duration = Duration::from_secs(15);
 pub(super) const MAX_HTTP_BYTES: usize = 256 * 1024;
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 
@@ -239,35 +244,97 @@ fn retry_jitter_ms(attempt: u64) -> u64 {
     (nanos.wrapping_add(attempt.wrapping_mul(31))) % 97
 }
 
-pub fn invoke_http(url: &str, model: &str, req: &FallbackRequest) -> Result<FallbackResponse, String> {
+fn invoke_http_addrs(addrs: &[SocketAddr], head: &str, body: &[u8], deadline: Instant) -> Result<FallbackResponse, (bool, String)> {
+    let mut last_err = (false, "no loopback address for fallback URL".to_string());
+    for addr in addrs {
+        match invoke_http_once(addr, head, body, deadline) {
+            Ok(resp) => return Ok(resp),
+            Err((true, e)) => last_err = (true, e),
+            Err((false, e)) => return Err((false, e)),
+        }
+    }
+    Err(last_err)
+}
+
+fn invoke_http_with_options(
+    url: &str,
+    model: &str,
+    req: &FallbackRequest,
+    opts: &HttpOptions<'_>,
+) -> Result<FallbackResponse, String> {
+    if let Some(reason) = launcher_failure_reason(opts.status_path) {
+        return Err(reason);
+    }
     let (host, port, path) = parse_loopback_http(url)?;
-    let addr: SocketAddr = (host.as_str(), port)
+    let addrs: Vec<SocketAddr> = (host.as_str(), port)
         .to_socket_addrs()
         .map_err(|e| format!("resolve fallback URL: {e}"))?
-        .find(|a| a.ip().is_loopback())
-        .ok_or("no loopback address for fallback URL")?;
+        .filter(|a| a.ip().is_loopback())
+        .collect();
+    if addrs.is_empty() {
+        return Err("no loopback address for fallback URL".into());
+    }
+    let key = format!("{host}:{port}");
+    let state = acquire_circuit(&key)?;
     let body = chat_request_body(model, req);
     let head = format!(
         "POST {path} HTTP/1.1\r\nHost: {host}:{port}\r\nContent-Type: application/json\r\nAccept: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
-    let deadline = Instant::now() + HTTP_FALLBACK_TIMEOUT;
+    let retry_budget = match state {
+        CircuitState::Warmup => opts.warmup_budget,
+        CircuitState::Healthy | CircuitState::HalfOpen | CircuitState::Open { .. } => opts.steady_budget,
+    };
+    let retry_deadline = Instant::now() + retry_budget;
     let mut last_err = String::new();
+    let mut saw_retryable = false;
     for attempt in 0..40u64 {
-        match invoke_http_once(&addr, &head, &body, deadline) {
-            Ok(resp) => return Ok(resp),
+        if let Some(reason) = launcher_failure_reason(opts.status_path) {
+            set_circuit(key, CircuitState::Open { until: Instant::now() + opts.cooldown });
+            return Err(reason);
+        }
+        let req_deadline = Instant::now() + opts.request_timeout;
+        match invoke_http_addrs(&addrs, &head, &body, req_deadline) {
+            Ok(resp) => {
+                set_circuit(key, CircuitState::Healthy);
+                return Ok(resp);
+            }
             Err((true, e)) => {
+                saw_retryable = true;
                 last_err = e;
-                let base = if attempt < 4 { 300 + attempt * 150 } else { 500 };
+                let base = if attempt < 4 { 200 + attempt * 150 } else { 500 };
                 let step = base + retry_jitter_ms(attempt);
-                let wait_ms = step.min(deadline.saturating_duration_since(Instant::now()).as_millis() as u64);
+                let wait_ms = step.min(retry_deadline.saturating_duration_since(Instant::now()).as_millis() as u64);
                 if wait_ms == 0 {
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(wait_ms));
             }
-            Err((_, e)) => return Err(e),
+            Err((_, e)) => {
+                if matches!(state, CircuitState::HalfOpen) {
+                    set_circuit(key, CircuitState::Open { until: Instant::now() + opts.cooldown });
+                }
+                return Err(e);
+            }
         }
+    }
+    if saw_retryable || matches!(state, CircuitState::HalfOpen) {
+        set_circuit(key, CircuitState::Open { until: Instant::now() + opts.cooldown });
     }
     Err(last_err)
 }
+
+pub fn invoke_http(url: &str, model: &str, req: &FallbackRequest) -> Result<FallbackResponse, String> {
+    let status = configured_status_path();
+    let opts = HttpOptions {
+        request_timeout: HTTP_FALLBACK_TIMEOUT,
+        warmup_budget: HTTP_FALLBACK_TIMEOUT,
+        steady_budget: HTTP_STEADY_RETRY_BUDGET,
+        cooldown: CIRCUIT_COOLDOWN,
+        status_path: status.as_deref(),
+    };
+    invoke_http_with_options(url, model, req, &opts)
+}
+
+#[cfg(test)]
+mod tests;

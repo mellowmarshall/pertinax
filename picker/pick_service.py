@@ -28,7 +28,7 @@ from listwise_serve import ListwiseRunner, is_listwise_bundle
 from lora_bundle import resolve_bundle_dir
 from pick_batch import register_batch_route
 from pointwise_serve import PointwiseRunner, is_pointwise_bundle
-from rocm_guard import assert_rocm_blas_safe, preserve_rope_fp32, rocm_preflight
+from rocm_guard import assert_rocm_blas_safe, preserve_rope_fp32, rocm_desktop_available, rocm_preflight
 from set_serve import SetRunner, is_set_bundle
 
 GTE_BATCH_SIZE = 64
@@ -67,6 +67,15 @@ class PickRequest(BaseModel):
     verb: str | None = Field(default=None, max_length=32)
 
 
+def resolve_serve_device(requested: str) -> tuple[str, str | None]:
+    if requested != "auto":
+        return requested, None
+    ok, reason = rocm_desktop_available()
+    if ok:
+        return "cuda:0", None
+    return "cpu", reason
+
+
 class PickerEngine:
     def __init__(
         self,
@@ -81,6 +90,10 @@ class PickerEngine:
     ) -> None:
         self.lock = gpu_lock
         self.lock_timeout = lock_timeout
+        auto_mode = device == "auto"
+        device, fallback_reason = resolve_serve_device(device)
+        if fallback_reason is not None:
+            print(f"Picker auto-device: GPU unavailable ({fallback_reason}); using CPU (0 KFD queues)", file=sys.stderr, flush=True)
         self.device = device
         self.use_gpu = not device.startswith("cpu")
         self.use_triton = self.use_gpu and uses_rocm_triton(device)
@@ -110,14 +123,26 @@ class PickerEngine:
             elif pw_bundle:
                 self.listwise = PointwiseRunner(active_bundle, model_root, device, self.use_gpu)
             else:
-                dev = torch.device(device)
-                if self.use_gpu and torch.cuda.is_initialized():
-                    assert_rocm_blas_safe(dev)
-                elif tunableop_csv is not None:
-                    rocm_preflight(dev, tunableop_csv=tunableop_csv)
-                else:
-                    rocm_preflight(dev)
-                self.listwise = SetRunner(active_bundle, model_root, device, self.use_gpu, tight_buckets=True)
+                if self.use_gpu:
+                    dev = torch.device(self.device)
+                    try:
+                        if torch.cuda.is_initialized():
+                            assert_rocm_blas_safe(dev)
+                        elif tunableop_csv is not None:
+                            rocm_preflight(dev, tunableop_csv=tunableop_csv)
+                        else:
+                            rocm_preflight(dev)
+                    except RuntimeError as exc:
+                        if not auto_mode:
+                            raise
+                        print(f"Picker auto-device: ROCm preflight failed ({exc}); using CPU (0 KFD queues)", file=sys.stderr, flush=True)
+                        device = self.device = "cpu"
+                        self.use_gpu = False
+                        self.use_triton = False
+                        self.serve_dtype = torch.float32
+                self.listwise = SetRunner(
+                    active_bundle, model_root, self.device, self.use_gpu, tight_buckets=True, cpu_int8=True
+                )
             self.bundle_id = self.listwise.bundle_id
             self.bundle_mode = self.listwise.bundle_mode
             self.primary_name = self.listwise.model_name
