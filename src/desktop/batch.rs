@@ -98,14 +98,14 @@ pub fn run_desktop_batch(mut exec: DesktopBatchExec<'_>, steps: &[Step]) -> Vec<
         }
     };
 
-    let mut cands: Vec<Candidate> = snap.candidates;
-    if cands.is_empty() {
+    if snap.candidates.is_empty() {
         let ctx = base_ctx();
         let mut rep = StepReport::empty(exec.start_idx, &steps[0]);
         rep.latency_ms = t0.elapsed().as_millis() as u64;
-        rep.escalation = Some(build_packet(exec.run_id, exec.start_idx, Reason::NoCandidate, &steps[0], "no AT-SPI candidates".into(), &origin, &tab_label, &ctx, None, exec.hints));
+        rep.escalation = Some(build_packet(exec.run_id, exec.start_idx, Reason::NoCandidate, &steps[0], snap.empty_tree_reason().into(), &origin, &tab_label, &ctx, None, exec.hints));
         return vec![finalize_record(exec.run_id, &steps[0], mode, rep, &ctx, Some(Reason::NoCandidate), &mut exec.ledger)];
     }
+    let mut cands: Vec<Candidate> = snap.candidates;
 
     let queries_owned: Vec<String> = steps
         .iter()
