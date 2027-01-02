@@ -1,5 +1,6 @@
-use super::engine::{NativeQwen4Engine, Qwen4Opts};
-use super::http::{ServerState, dispatch, read_http_req, write_json_resp};
+use super::engine::{GenError, NativeQwen4Engine, Qwen4Opts};
+use super::http::{ChatBackend, ServerState, dispatch, read_http_req, write_json_resp};
+use super::tokenizer::Qwen4Tokenizer;
 use crate::args::Args;
 use std::io::ErrorKind;
 use std::net::{TcpListener, TcpStream};
@@ -14,6 +15,9 @@ const MAX_CONCURRENT_CLIENTS: usize = 16;
 const KEEP_ALIVE_CLIENT_LIMIT: usize = 8;
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
 const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
+const WARMUP_MAX_TOKENS: usize = 10;
+const WARMUP_USER_MSG: &str =
+    r#"{"utterance":"click send","surface":"web","reason":"no_candidate","candidates":[{"id":"e1","role":"button","name":"Send"}]}"#;
 
 static STOP_FLAG: AtomicBool = AtomicBool::new(false);
 static ACTIVE_CLIENTS: AtomicUsize = AtomicUsize::new(0);
@@ -102,6 +106,47 @@ fn parse_port_arg(a: &Args) -> Result<u16, String> {
     Ok(v)
 }
 
+#[derive(Debug, PartialEq)]
+pub(super) enum WarmupOutcome {
+    Warmed { prefix_tokens: usize, gen_tokens: usize, mtp_drafted: usize, mtp_accepted: usize, elapsed_ms: f64 },
+    SkippedTooSmall,
+    ShuttingDown,
+}
+
+pub(super) fn warm_voice_prefix<B: ChatBackend>(
+    backend: &mut B,
+    tok: &Qwen4Tokenizer,
+    max_ctx: usize,
+    stop_flag: &AtomicBool,
+) -> Result<WarmupOutcome, String> {
+    if stop_flag.load(Ordering::Acquire) {
+        return Ok(WarmupOutcome::ShuttingDown);
+    }
+    let Some(max_prompt) = max_ctx.checked_sub(WARMUP_MAX_TOKENS).filter(|&n| n > 0) else {
+        return Ok(WarmupOutcome::SkippedTooSmall);
+    };
+    let msgs = vec![
+        ("system".to_string(), crate::voice::fallback::SYSTEM_PROMPT.to_string()),
+        ("user".to_string(), WARMUP_USER_MSG.to_string()),
+    ];
+    let (prompt_tokens, sys_prefix_len) = match tok.encode_chat_no_think_bounded(&msgs, max_prompt) {
+        Ok(v) => v,
+        Err(_) => return Ok(WarmupOutcome::SkippedTooSmall),
+    };
+    let t0 = Instant::now();
+    match backend.generate_greedy(&prompt_tokens, WARMUP_MAX_TOKENS, sys_prefix_len, Some(stop_flag)) {
+        Ok(res) => Ok(WarmupOutcome::Warmed {
+            prefix_tokens: sys_prefix_len.unwrap_or(0),
+            gen_tokens: res.token_ids.len(),
+            mtp_drafted: res.mtp_drafted,
+            mtp_accepted: res.mtp_accepted,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+        }),
+        Err(GenError::ShuttingDown) => Ok(WarmupOutcome::ShuttingDown),
+        Err(GenError::Client(e) | GenError::Hip(e)) => Err(format!("voice prefix warmup failed: {e}")),
+    }
+}
+
 fn parse_max_tokens_arg(a: &Args) -> Result<usize, String> {
     let Some(raw) = opt_flag(a, "max-tokens")? else { return Ok(64) };
     let v: usize = raw.parse().map_err(|_| format!("invalid --max-tokens `{raw}`"))?;
@@ -175,8 +220,6 @@ pub fn cli(a: &Args) -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
 
-    let listener = TcpListener::bind(("127.0.0.1", port)).map_err(|e| format!("bind 127.0.0.1:{port}: {e}"))?;
-    listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     STOP_FLAG.store(false, Ordering::SeqCst);
     unsafe {
         libc::signal(libc::SIGINT, on_signal as *const () as libc::sighandler_t);
@@ -184,6 +227,26 @@ pub fn cli(a: &Args) -> Result<ExitCode, String> {
     }
     let tok = Arc::clone(&engine.tok);
     let eng_ctx = engine.max_ctx();
+    if !a.has("no-warmup") {
+        match warm_voice_prefix(&mut engine, &tok, eng_ctx, &STOP_FLAG)? {
+            WarmupOutcome::Warmed { prefix_tokens, gen_tokens, mtp_drafted, mtp_accepted, elapsed_ms } => {
+                eprintln!(
+                    "Native Qwen4 voice warmup done in {elapsed_ms:.1} ms (prefix={prefix_tokens} tok, gen={gen_tokens} tok, mtp={mtp_accepted}/{mtp_drafted})"
+                );
+            }
+            WarmupOutcome::SkippedTooSmall => {
+                eprintln!("Skipping voice prefix warmup: --ctx {eng_ctx} too small");
+            }
+            WarmupOutcome::ShuttingDown => return Ok(ExitCode::SUCCESS),
+        }
+    }
+
+    if STOP_FLAG.load(Ordering::Acquire) {
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let listener = TcpListener::bind(("127.0.0.1", port)).map_err(|e| format!("bind 127.0.0.1:{port}: {e}"))?;
+    listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let state = Arc::new(ServerState::new(engine, tok, eng_ctx));
     println!("listening on http://127.0.0.1:{port}");
 
