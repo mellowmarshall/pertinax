@@ -1,0 +1,304 @@
+{
+  "evidenceDir": ".playbook/evidence",
+  "ci": {
+    "evidence": ".playbook/evidence/ci.json",
+    "parallel": 2,
+    "select": "python3 -B scripts/ship/ci_select.py",
+    "adaptive": true,
+    "planner": "python3 -B scripts/ship/ci_select.py --plan",
+    "probes": [
+      {
+        "name": "docs-only",
+        "files": [
+          "README.md"
+        ],
+        "maxChecks": 1,
+        "maxTier": 1,
+        "forbid": [
+          "rust-tests",
+          "voice-tests",
+          "panel-tests",
+          "rsi-tests",
+          "picker-tests",
+          "e2e-flows",
+          "rust-tools"
+        ]
+      },
+      {
+        "name": "lint-meta",
+        "files": [
+          "scripts/lint/size.py"
+        ],
+        "maxChecks": 1,
+        "maxTier": 1,
+        "forbid": [
+          "rust-tests",
+          "voice-tests",
+          "panel-tests",
+          "rsi-tests",
+          "picker-tests",
+          "e2e-flows",
+          "rust-tools"
+        ]
+      },
+      {
+        "name": "rust-core",
+        "files": [
+          "src/args.rs"
+        ],
+        "maxChecks": 4,
+        "maxTier": 2,
+        "require": [
+          "rust-tests",
+          "e2e-flows",
+          "rust-tools"
+        ],
+        "forbid": [
+          "voice-tests",
+          "panel-tests",
+          "rsi-tests",
+          "picker-tests"
+        ]
+      },
+      {
+        "name": "voice-python",
+        "files": [
+          "voice/voice_stt.py"
+        ],
+        "maxChecks": 3,
+        "maxTier": 2,
+        "require": [
+          "voice-tests",
+          "e2e-flows"
+        ],
+        "forbid": [
+          "rust-tests",
+          "panel-tests",
+          "rsi-tests",
+          "picker-tests",
+          "rust-tools"
+        ]
+      },
+      {
+        "name": "panel-only",
+        "files": [
+          "panel/panel_ctrl.py"
+        ],
+        "maxChecks": 3,
+        "maxTier": 2,
+        "require": [
+          "panel-tests",
+          "e2e-flows"
+        ],
+        "forbid": [
+          "rust-tests",
+          "voice-tests",
+          "rsi-tests",
+          "picker-tests",
+          "rust-tools"
+        ]
+      },
+      {
+        "name": "rsi-only",
+        "files": [
+          "rsi/pertinax_rsi_curate.py"
+        ],
+        "maxChecks": 2,
+        "maxTier": 2,
+        "require": [
+          "rsi-tests"
+        ],
+        "forbid": [
+          "rust-tests",
+          "voice-tests",
+          "panel-tests",
+          "picker-tests",
+          "e2e-flows",
+          "rust-tools"
+        ]
+      },
+      {
+        "name": "picker-only",
+        "files": [
+          "picker/candidate_norm.py"
+        ],
+        "maxChecks": 2,
+        "maxTier": 2,
+        "require": [
+          "picker-tests"
+        ],
+        "forbid": [
+          "rust-tests",
+          "voice-tests",
+          "panel-tests",
+          "rsi-tests",
+          "e2e-flows",
+          "rust-tools"
+        ]
+      },
+      {
+        "name": "native-hip",
+        "files": [
+          "native/qwen4_hip/forward_run.hip"
+        ],
+        "maxChecks": 4,
+        "maxTier": 2,
+        "require": [
+          "rust-tests",
+          "e2e-flows",
+          "rust-tools"
+        ],
+        "forbid": [
+          "voice-tests",
+          "panel-tests",
+          "rsi-tests",
+          "picker-tests"
+        ]
+      }
+    ],
+    "proofs": {
+      "resilience.voiceUserFlow": {
+        "mode": "required",
+        "inputs": [
+          "src/main.rs",
+          "src/args.rs",
+          "src/voice/",
+          "src/voice.rs",
+          "voice/",
+          "tests/e2e/test_user_flows.py"
+        ],
+        "suites": [
+          "e2e-flows"
+        ],
+        "requires": [
+          "voice:launcher_real_binary",
+          "voice:fallback_http_roundtrip",
+          "voice:launcher_fail_fast"
+        ]
+      },
+      "resilience.mcpUserFlow": {
+        "mode": "required",
+        "inputs": [
+          "src/main.rs",
+          "src/args.rs",
+          "src/framing.rs",
+          "src/stdio_rpc.rs",
+          "src/mcp/",
+          "src/mcp.rs",
+          "src/ledger/",
+          "src/ledger.rs",
+          "src/bundle/",
+          "src/bundle.rs",
+          "src/rsi/",
+          "src/rsi.rs",
+          "tests/e2e/test_user_flows.py"
+        ],
+        "suites": [
+          "e2e-flows"
+        ],
+        "requires": [
+          "mcp:stdio_protocol_and_ledger"
+        ]
+      },
+      "resilience.panelUserFlow": {
+        "mode": "required",
+        "inputs": [
+          "src/main.rs",
+          "src/args.rs",
+          "panel/",
+          "src/browse/overlay/",
+          "src/browse/overlay.rs",
+          "tests/e2e/test_user_flows.py"
+        ],
+        "suites": [
+          "e2e-flows"
+        ],
+        "requires": [
+          "panel:overlay_cli_and_stop_latch"
+        ]
+      },
+      "resilience.nativeServersProtocol": {
+        "mode": "required",
+        "inputs": [
+          "src/main.rs",
+          "src/args.rs",
+          "src/voice/qwen4/",
+          "src/pick/native/",
+          "src/pick/native.rs",
+          "native/",
+          "tests/e2e/test_user_flows.py"
+        ],
+        "suites": [
+          "e2e-flows"
+        ],
+        "requires": [
+          "servers:cli_fail_closed"
+        ]
+      }
+    },
+    "full": [
+      "Cargo.toml",
+      "Cargo.lock",
+      "build.rs",
+      "rust-toolchain.toml",
+      ".cargo/config.toml",
+      ".ship-queue.conf",
+      "scripts/ship/*",
+      "scripts/playbook/*"
+    ],
+    "always": [
+      "playbook"
+    ],
+    "granularThresholdMs": 30000,
+    "tools": [
+      "cargo",
+      "rust",
+      "cargo-audit",
+      "cc",
+      "uv",
+      "shellcheck",
+      "xvfb",
+      "playbook"
+    ]
+  },
+  "contracts": {
+    "size": {
+      "evidence": ".playbook/evidence/size.json",
+      "maxLines": 500,
+      "exceptions": []
+    },
+    "generations": {
+      "none": "No code-generated artifacts in pertinax."
+    },
+    "intent": {
+      "none": "No surface, fleet, dictionary, or web action manifest contracts in pertinax."
+    },
+    "fleet": {
+      "none": "Local single-host Rust and Python automation agent with no multi-host cloud fleet."
+    },
+    "dictionary": {
+      "none": "Local file-backed JSONL ledger and bundle store with no SQL database or tables."
+    },
+    "migrations": {
+      "none": "Local file-backed JSONL ledger and bundle store with no database migrations."
+    },
+    "actions": {
+      "none": "Local CLI, MCP stdio server, and GTK3 overlay panel with no web UI action catalog."
+    },
+    "design": {
+      "none": "Local GTK3 overlay panel with no web design-system token library."
+    },
+    "optimization": {
+      "none": "Local CLI, MCP, and voice agent with no HTTP web app routes or SQL database; offline RSI calibration runs outside interactive execution paths."
+    },
+    "maps": {
+      "none": "Single-repo local CLI and daemon tool with no deployed multi-service architecture maps."
+    },
+    "tools": {
+      "evidence": ".playbook/evidence/tools.json"
+    },
+    "docs": {
+      "none": "No product documentation site catalog in pertinax yet."
+    }
+  }
+}

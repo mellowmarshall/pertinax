@@ -16,7 +16,6 @@ from mrp_rsi.stats import (  # noqa: E402
     check_gen0_bias_band,
     check_gen0_metric_floors,
     clamp_gen0_bias,
-    confidence_sequence_bounds,
     is_slice_underpowered,
     mcnemar_exact_p,
 )
@@ -123,8 +122,3 @@ def paired_mcnemar(wins: int, losses: int) -> dict[str, Any]:
     """Return exact two-sided McNemar p-value for paired win/loss outcomes."""
     p_val = mcnemar_exact_p(wins, losses)
     return {"wins": wins, "losses": losses, "p_value": p_val}
-
-
-def canary_confidence_bounds(escalation_flags: list[float], *, alpha: float = 0.05) -> dict[str, float]:
-    """Return anytime-valid confidence sequence bounds over `[0, 1]` escalation flags."""
-    return confidence_sequence_bounds(escalation_flags, alpha=alpha)

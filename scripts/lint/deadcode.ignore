@@ -1,0 +1,12 @@
+# Names invoked by external frameworks/conventions (scripts/lint/deadcode.py).
+# One per line: PATH-GLOB NAME-GLOB  # why
+picker/pick_batch.py _pick_batch  # FastAPI @app.post("/v1/pick_batch") route handler
+picker/pick_batch.py _policy  # FastAPI @app.get("/v1/policy") route handler
+picker/pick_service.py _validation_err  # FastAPI @app.exception_handler callback
+picker/pick_service.py _busy_err  # FastAPI @app.exception_handler callback
+picker/pick_service.py _unavail_err  # FastAPI @app.exception_handler callback
+picker/prep_mind2web.py handle_startendtag  # html.parser.HTMLParser override
+picker/prep_mind2web.py handle_data  # html.parser.HTMLParser override
+picker/prep_mind2web.py handle_endtag  # html.parser.HTMLParser override
+picker/test_qwen_gguf.py GgufTest  # unittest.TestCase test discovery class
+voice/test_voice_stt.py transcribe_pcm  # test double overriding SttBackend.transcribe_pcm

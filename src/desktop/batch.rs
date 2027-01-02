@@ -140,7 +140,7 @@ pub fn run_desktop_batch(mut exec: DesktopBatchExec<'_>, steps: &[Step]) -> Vec<
     let mut approved: Vec<PlannedDesktop> = Vec::new();
     let mut halted_tail: Option<(StepReport, StepCtx, Reason, usize)> = None;
 
-    for (pos, (step, resp)) in steps.iter().zip(resps.into_iter()).enumerate() {
+    for (pos, (step, resp)) in steps.iter().zip(resps).enumerate() {
         let step_idx = exec.start_idx + pos;
         let mut ctx = base_ctx();
         ctx.candidates = cands.clone();

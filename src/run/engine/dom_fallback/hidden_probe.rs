@@ -28,7 +28,7 @@ impl Engine<'_> {
         truncated: bool,
         expect: &Expect,
         ctx: &mut StepCtx,
-    ) -> Result<Option<activate::ClickProbe>, Result<StepOk, StepErr>> {
+    ) -> Result<Option<activate::ClickProbe>, Box<Result<StepOk, StepErr>>> {
         if step.verb == Verb::Click
             && let Some(r) = ref_id
         {
@@ -40,11 +40,11 @@ impl Engine<'_> {
                     std::time::Instant::now() + std::time::Duration::from_millis(HIDDEN_WAIT_MS);
                 for _ in 0..2 {
                     if overlay::panel::is_stopped() {
-                        return Err(Err(Box::new((
+                        return Err(Box::new(Err(Box::new((
                             halt(Reason::UserStopped, "stopped by user"),
                             None,
                             None,
-                        ))));
+                        )))));
                     }
                     let left = deadline
                         .saturating_duration_since(std::time::Instant::now())
@@ -54,11 +54,11 @@ impl Engine<'_> {
                     }
                     let mutated = activate::wait_dom_mutation(self.driver, &self.tab, left);
                     if overlay::panel::is_stopped() {
-                        return Err(Err(Box::new((
+                        return Err(Box::new(Err(Box::new((
                             halt(Reason::UserStopped, "stopped by user"),
                             None,
                             None,
-                        ))));
+                        )))));
                     }
                     check = activate::probe_checked(self.driver, &self.tab, r);
                     match &check {
@@ -77,13 +77,13 @@ impl Engine<'_> {
                     if let Some(res) = self.try_query_click_fallback(
                         step, mode, before, scoped, truncated, expect, ctx,
                     ) {
-                        return Err(res);
+                        return Err(Box::new(res));
                     }
                     let h = Halt {
                         page_text: Some(msg),
                         ..Halt::new(Reason::ToolError, HIDDEN_DETAIL.to_string())
                     };
-                    Err(Err(Box::new((Box::new(h), None, None))))
+                    Err(Box::new(Err(Box::new((Box::new(h), None, None)))))
                 }
                 activate::ProbeCheck::None => Ok(None),
             };

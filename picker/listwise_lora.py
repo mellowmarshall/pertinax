@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import math
-import random
-from typing import Any
 
 import torch
 import torch.nn as nn
@@ -95,50 +93,3 @@ def merge_and_detach_lora(model: ListwiseModernBertPicker) -> None:
             if isinstance(cur, LoRALinear):
                 setattr(parent, attr, _merge_linear(cur))
     preserve_rope_fp32(model)
-
-
-def save_trainable_state(model: nn.Module) -> dict[str, torch.Tensor]:
-    return {n: p.detach().cpu().clone() for n, p in model.named_parameters() if p.requires_grad}
-
-
-def load_trainable_state(model: nn.Module, state: dict[str, torch.Tensor]) -> None:
-    params = dict(model.named_parameters())
-    for n, t in state.items():
-        params[n].data.copy_(t.to(device=params[n].device, dtype=params[n].dtype))
-
-
-def make_dynamic_batches(
-    rows: list[dict[str, Any]],
-    max_batch_tokens: int,
-    max_bs: int,
-    rng: random.Random,
-    max_negs: int = 15,
-    max_seq_len: int = 1024,
-) -> list[list[dict[str, Any]]]:
-    pool = list(rows)
-    rng.shuffle(pool)
-
-    def _est_toks(r: dict[str, Any]) -> int:
-        c_chars = len(str(r.get("pos") or "")) + sum(len(str(x)) for x in (r.get("negs") or [])[:max_negs])
-        q_chars = len(str(r.get("query") or "")) + len(str(r.get("within") or ""))
-        return min(max_seq_len, max(48, (q_chars + c_chars) // 3 + 32))
-
-    batches: list[list[dict[str, Any]]] = []
-    for cs in range(0, len(pool), 1024):
-        chunk = sorted(pool[cs : cs + 1024], key=_est_toks)
-        cur: list[dict[str, Any]] = []
-        cur_max = 0
-        for r in chunk:
-            est = _est_toks(r)
-            nxt_max = max(cur_max, est)
-            if cur and (len(cur) >= max_bs or nxt_max * (len(cur) + 1) > max_batch_tokens):
-                batches.append(cur)
-                cur = [r]
-                cur_max = est
-            else:
-                cur.append(r)
-                cur_max = nxt_max
-        if cur:
-            batches.append(cur)
-    rng.shuffle(batches)
-    return batches

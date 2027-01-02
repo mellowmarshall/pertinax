@@ -2,6 +2,9 @@ use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+static UMASK_LOCK: Mutex<()> = Mutex::new(());
 
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
@@ -54,9 +57,13 @@ impl BoundSocket {
         };
         verify_socket_parent(parent)?;
         remove_stale_socket(&path)?;
-        let old_umask = unsafe { libc::umask(0o177) };
-        let res = UnixListener::bind(&path);
-        unsafe { libc::umask(old_umask) };
+        let res = {
+            let _guard = UMASK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let old_umask = unsafe { libc::umask(0o077) };
+            let r = UnixListener::bind(&path);
+            unsafe { libc::umask(old_umask) };
+            r
+        };
         let listener = res.map_err(|e| format!("bind {}: {e}", path.display()))?;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
         listener.set_nonblocking(true).map_err(|e| e.to_string())?;

@@ -238,6 +238,8 @@ pub struct ServerState<B: ChatBackend> {
     max_ctx: usize,
     fatal_stop: AtomicBool,
     consecutive_hip_errors: AtomicUsize,
+    #[cfg(test)]
+    lock_waiters: AtomicUsize,
 }
 
 impl<B: ChatBackend> ServerState<B> {
@@ -248,7 +250,14 @@ impl<B: ChatBackend> ServerState<B> {
             max_ctx,
             fatal_stop: AtomicBool::new(false),
             consecutive_hip_errors: AtomicUsize::new(0),
+            #[cfg(test)]
+            lock_waiters: AtomicUsize::new(0),
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn lock_waiters(&self) -> usize {
+        self.lock_waiters.load(Ordering::Acquire)
     }
 
     pub fn is_fatal(&self) -> bool {
@@ -293,7 +302,12 @@ pub fn dispatch<B: ChatBackend>(state: &ServerState<B>, req: &HttpReq, stop_flag
                 Ok(v) => v,
                 Err(e) => return (400, "Bad Request", serde_json::to_vec(&serde_json::json!({"error": e})).unwrap_or_default()),
             };
-            let mut guard = match state.engine.acquire(LOCK_TIMEOUT) {
+            #[cfg(test)]
+            state.lock_waiters.fetch_add(1, Ordering::AcqRel);
+            let acquire_res = state.engine.acquire(LOCK_TIMEOUT);
+            #[cfg(test)]
+            state.lock_waiters.fetch_sub(1, Ordering::AcqRel);
+            let mut guard = match acquire_res {
                 Ok(g) => g,
                 Err(AcquireErr::Busy) => return (503, "Service Unavailable", br#"{"error":"busy"}"#.to_vec()),
                 Err(AcquireErr::Poisoned) => {

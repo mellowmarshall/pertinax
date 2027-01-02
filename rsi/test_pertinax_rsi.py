@@ -54,6 +54,11 @@ from rsi.pertinax_rsi_stats import (  # noqa: E402
 )
 
 
+def _resolve_pertinax_bin() -> Path:
+    raw = os.environ.get("PERTINAX_BIN", "").strip()
+    return Path(raw) if raw else (Path.home() / ".local" / "bin" / "pertinax")
+
+
 def _make_cfg(tmp: Path, *, pertinax_bin: Path | None = None) -> PertinaxRsiConfig:
     runs_root = tmp / "runs"
     ledger_dir = tmp / "ledger"
@@ -66,7 +71,7 @@ def _make_cfg(tmp: Path, *, pertinax_bin: Path | None = None) -> PertinaxRsiConf
     bundle_dir.mkdir(parents=True, exist_ok=True)
     os.chmod(bundle_dir, 0o700)
     return PertinaxRsiConfig(
-        pertinax_bin=pertinax_bin if pertinax_bin is not None else (Path.home() / ".local" / "bin" / "pertinax"),
+        pertinax_bin=pertinax_bin if pertinax_bin is not None else _resolve_pertinax_bin(),
         ledger_dir=ledger_dir,
         bundle_dir=bundle_dir,
         runs_root=runs_root,
@@ -179,7 +184,7 @@ class TestPertinaxRsiPipeline(unittest.TestCase):
             self.assertEqual(budget["holdout_candidates_tested_since_promotion"], 0)
 
     def test_curate_blocks_holdout_origin_leaks_and_keeps_human_takeover(self) -> None:
-        pertinax_bin = Path.home() / ".local" / "bin" / "pertinax"
+        pertinax_bin = _resolve_pertinax_bin()
         self.assertTrue(pertinax_bin.is_file(), f"missing installed binary: {pertinax_bin}")
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
@@ -442,7 +447,7 @@ class TestPertinaxRsiPipeline(unittest.TestCase):
             self.assertEqual(cur["human_takeover_rows"], 0)
 
     def test_multi_suite_web_and_desktop_gate_single_charge(self) -> None:
-        pertinax_bin = Path.home() / ".local" / "bin" / "pertinax"
+        pertinax_bin = _resolve_pertinax_bin()
         self.assertTrue(pertinax_bin.is_file(), f"missing installed binary: {pertinax_bin}")
         self.assertEqual(canonicalize_origin("app://gnome-calculator"), "app://gnome-calculator")
         self.assertEqual(canonicalize_origin("app://org.gnome.Calculator/win"), "app://org.gnome.calculator")

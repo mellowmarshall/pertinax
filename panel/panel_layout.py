@@ -187,16 +187,6 @@ def ease_out_cubic(start: float, target: float, t: float) -> int:
     return int(round(start + (target - start) * (1.0 - (1.0 - u) ** 3)))
 
 
-def detail_display_text(tree: Any) -> tuple[str, bool]:
-    txt = (tree.llm_text or "").strip()
-    if txt:
-        return (txt, False)
-    tasks = tree.display_tasks()
-    if 0 <= tree.active_task_idx < len(tasks):
-        return (f"Working on {tasks[tree.active_task_idx].get('title', 'task')}", True)
-    return (("Completed" if tree.status == "done" else "Preparing"), True)
-
-
 DBUS_WINDOW_ENDPOINTS = (
     ("/org/devtools/Greenshot", "org.devtools.Greenshot"),
     ("/org/devtools/DesktopBridge", "org.devtools.DesktopBridge"),

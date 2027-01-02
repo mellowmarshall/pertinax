@@ -114,8 +114,8 @@ impl Engine<'_> {
         let truncated = self.truncated;
 
         let (approved, halted_tail) = match self.pick_web_batch(start_idx, trail_start, steps, &before, before_url.as_deref(), mode) {
-            BatchPick::Fallback(rep) => return vec![rep],
-            BatchPick::Approved(approved, halted_tail) => (approved, halted_tail),
+            BatchPick::Fallback(rep) => return vec![*rep],
+            BatchPick::Approved(approved, halted_tail) => (approved, halted_tail.map(|b| *b)),
         };
 
         let mut out = Vec::new();

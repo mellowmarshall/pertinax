@@ -1,21 +1,18 @@
 from __future__ import annotations
 
-import contextlib
 import json
 from pathlib import Path
 
 import safetensors
 import torch
 import torch.nn as nn
-from transformers import AutoModelForSequenceClassification
 
 from bundle_integrity import file_sha256, valid_bundle_id
 from lora_bundle import (
     _HEX64_RE,
-    forward_logits,
     load_and_merge_lora_bundle,
 )
-from rocm_guard import patch_modernbert_triton, preserve_rope_fp32
+from rocm_guard import preserve_rope_fp32
 
 
 def load_full_bundle(
@@ -86,33 +83,3 @@ def load_bundle(
     if rel.endswith("model.safetensors") or (bundle_dir / "weights" / "model.safetensors").is_file() and not rel.endswith("lora_adapter.safetensors"):
         return load_full_bundle(model, bundle_dir, expected_base_model), "full"
     return load_and_merge_lora_bundle(model, bundle_dir, expected_base_model), "lora"
-
-
-def verify_full_reload_parity(
-    trained_model: nn.Module,
-    base_dir: Path,
-    bundle_dir: Path,
-    enc: dict[str, torch.Tensor],
-    device: torch.device,
-    use_triton: bool,
-) -> float:
-    amp_ctx = (lambda: torch.amp.autocast("cuda", dtype=torch.float16)) if use_triton else contextlib.nullcontext
-    trained_model.eval()
-    ids = enc["input_ids"].to(device)
-    mask = enc["attention_mask"].to(device)
-    with torch.inference_mode(), amp_ctx():
-        ref_logits = forward_logits(trained_model, ids, mask, use_triton).cpu()
-    reloaded = AutoModelForSequenceClassification.from_pretrained(str(base_dir), local_files_only=True).float()
-    load_full_bundle(reloaded, bundle_dir, base_dir.name)
-    reloaded.to(device).eval()
-    if use_triton:
-        patch_modernbert_triton(reloaded.model)
-    with torch.inference_mode(), amp_ctx():
-        new_logits = forward_logits(reloaded, ids, mask, use_triton).cpu()
-    if not torch.isfinite(new_logits).all():
-        raise RuntimeError("Reloaded full bundle logits contain NaN or Inf")
-    diff = float((ref_logits - new_logits).abs().max().item())
-    tol = 0.25 if use_triton else 1e-5
-    if diff >= tol:
-        raise RuntimeError(f"Full reload parity failed: max_abs_diff={diff:.3e} >= {tol}")
-    return diff

@@ -61,19 +61,6 @@ def inspect_kfd_queues(*, strict: bool = False) -> tuple[int, dict[str, int]]:
     return total, per_pid
 
 
-def enforce_kfd_safety(device: str, force_gpu: bool) -> None:
-    if device == "cpu" or force_gpu:
-        return
-    total, per_pid = inspect_kfd_queues()
-    if total + EST_TRAIN_KFD_QUEUES > MAX_KFD_QUEUES:
-        detail = ", ".join(f"pid={k}:{v}" for k, v in per_pid.items())
-        raise RuntimeError(
-            f"Refusing GPU training: active KFD queues={total} ({detail}); "
-            f"adding training ({EST_TRAIN_KFD_QUEUES}) would exceed cap {MAX_KFD_QUEUES}. "
-            "Stop other GPU processes or pass --device cpu / --force-gpu."
-        )
-
-
 def check_desktop_queues() -> None:
     queues, _ = inspect_kfd_queues(strict=True)
     if queues > MAX_DESKTOP_QUEUES:

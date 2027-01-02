@@ -69,6 +69,7 @@ wait_stopped() {
   done
 }
 
+# shellcheck disable=SC2329 # invoked via restore_services EXIT/INT/TERM trap
 stop_local_llm() {
   if [ -n "$LLM_PID" ]; then
     kill "$LLM_PID" >/dev/null 2>&1 || true
@@ -85,6 +86,7 @@ stop_local_llm() {
   fi
 }
 
+# shellcheck disable=SC2329 # invoked via EXIT/INT/TERM trap
 restore_services() {
   if [ "$RESTORED" = 1 ]; then
     return
@@ -109,6 +111,7 @@ restore_services() {
   fi
 }
 
+# shellcheck disable=SC2329 # invoked via INT/TERM trap
 forward_signal() {
   local sig="$1"
   if [ -n "$PERTINAX_PID" ] && kill -0 "$PERTINAX_PID" >/dev/null 2>&1; then
@@ -124,11 +127,19 @@ forward_signal() {
   exit 143
 }
 
+ensure_private_dir() {
+  local dir="$1"
+  if [ -d "$dir" ]; then
+    return 0
+  fi
+  (umask 077 && mkdir -p "$dir") 2>/dev/null
+}
+
 write_llm_status() {
   local msg="$1"
   local sdir tmp
   sdir="$(dirname "$LLM_STATUS")"
-  mkdir -p -m 700 "$sdir" 2>/dev/null || return 1
+  ensure_private_dir "$sdir" || return 1
   if [ -L "$LLM_STATUS" ] || [ -p "$LLM_STATUS" ] || [ -d "$LLM_STATUS" ]; then
     return 1
   fi
@@ -159,7 +170,10 @@ start_local_llm() {
   fi
   local log_dir
   log_dir="$(dirname "$LLM_LOG")"
-  mkdir -p -m 700 "$log_dir"
+  if ! ensure_private_dir "$log_dir"; then
+    write_llm_status "failed:unable to create log directory" || true
+    exit 0
+  fi
   if [ -L "$LLM_LOG" ]; then
     write_llm_status "failed:refused symlink log path" || true
     exit 0
@@ -169,6 +183,7 @@ start_local_llm() {
     read -r -a extra <<< "${PERTINAX_VOICE_LLM_EXTRA_ARGS}"
   fi
   local child_pid="" stopping=0
+  # shellcheck disable=SC2329 # invoked via INT/TERM trap
   stop_llm_child() {
     stopping=1
     local target="${child_pid:-${!:-}}"

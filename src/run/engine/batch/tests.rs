@@ -71,7 +71,7 @@ fn web_batch_calls_picker_once_for_multiple_fills_and_stops_on_confirm() {
         {"verb": "fill", "target": {"text": "Password"}, "value": "secret"},
         {"verb": "fill", "target": {"text": "Email"}, "value": "ada@example.org"}
     ])).unwrap();
-    assert_eq!(batchable_web_len(&risky, Mode::AutoAccept), 1.min(0));
+    assert_eq!(batchable_web_len(&risky, Mode::AutoAccept), 0);
 }
 
 #[test]
