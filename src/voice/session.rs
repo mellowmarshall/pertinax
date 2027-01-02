@@ -192,7 +192,7 @@ impl VoiceSession {
             task: None,
             done_tasks: Vec::new(),
             failed_tasks: Vec::new(),
-            overlay_hold_ms: Some(350),
+            overlay_hold_ms: Some(0),
             include_text: false,
             steps,
         };
@@ -346,3 +346,6 @@ impl VoiceSession {
         self.watch.wait_idle(std::time::Duration::from_millis(2500));
     }
 }
+
+#[cfg(test)]
+mod tests;

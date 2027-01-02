@@ -309,9 +309,117 @@ fn dispatch_handles_finish_reason_origin_context_and_fatal_hip_recovery() {
     assert_eq!(dispatch(&st_rf, &health, &stop_rf).0, 503);
 
     let stop2 = AtomicBool::new(false);
-    let st_panic = ServerState::new(MockBackend { mode: MockMode::Panic, calls: Arc::new(AtomicUsize::new(0)), resets: 0 }, tok, 256);
+    let st_panic = ServerState::new(MockBackend { mode: MockMode::Panic, calls: Arc::new(AtomicUsize::new(0)), resets: 0 }, Arc::clone(&tok), 256);
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let _ = dispatch(&st_panic, &ok_req, &stop2);
     }));
     assert_eq!(dispatch(&st_panic, &health, &stop2).0, 503);
+}
+
+#[derive(Default)]
+struct CaptureBackend {
+    saved_prefix: Vec<i32>,
+    last_max_new: usize,
+}
+
+impl ChatBackend for CaptureBackend {
+    fn generate_greedy(
+        &mut self,
+        prompt_tokens: &[i32],
+        max_new: usize,
+        pin_sys_len: Option<usize>,
+        stop_flag: Option<&AtomicBool>,
+    ) -> Result<GenerationResult, GenError> {
+        if stop_flag.is_some_and(|f| f.load(Ordering::Acquire)) {
+            return Err(GenError::ShuttingDown);
+        }
+        let cached = if !self.saved_prefix.is_empty()
+            && prompt_tokens.len() > self.saved_prefix.len()
+            && prompt_tokens[..self.saved_prefix.len()] == self.saved_prefix[..]
+        {
+            self.saved_prefix.len()
+        } else {
+            if let Some(plen) = pin_sys_len
+                && plen > 16
+                && plen < prompt_tokens.len()
+            {
+                self.saved_prefix = prompt_tokens[..plen].to_vec();
+            }
+            0
+        };
+        self.last_max_new = max_new;
+        Ok(GenerationResult {
+            text: r#"{"steps":[],"reply":"ok"}"#.into(),
+            token_ids: vec![1; max_new.min(10)],
+            finish_reason: "length",
+            prompt_tokens: prompt_tokens.len(),
+            cached_tokens: cached,
+            prompt_ms: 1.0,
+            decode_ms: 2.0,
+            decode_tps: 500.0,
+            mtp_drafted: 6,
+            mtp_accepted: 4,
+        })
+    }
+
+    fn reset_after_error(&mut self) -> Result<(), String> {
+        self.saved_prefix.clear();
+        Ok(())
+    }
+}
+
+#[test]
+fn warm_voice_prefix_matches_fallback_http_prefix_and_handles_edge_cases() {
+    const { assert!(WARMUP_MAX_TOKENS >= 9) };
+    let tok = test_tokenizer();
+    let stop = AtomicBool::new(false);
+    let mut cap = CaptureBackend::default();
+
+    let out = warm_voice_prefix(&mut cap, &tok, 1536, &stop).unwrap();
+    let expected_prefix = match out {
+        WarmupOutcome::Warmed { prefix_tokens, gen_tokens, mtp_drafted, mtp_accepted, .. } => {
+            assert!(prefix_tokens > 16);
+            assert_eq!(gen_tokens, WARMUP_MAX_TOKENS);
+            assert_eq!((mtp_drafted, mtp_accepted), (6, 4));
+            prefix_tokens
+        }
+        other => panic!("expected Warmed, got {other:?}"),
+    };
+    assert_eq!(cap.last_max_new, WARMUP_MAX_TOKENS);
+    assert_eq!(cap.saved_prefix.len(), expected_prefix);
+
+    let fb_req = crate::voice::fallback::FallbackRequest {
+        utterance: "open pricing".into(),
+        surface: "web".into(),
+        url: Some("https://example.com".into()),
+        tab: Some("1".into()),
+        app: None,
+        reason: "no_candidate".into(),
+        candidates: vec![serde_json::json!({"id": "e9", "role": "link", "name": "Pricing"})],
+        page_text: None,
+    };
+    let fb_body = crate::voice::fallback_http::chat_request_body("Qwen4", &fb_req);
+    let st = ServerState::new(cap, Arc::clone(&tok), 1536);
+    let http_req = HttpReq {
+        method: "POST".into(),
+        path: "/v1/chat/completions".into(),
+        body: fb_body,
+        keep_alive: false,
+        host: Some("127.0.0.1:18082".into()),
+        origin: None,
+    };
+    let (code, _, resp_body) = dispatch(&st, &http_req, &stop);
+    assert_eq!(code, 200);
+    let v: serde_json::Value = serde_json::from_slice(&resp_body).unwrap();
+    assert_eq!(v["timings"]["cache_n"].as_u64(), Some(expected_prefix as u64));
+
+    let mut small_cap = CaptureBackend::default();
+    assert_eq!(warm_voice_prefix(&mut small_cap, &tok, 128, &stop).unwrap(), WarmupOutcome::SkippedTooSmall);
+    assert!(small_cap.saved_prefix.is_empty());
+
+    let stop_now = AtomicBool::new(true);
+    assert_eq!(warm_voice_prefix(&mut small_cap, &tok, 1536, &stop_now).unwrap(), WarmupOutcome::ShuttingDown);
+
+    let mut err_backend = MockBackend { mode: MockMode::HipErr { reset_ok: true, delay_ms: 0 }, calls: Arc::new(AtomicUsize::new(0)), resets: 0 };
+    assert!(warm_voice_prefix(&mut err_backend, &tok, 1536, &stop).unwrap_err().contains("voice prefix warmup failed"));
 }

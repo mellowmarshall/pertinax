@@ -395,7 +395,8 @@ def run_live(asr: CpuTranscriber, mic: str, silence_ms_limit: int, min_rms: floa
                     silence_ms += FRAME_MS
                 if silence_ms >= silence_ms_limit or len(utt) * FRAME_MS >= MAX_UTT_MS:
                     in_speech = False
-                    pre = [] if len(utt) * FRAME_MS >= MAX_UTT_MS else utt[-pre_max:]
+                    keep_silence = min(pre_max, silence_ms // FRAME_MS)
+                    pre = [] if (len(utt) * FRAME_MS >= MAX_UTT_MS or keep_silence <= 0) else utt[-keep_silence:]
                     if speech_ms >= MIN_SPEECH_MS:
                         try:
                             pending.put_nowait(b"".join(utt))

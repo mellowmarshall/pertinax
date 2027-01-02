@@ -41,7 +41,7 @@ pub fn parse_loopback_http(url: &str) -> Result<(String, u16, String), String> {
     Ok((host.to_string(), port, path.to_string()))
 }
 
-fn chat_request_body(model: &str, req: &FallbackRequest) -> Vec<u8> {
+pub(super) fn chat_request_body(model: &str, req: &FallbackRequest) -> Vec<u8> {
     let user_msg = compact_user_payload(req).to_string();
     let schema = json!({
         "type": "object",
