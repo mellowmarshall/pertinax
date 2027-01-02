@@ -84,6 +84,9 @@ pub fn default_qwen4_lib_candidates(explicit: Option<&Path>) -> Result<Vec<PathB
         if let Some(parent) = dir.parent() {
             out.push(parent.join("lib").join("libqwen4_hip.so"));
             out.push(parent.join("native").join("qwen4_hip").join("libqwen4_hip.so"));
+            if let Some(grandparent) = parent.parent() {
+                out.push(grandparent.join("native").join("qwen4_hip").join("libqwen4_hip.so"));
+            }
         }
     }
     Ok(out)

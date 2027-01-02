@@ -1,5 +1,6 @@
 use super::circuit::{HttpOptions, read_launcher_status_at};
 use super::*;
+use std::io::Read;
 use std::net::TcpListener;
 use std::os::unix::fs::symlink;
 
@@ -136,4 +137,12 @@ fn healthy_circuit_uses_full_request_timeout_above_steady_retry_budget() {
     let r2 = invoke_http_with_options(&url, "local", &sample_req(), &opts).unwrap();
     assert_eq!(r2.steps.len(), 1);
     let _ = srv.join();
+}
+
+#[test]
+fn warmup_budget_covers_cold_native_model_load_above_request_timeout() {
+    let opts = default_http_options(None);
+    assert!(opts.warmup_budget >= Duration::from_secs(45));
+    assert_eq!(opts.request_timeout, Duration::from_secs(25));
+    assert_eq!(opts.steady_budget, Duration::from_secs(2));
 }
