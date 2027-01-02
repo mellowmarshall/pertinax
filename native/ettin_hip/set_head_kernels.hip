@@ -154,8 +154,10 @@ static __global__ void set_mha_f32_kernel(
     int d = num_heads * head_dim;
     float scale = rsqrtf((float)head_dim);
     const float* q_row = qkv + (int64_t)q_pos * (3 * d) + (int64_t)h * head_dim;
-    float q0 = q_row[lane] * scale;
-    float q1 = (lane + 32 < head_dim) ? (q_row[lane + 32] * scale) : 0.0f;
+    bool has0 = lane < head_dim;
+    bool has1 = (lane + 32) < head_dim;
+    float q0 = has0 ? (q_row[lane] * scale) : 0.0f;
+    float q1 = has1 ? (q_row[lane + 32] * scale) : 0.0f;
 
     float m_val = -1e30f;
     float l_val = 0.0f;
@@ -164,13 +166,15 @@ static __global__ void set_mha_f32_kernel(
     for (int kp = 0; kp < width; ++kp) {
         const float* k_row = qkv + (int64_t)kp * (3 * d) + d + (int64_t)h * head_dim;
         const float* v_row = qkv + (int64_t)kp * (3 * d) + 2 * d + (int64_t)h * head_dim;
-        float dot = q0 * k_row[lane] + ((lane + 32 < head_dim) ? (q1 * k_row[lane + 32]) : 0.0f);
+        float dot = (has0 ? (q0 * k_row[lane]) : 0.0f) + (has1 ? (q1 * k_row[lane + 32]) : 0.0f);
         dot = wave_reduce_sum(dot);
         float m_new = fmaxf(m_val, dot);
         float alpha = expf(m_val - m_new);
         float p = expf(dot - m_new);
-        a0 = a0 * alpha + p * v_row[lane];
-        if (lane + 32 < head_dim) {
+        if (has0) {
+            a0 = a0 * alpha + p * v_row[lane];
+        }
+        if (has1) {
             a1 = a1 * alpha + p * v_row[lane + 32];
         }
         l_val = l_val * alpha + p;
@@ -178,8 +182,10 @@ static __global__ void set_mha_f32_kernel(
     }
     float inv_l = (l_val > 0.0f) ? (1.0f / l_val) : 0.0f;
     float* dst = out + (int64_t)q_pos * d + (int64_t)h * head_dim;
-    dst[lane] = a0 * inv_l;
-    if (lane + 32 < head_dim) {
+    if (has0) {
+        dst[lane] = a0 * inv_l;
+    }
+    if (has1) {
         dst[lane + 32] = a1 * inv_l;
     }
 }

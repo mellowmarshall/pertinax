@@ -128,13 +128,13 @@ impl BpeTokenizer {
     pub fn from_json_str(raw: &str) -> Result<BpeTokenizer, String> {
         let parsed: TokenizerJson = serde_json::from_str(raw).map_err(|e| format!("parse tokenizer.json: {e}"))?;
         let mut vocab = parsed.model.vocab;
-        let mut specials = Vec::new();
+        let mut added_specials = Vec::new();
         let mut trie = vec![TrieNode::new()];
         for tok in &parsed.added_tokens {
             vocab.entry(tok.content.clone()).or_insert(tok.id);
             if tok.special {
                 if !tok.content.is_empty() {
-                    specials.push(tok.content.clone());
+                    added_specials.push(tok.content.clone());
                 }
             } else if !tok.content.is_empty() {
                 let mut node = 0usize;
@@ -152,6 +152,12 @@ impl BpeTokenizer {
                 trie[node].token_id = Some(tok.id);
             }
         }
+        let mut specials: Vec<String> = parsed
+            .post_processor
+            .as_ref()
+            .map(|p| p.special_tokens.keys().filter(|k| !k.is_empty()).cloned().collect())
+            .filter(|v: &Vec<String>| !v.is_empty())
+            .unwrap_or(added_specials);
         specials.sort_by(|a, b| b.len().cmp(&a.len()).then(a.cmp(b)));
         specials.dedup();
 

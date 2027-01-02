@@ -70,7 +70,7 @@ fn load_hip_lib(explicit: Option<&Path>) -> Result<(HipLib, PathBuf), String> {
 impl NativeSetEngine {
     pub fn load(opts: &NativePickerOpts) -> Result<NativeSetEngine, String> {
         if opts.enforce_kfd_cap {
-            let (queues, _) = inspect_kfd_compute_queues(false)?;
+            let (queues, _) = inspect_kfd_compute_queues(true)?;
             if queues > opts.max_compute_queues {
                 return Err(format!("refusing ROCm startup with {queues} active compute KFD queues (limit {})", opts.max_compute_queues));
             }
@@ -229,7 +229,12 @@ impl NativeSetEngine {
             self.last_error = Some(e.clone());
             return Err(e);
         }
+        self.last_error = None;
         Ok(out_logits)
+    }
+
+    pub fn cached_graphs(&self) -> i32 {
+        self.hip.info().map(|i| i.cached_graphs).unwrap_or(0)
     }
 
     pub fn warm(&mut self) -> Result<(), String> {

@@ -44,6 +44,8 @@ struct GraphEntry {
 struct EttinHipEngine {
     static constexpr size_t MAX_GRAPH_CACHE = 32;
     static constexpr int MAX_SET_WIDTH = 257;
+    static constexpr int MAX_SET_QUERIES = 64;
+    static constexpr int MAX_HIDDEN_SIZE = 2048;
 
     EttinConfig cfg{};
     hipStream_t stream = nullptr;

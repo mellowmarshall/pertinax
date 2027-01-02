@@ -35,7 +35,9 @@ __device__ __forceinline__ float block_reduce_sum(float v, float* smem) {
         smem[0] = out;
     }
     __syncthreads();
-    return smem[0];
+    float res = smem[0];
+    __syncthreads();
+    return res;
 }
 
 __device__ __forceinline__ float gelu_exact(float x) {

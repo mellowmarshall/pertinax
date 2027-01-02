@@ -18,6 +18,13 @@ bool EttinHipEngine::run_set_head(
     const int hd = d / nh;
     const int ffn = cfg.set_ffn;
 
+    const int max_dev_logits = cfg.max_total_pairs + MAX_SET_QUERIES;
+    if (num_queries <= 0 || num_queries > MAX_SET_QUERIES) {
+        err = "num_queries out of bounds";
+        return false;
+    }
+
+    (void)hipGetLastError();
     hipError_t st = hipMemcpyAsync(d_restore, restore_idx, (size_t)total_pairs * sizeof(int32_t), hipMemcpyHostToDevice, stream);
     if (st != hipSuccess) {
         err = std::string("restore H2D copy failed: ") + hipGetErrorString(st);
@@ -50,7 +57,7 @@ bool EttinHipEngine::run_set_head(
     for (int q = 0; q < num_queries; ++q) {
         int k = query_sizes[q];
         int w = k + 1;
-        if (k < 0 || w > MAX_SET_WIDTH || pair_off + k > total_pairs || out_off + w > out_logits_cap) {
+        if (k < 0 || w > MAX_SET_WIDTH || pair_off + k > total_pairs || out_off + w > out_logits_cap || out_off + w > max_dev_logits) {
             err = "query_sizes out of bounds";
             return false;
         }
@@ -106,6 +113,11 @@ bool EttinHipEngine::run_set_head(
         out_off += w;
     }
 
+    st = hipGetLastError();
+    if (st != hipSuccess) {
+        err = std::string("set_head kernel launch failed: ") + hipGetErrorString(st);
+        return false;
+    }
     st = hipMemcpyAsync(out_logits, d_set_logits, (size_t)out_off * sizeof(float), hipMemcpyDeviceToHost, stream);
     if (st == hipSuccess) {
         st = hipStreamSynchronize(stream);

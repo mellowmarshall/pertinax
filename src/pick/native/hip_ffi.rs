@@ -162,7 +162,6 @@ pub fn default_hip_lib_candidates(explicit: Option<&Path>) -> Vec<PathBuf> {
             out.push(parent.join("native").join("ettin_hip").join("libettin_hip.so"));
         }
     }
-    out.push(PathBuf::from("native/ettin_hip/libettin_hip.so"));
     out
 }
 

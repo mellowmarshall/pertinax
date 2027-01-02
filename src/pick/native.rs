@@ -1,6 +1,7 @@
 pub mod engine;
 pub mod format;
 pub mod hip_ffi;
+pub mod lock;
 pub mod pretok;
 pub mod safetensors;
 pub mod server;
@@ -127,7 +128,12 @@ pub fn inspect_kfd_compute_queues_at(proc_root: &Path, strict: bool) -> Result<(
     let mut per_pid = BTreeMap::new();
     let mut total = 0usize;
     let entries = std::fs::read_dir(proc_root).map_err(|e| format!("read {}: {e}", proc_root.display()))?;
-    for entry in entries.flatten() {
+    for entry_res in entries {
+        let entry = match entry_res {
+            Ok(e) => e,
+            Err(e) if strict => return Err(format!("read {}: {e}", proc_root.display())),
+            Err(_) => continue,
+        };
         let qdir = entry.path().join("queues");
         let queues = match std::fs::read_dir(&qdir) {
             Ok(rd) => rd,
@@ -136,7 +142,12 @@ pub fn inspect_kfd_compute_queues_at(proc_root: &Path, strict: bool) -> Result<(
             Err(_) => continue,
         };
         let mut count = 0usize;
-        for q in queues.flatten() {
+        for q_res in queues {
+            let q = match q_res {
+                Ok(q) => q,
+                Err(e) if strict => return Err(format!("read {}: {e}", qdir.display())),
+                Err(_) => continue,
+            };
             if is_compute_queue(&q.path()) {
                 count += 1;
             }

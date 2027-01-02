@@ -1,89 +1,28 @@
 use super::engine::{NativePickerOpts, NativeSetEngine};
+use super::lock::{AcquireErr, ServerState};
 use super::unix_http::{BoundSocket, HttpReq, read_http_req, write_json_resp};
 use crate::args::Args;
 use crate::pick::wire::default_socket;
 use serde::Deserialize;
 use std::io::ErrorKind;
+use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 const MAX_CANDS: usize = 256;
+const MAX_CAND_ID_CHARS: usize = 128;
+const MAX_CAND_TEXT_CHARS: usize = 2048;
+const MAX_QUERY_CHARS: usize = 1024;
+const MAX_VERB_CHARS: usize = 32;
 const MAX_BATCH_QUERIES: usize = 32;
 const MAX_CONCURRENT_CLIENTS: usize = 16;
 const LOCK_TIMEOUT: Duration = Duration::from_millis(500);
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
-
-struct LockedEngine {
-    busy: Mutex<bool>,
-    cv: Condvar,
-    inner: Mutex<NativeSetEngine>,
-}
-
-struct EnginePermit<'a> {
-    owner: &'a LockedEngine,
-    guard: Option<std::sync::MutexGuard<'a, NativeSetEngine>>,
-}
-
-impl std::ops::Deref for EnginePermit<'_> {
-    type Target = NativeSetEngine;
-    fn deref(&self) -> &NativeSetEngine {
-        self.guard.as_ref().unwrap()
-    }
-}
-
-impl std::ops::DerefMut for EnginePermit<'_> {
-    fn deref_mut(&mut self) -> &mut NativeSetEngine {
-        self.guard.as_mut().unwrap()
-    }
-}
-
-impl Drop for EnginePermit<'_> {
-    fn drop(&mut self) {
-        self.guard.take();
-        if let Ok(mut b) = self.owner.busy.lock() {
-            *b = false;
-            self.owner.cv.notify_one();
-        }
-    }
-}
-
-impl LockedEngine {
-    fn new(engine: NativeSetEngine) -> LockedEngine {
-        LockedEngine { busy: Mutex::new(false), cv: Condvar::new(), inner: Mutex::new(engine) }
-    }
-
-    fn acquire(&self, timeout: Duration) -> Option<EnginePermit<'_>> {
-        let deadline = Instant::now() + timeout;
-        let mut busy = self.busy.lock().ok()?;
-        while *busy {
-            let rem = deadline.saturating_duration_since(Instant::now());
-            if rem.is_zero() {
-                return None;
-            }
-            let (g, res) = self.cv.wait_timeout(busy, rem).ok()?;
-            busy = g;
-            if res.timed_out() && *busy {
-                return None;
-            }
-        }
-        *busy = true;
-        drop(busy);
-        match self.inner.lock() {
-            Ok(guard) => Some(EnginePermit { owner: self, guard: Some(guard) }),
-            Err(_) => {
-                if let Ok(mut b) = self.busy.lock() {
-                    *b = false;
-                    self.cv.notify_one();
-                }
-                None
-            }
-        }
-    }
-}
+const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
 
 static STOP_FLAG: AtomicBool = AtomicBool::new(false);
 static ACTIVE_CLIENTS: AtomicUsize = AtomicUsize::new(0);
@@ -102,7 +41,6 @@ extern "C" fn on_signal(_: libc::c_int) {
 
 #[derive(Debug, Deserialize)]
 struct ApiCandidate {
-    #[allow(dead_code)]
     id: String,
     text: String,
 }
@@ -141,52 +79,73 @@ fn default_mode() -> String {
     "auto".into()
 }
 
-fn dispatch(engine: &Arc<LockedEngine>, req: &HttpReq) -> (u16, &'static str, Vec<u8>) {
+fn valid_mode(mode: &str) -> bool {
+    matches!(mode, "auto" | "gte" | "laya" | "listwise")
+}
+
+fn valid_query_fields(query: &str, verb: Option<&str>) -> bool {
+    query.chars().count() <= MAX_QUERY_CHARS && verb.is_none_or(|v| v.chars().count() <= MAX_VERB_CHARS)
+}
+
+fn valid_candidates(cands: &[ApiCandidate]) -> bool {
+    cands.len() <= MAX_CANDS && cands.iter().all(|c| c.id.chars().count() <= MAX_CAND_ID_CHARS && c.text.chars().count() <= MAX_CAND_TEXT_CHARS)
+}
+
+fn validate_pick(req: &ApiPickRequest) -> bool {
+    valid_mode(&req.mode) && valid_query_fields(&req.query, req.verb.as_deref()) && valid_candidates(&req.candidates)
+}
+
+fn acquire_err_resp(err: AcquireErr) -> (u16, &'static str, Vec<u8>) {
+    match err {
+        AcquireErr::Busy => (503, "Service Unavailable", br#"{"error":"busy"}"#.to_vec()),
+        AcquireErr::Poisoned => {
+            STOP_FLAG.store(true, Ordering::SeqCst);
+            (500, "Internal Server Error", br#"{"error":"engine_poisoned"}"#.to_vec())
+        }
+    }
+}
+
+fn dispatch(state: &Arc<ServerState>, req: &HttpReq) -> (u16, &'static str, Vec<u8>) {
     match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/healthz") => {
-            let Some(guard) = engine.acquire(LOCK_TIMEOUT) else {
-                return (503, "Service Unavailable", br#"{"error":"busy"}"#.to_vec());
-            };
-            (200, "OK", serde_json::to_vec(&guard.healthz_json()).unwrap_or_default())
-        }
-        ("GET", "/v1/policy") => {
-            let Some(guard) = engine.acquire(LOCK_TIMEOUT) else {
-                return (503, "Service Unavailable", br#"{"error":"busy"}"#.to_vec());
-            };
-            (200, "OK", guard.manifest_raw.clone())
-        }
+        ("GET", "/healthz") => (200, "OK", serde_json::to_vec(&state.healthz_json()).unwrap_or_default()),
+        ("GET", "/v1/policy") => (200, "OK", state.manifest_raw.clone()),
         ("POST", "/v1/pick") => {
             let parsed: ApiPickRequest = match serde_json::from_slice(&req.body) {
                 Ok(v) => v,
                 Err(e) => return (422, "Unprocessable Entity", serde_json::to_vec(&serde_json::json!({"error": "invalid_request", "detail": e.to_string()})).unwrap_or_default()),
             };
-            if !matches!(parsed.mode.as_str(), "auto" | "gte" | "laya" | "listwise") {
+            if !validate_pick(&parsed) {
                 return (422, "Unprocessable Entity", br#"{"error":"invalid_request"}"#.to_vec());
             }
             if parsed.mode == "laya" {
                 return (503, "Service Unavailable", br#"{"error":"laya-browser model is not loaded"}"#.to_vec());
             }
-            if parsed.candidates.len() > MAX_CANDS || parsed.query.len() > 1024 {
-                return (422, "Unprocessable Entity", br#"{"error":"invalid_request"}"#.to_vec());
-            }
             let cands: Vec<String> = parsed.candidates.into_iter().map(|c| c.text).collect();
-            let Some(mut guard) = engine.acquire(LOCK_TIMEOUT) else {
-                return (503, "Service Unavailable", br#"{"error":"busy"}"#.to_vec());
+            let mut guard = match state.engine.acquire(LOCK_TIMEOUT) {
+                Ok(g) => g,
+                Err(e) => return acquire_err_resp(e),
             };
             match guard.score(&parsed.query, &cands, parsed.verb.as_deref()) {
-                Ok(r) => (
-                    200,
-                    "OK",
-                    serde_json::to_vec(&serde_json::json!({
-                        "scores": r.scores,
-                        "logits": r.logits,
-                        "abstention": r.abstention,
-                        "model": r.model,
-                        "latency_ms": r.latency_ms,
-                    }))
-                    .unwrap_or_default(),
-                ),
-                Err(e) => (503, "Service Unavailable", serde_json::to_vec(&serde_json::json!({"error": e})).unwrap_or_default()),
+                Ok(r) => {
+                    state.cached_graphs.store(guard.cached_graphs(), Ordering::Relaxed);
+                    state.set_last_error(None);
+                    (
+                        200,
+                        "OK",
+                        serde_json::to_vec(&serde_json::json!({
+                            "scores": r.scores,
+                            "logits": r.logits,
+                            "abstention": r.abstention,
+                            "model": r.model,
+                            "latency_ms": r.latency_ms,
+                        }))
+                        .unwrap_or_default(),
+                    )
+                }
+                Err(e) => {
+                    state.set_last_error(Some(e.clone()));
+                    (503, "Service Unavailable", serde_json::to_vec(&serde_json::json!({"error": e})).unwrap_or_default())
+                }
             }
         }
         ("POST", "/v1/pick_batch") => {
@@ -195,30 +154,39 @@ fn dispatch(engine: &Arc<LockedEngine>, req: &HttpReq) -> (u16, &'static str, Ve
                 Ok(v) => v,
                 Err(e) => return (422, "Unprocessable Entity", serde_json::to_vec(&serde_json::json!({"error": "invalid_request", "detail": e.to_string()})).unwrap_or_default()),
             };
-            if !matches!(parsed.mode.as_str(), "auto" | "gte" | "laya" | "listwise") {
+            if !valid_mode(&parsed.mode) {
                 return (422, "Unprocessable Entity", br#"{"error":"invalid_request"}"#.to_vec());
             }
             if parsed.mode == "laya" {
                 return (503, "Service Unavailable", br#"{"error":"laya-browser model is not loaded"}"#.to_vec());
             }
             let items: Vec<(String, Vec<String>, Option<String>)> = if let Some(raw_items) = parsed.items {
-                if raw_items.len() > MAX_BATCH_QUERIES || raw_items.iter().any(|r| r.candidates.len() > MAX_CANDS) {
+                if raw_items.len() > MAX_BATCH_QUERIES || raw_items.iter().any(|r| !validate_pick(r)) {
                     return (422, "Unprocessable Entity", br#"{"error":"invalid_request"}"#.to_vec());
+                }
+                if raw_items.iter().any(|r| r.mode == "laya") {
+                    return (503, "Service Unavailable", br#"{"error":"laya-browser model is not loaded"}"#.to_vec());
                 }
                 raw_items.into_iter().map(|r| (r.query, r.candidates.into_iter().map(|c| c.text).collect(), r.verb)).collect()
             } else {
-                if parsed.queries.len() > MAX_BATCH_QUERIES || parsed.candidates.len() > MAX_CANDS {
+                if parsed.queries.len() > MAX_BATCH_QUERIES
+                    || !valid_candidates(&parsed.candidates)
+                    || parsed.queries.iter().any(|q| !valid_query_fields(&q.query, q.verb.as_deref()))
+                {
                     return (422, "Unprocessable Entity", br#"{"error":"invalid_request"}"#.to_vec());
                 }
                 let texts: Vec<String> = parsed.candidates.into_iter().map(|c| c.text).collect();
                 parsed.queries.into_iter().map(|q| (q.query, texts.clone(), q.verb)).collect()
             };
-            let Some(mut guard) = engine.acquire(LOCK_TIMEOUT) else {
-                return (503, "Service Unavailable", br#"{"error":"busy"}"#.to_vec());
+            let mut guard = match state.engine.acquire(LOCK_TIMEOUT) {
+                Ok(g) => g,
+                Err(e) => return acquire_err_resp(e),
             };
             let model = guard.model_name.clone();
             match guard.score_batch(&items) {
                 Ok(rows) => {
+                    state.cached_graphs.store(guard.cached_graphs(), Ordering::Relaxed);
+                    state.set_last_error(None);
                     let results: Vec<serde_json::Value> = rows
                         .into_iter()
                         .map(|r| serde_json::json!({"scores": r.scores, "logits": r.logits, "abstention": r.abstention, "model": r.model, "latency_ms": r.latency_ms}))
@@ -226,14 +194,17 @@ fn dispatch(engine: &Arc<LockedEngine>, req: &HttpReq) -> (u16, &'static str, Ve
                     let total_ms = (t0.elapsed().as_secs_f64() * 1000.0 * 1000.0).round() / 1000.0;
                     (200, "OK", serde_json::to_vec(&serde_json::json!({"results": results, "model": model, "latency_ms": total_ms})).unwrap_or_default())
                 }
-                Err(e) => (503, "Service Unavailable", serde_json::to_vec(&serde_json::json!({"error": e})).unwrap_or_default()),
+                Err(e) => {
+                    state.set_last_error(Some(e.clone()));
+                    (503, "Service Unavailable", serde_json::to_vec(&serde_json::json!({"error": e})).unwrap_or_default())
+                }
             }
         }
         _ => (404, "Not Found", br#"{"error":"not_found"}"#.to_vec()),
     }
 }
 
-fn handle_client(mut stream: UnixStream, engine: Arc<LockedEngine>) {
+fn handle_client(mut stream: UnixStream, state: Arc<ServerState>) {
     let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
     let mut leftover = Vec::new();
@@ -246,11 +217,17 @@ fn handle_client(mut stream: UnixStream, engine: Arc<LockedEngine>) {
                 break;
             }
         };
-        let (status, reason, body) = dispatch(&engine, &req);
+        let (status, reason, body) = dispatch(&state, &req);
         if write_json_resp(&mut stream, status, reason, &body, req.keep_alive).is_err() || !req.keep_alive {
             break;
         }
     }
+}
+
+fn poll_listener(fd: i32, timeout_ms: i32) -> bool {
+    let mut pfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+    let rc = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
+    rc > 0 && (pfd.revents & libc::POLLIN) != 0
 }
 
 pub fn cli(a: &Args) -> Result<ExitCode, String> {
@@ -279,7 +256,7 @@ pub fn cli(a: &Args) -> Result<ExitCode, String> {
     if !a.has("no-warmup") {
         engine.warm()?;
     }
-    let health = engine.healthz_json();
+    let state = Arc::new(ServerState::new(engine));
     let bound = BoundSocket::bind(sock_path.clone())?;
 
     STOP_FLAG.store(false, Ordering::SeqCst);
@@ -292,11 +269,14 @@ pub fn cli(a: &Args) -> Result<ExitCode, String> {
         "Native picker ready in {:.1} ms on unix://{}: {}",
         t0.elapsed().as_secs_f64() * 1000.0,
         sock_path.display(),
-        health
+        state.healthz_json()
     );
 
-    let shared = Arc::new(LockedEngine::new(engine));
+    let listen_fd = bound.listener.as_raw_fd();
     while !STOP_FLAG.load(Ordering::Relaxed) {
+        if !poll_listener(listen_fd, 100) {
+            continue;
+        }
         match bound.listener.accept() {
             Ok((mut stream, _)) => {
                 let _ = stream.set_nonblocking(false);
@@ -305,18 +285,43 @@ pub fn cli(a: &Args) -> Result<ExitCode, String> {
                     let _ = write_json_resp(&mut stream, 503, "Service Unavailable", br#"{"error":"busy"}"#, false);
                     continue;
                 }
-                let eng = Arc::clone(&shared);
-                std::thread::spawn(move || {
+                let st = Arc::clone(&state);
+                let spawned = std::thread::Builder::new().name("picker-client".into()).spawn(move || {
                     let _guard = ClientGuard;
-                    handle_client(stream, eng);
+                    handle_client(stream, st);
                 });
+                if spawned.is_err() {
+                    ACTIVE_CLIENTS.fetch_sub(1, Ordering::AcqRel);
+                }
             }
-            Err(e) if e.kind() == ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(10));
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => continue,
+            Err(e) if matches!(e.raw_os_error(), Some(libc::EMFILE | libc::ENFILE)) => {
+                std::thread::sleep(Duration::from_millis(25));
             }
-            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
             Err(e) => return Err(format!("accept failed: {e}")),
         }
     }
+
+    let drain_deadline = Instant::now() + SHUTDOWN_DRAIN_TIMEOUT;
+    while ACTIVE_CLIENTS.load(Ordering::Acquire) > 0 && Instant::now() < drain_deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn request_limits_count_characters_and_enforce_field_bounds() {
+        let jp_342 = "あ".repeat(342);
+        assert!(jp_342.len() > MAX_QUERY_CHARS && jp_342.chars().count() == 342);
+        assert!(valid_query_fields(&jp_342, Some("click")));
+        assert!(!valid_query_fields(&"a".repeat(1025), None));
+        assert!(!valid_query_fields("ok", Some(&"v".repeat(33))));
+        assert!(valid_candidates(&[ApiCandidate { id: "a".repeat(128), text: "b".repeat(2048) }]));
+        assert!(!valid_candidates(&[ApiCandidate { id: "a".repeat(129), text: "ok".into() }]));
+        assert!(!valid_candidates(&[ApiCandidate { id: "ok".into(), text: "b".repeat(2049) }]));
+    }
 }

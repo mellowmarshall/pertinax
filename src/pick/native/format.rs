@@ -39,9 +39,7 @@ fn strip_op_suffix(q: &str) -> (&str, Option<&'static str>) {
         return (q, None);
     };
     let inside = &trimmed[open + 1..trimmed.len() - 1];
-    let Some(rest) = inside.strip_prefix("op:").or_else(|| {
-        (inside.len() >= 3 && inside[..3].eq_ignore_ascii_case("op:")).then(|| &inside[3..])
-    }) else {
+    let Some(rest) = inside.get(..3).filter(|p| p.eq_ignore_ascii_case("op:")).map(|_| &inside[3..]) else {
         return (q, None);
     };
     let token = rest.trim();
@@ -189,8 +187,11 @@ pub fn expand_batch_pairs(items: &[(String, Vec<String>, Option<String>)], speci
 }
 
 pub fn chunk_ends(lengths: &[usize], chunk: usize, budget: Option<usize>, tight: bool) -> Result<Vec<usize>, String> {
+    if chunk == 0 {
+        return Err("chunk size must be positive".into());
+    }
     let n = lengths.len();
-    if n == 0 || chunk == 0 {
+    if n == 0 {
         return Ok(Vec::new());
     }
     if let Some(b) = budget
@@ -296,5 +297,16 @@ mod tests {
         assert_eq!(chunk_ends(&[10, 11, 12], 64, Some(8192), true).unwrap(), vec![3]);
         assert_eq!(chunk_ends(&[256; 40], 64, Some(8192), true).unwrap(), vec![8, 40]);
         assert_eq!(chunk_ends(&[], 64, Some(8192), true).unwrap(), Vec::<usize>::new());
+        assert!(chunk_ends(&[10], 0, Some(8192), true).is_err());
+    }
+
+    #[test]
+    fn non_ascii_bracketed_queries_do_not_panic() {
+        for q in ["Select language [niño]", "Open [abé]", "Pick [x日本]", "Click [€]"] {
+            let (clean, verb) = extract_verb_and_clean_query(q, None);
+            assert_eq!(clean, q);
+            assert_eq!(verb, None);
+        }
+        assert_eq!(extract_verb_and_clean_query("Save [OP: click]", None), ("Save".into(), Some("click")));
     }
 }

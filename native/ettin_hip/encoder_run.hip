@@ -81,6 +81,7 @@ bool EttinHipEngine::enqueue_encoder_chunk(int batch, int seq_len, std::string& 
     const int hd = h / nh;
     const int bs = batch * seq_len;
 
+    (void)hipGetLastError();
     hipLaunchKernelGGL(
         emb_layernorm_f16_kernel, dim3(bs), dim3(256), 0, stream,
         d_ids, tok_embeddings, emb_norm, d_x, bs, cfg.vocab_size, h, cfg.norm_eps
@@ -168,6 +169,11 @@ bool EttinHipEngine::enqueue_encoder_chunk(int batch, int seq_len, std::string& 
             );
         }
     }
+    hipError_t kst = hipGetLastError();
+    if (kst != hipSuccess) {
+        err = std::string("encoder kernel launch failed: ") + hipGetErrorString(kst);
+        return false;
+    }
     return true;
 }
 
@@ -199,11 +205,14 @@ bool EttinHipEngine::run_encoder_chunk(const EttinChunkDesc& chunk, int dst_offs
         if (it != graph_cache.end()) {
             it->second.lru = ++graph_tick;
             st = hipGraphLaunch(it->second.exec, stream);
-            if (st != hipSuccess) {
-                err = std::string("hipGraphLaunch failed: ") + hipGetErrorString(st);
-                return false;
+            if (st == hipSuccess) {
+                launched_graph = true;
+            } else {
+                (void)hipGraphExecDestroy(it->second.exec);
+                graph_cache.erase(it);
+                warmed_shapes.erase(key);
+                (void)hipGetLastError();
             }
-            launched_graph = true;
         } else if (warmed_shapes.count(key) > 0) {
             hipGraph_t graph = nullptr;
             hipGraphExec_t exec = nullptr;
@@ -226,11 +235,14 @@ bool EttinHipEngine::run_encoder_chunk(const EttinChunkDesc& chunk, int dst_offs
                         }
                         graph_cache[key] = GraphEntry{exec, ++graph_tick};
                         st = hipGraphLaunch(exec, stream);
-                        if (st != hipSuccess) {
-                            err = std::string("hipGraphLaunch after capture failed: ") + hipGetErrorString(st);
-                            return false;
+                        if (st == hipSuccess) {
+                            launched_graph = true;
+                        } else {
+                            (void)hipGraphExecDestroy(exec);
+                            graph_cache.erase(key);
+                            warmed_shapes.erase(key);
+                            (void)hipGetLastError();
                         }
-                        launched_graph = true;
                     } else {
                         (void)hipGraphDestroy(graph);
                         (void)hipGetLastError();

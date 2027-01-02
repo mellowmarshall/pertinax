@@ -48,7 +48,10 @@ fn remove_stale_socket(path: &Path) -> Result<(), String> {
 
 impl BoundSocket {
     pub fn bind(path: PathBuf) -> Result<BoundSocket, String> {
-        let parent = path.parent().ok_or("socket path has no parent")?;
+        let parent = match path.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p,
+            _ => Path::new("."),
+        };
         verify_socket_parent(parent)?;
         remove_stale_socket(&path)?;
         let old_umask = unsafe { libc::umask(0o177) };
@@ -97,6 +100,7 @@ pub fn read_http_req(stream: &mut UnixStream, leftover: &mut Vec<u8>) -> Result<
             Ok(0) => return if buf.is_empty() { Ok(None) } else { Err("truncated request".into()) },
             Ok(n) => buf.extend_from_slice(&tmp[..n]),
             Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) && buf.is_empty() => return Ok(None),
             Err(e) => return Err(e.to_string()),
         }
     };
@@ -106,12 +110,16 @@ pub fn read_http_req(stream: &mut UnixStream, leftover: &mut Vec<u8>) -> Result<
     let mut parts = first.split_whitespace();
     let method = parts.next().ok_or("missing method")?.to_string();
     let path = parts.next().ok_or("missing path")?.split('?').next().unwrap_or("").to_string();
+    let version = parts.next().unwrap_or("HTTP/1.1");
     let mut content_len: Option<usize> = None;
-    let mut keep_alive = true;
+    let mut keep_alive = version.eq_ignore_ascii_case("HTTP/1.1");
     for line in lines {
         let Some((k, v)) = line.split_once(':') else { continue };
         let (k, v) = (k.trim().to_ascii_lowercase(), v.trim());
         if k == "content-length" {
+            if v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) {
+                return Err("bad content-length".into());
+            }
             let n = v.parse::<usize>().map_err(|_| "bad content-length")?;
             if n > MAX_BODY_BYTES {
                 return Err("body too large".into());
@@ -122,8 +130,13 @@ pub fn read_http_req(stream: &mut UnixStream, leftover: &mut Vec<u8>) -> Result<
             content_len = Some(n);
         } else if k == "transfer-encoding" {
             return Err("unsupported transfer-encoding".into());
-        } else if k == "connection" && v.to_ascii_lowercase().contains("close") {
-            keep_alive = false;
+        } else if k == "connection" {
+            let lower = v.to_ascii_lowercase();
+            if lower.contains("close") {
+                keep_alive = false;
+            } else if lower.contains("keep-alive") {
+                keep_alive = true;
+            }
         }
     }
     let content_len = content_len.unwrap_or(0);
@@ -171,12 +184,21 @@ mod tests {
         bound.listener.set_nonblocking(false).unwrap();
         let h = std::thread::spawn(move || {
             let (mut srv, _) = bound.listener.accept().unwrap();
+            srv.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
             let mut leftover = Vec::new();
             let r1 = read_http_req(&mut srv, &mut leftover).unwrap().unwrap();
-            assert_eq!((r1.method.as_str(), r1.path.as_str(), r1.body.as_slice()), ("POST", "/v1/pick", b"{\"a\":1}".as_slice()));
+            assert_eq!((r1.method.as_str(), r1.path.as_str(), r1.body.as_slice(), r1.keep_alive), ("POST", "/v1/pick", b"{\"a\":1}".as_slice(), true));
             write_json_resp(&mut srv, 200, "OK", br#"{"ok":true}"#, true).unwrap();
-            let r2 = read_http_req(&mut srv, &mut leftover);
-            assert!(r2.is_err());
+            let r2 = read_http_req(&mut srv, &mut leftover).unwrap().unwrap();
+            assert!(!r2.keep_alive);
+            write_json_resp(&mut srv, 200, "OK", br#"{"ok":true}"#, false).unwrap();
+            let r3 = read_http_req(&mut srv, &mut leftover);
+            assert!(r3.is_err());
+
+            let (mut srv2, _) = bound.listener.accept().unwrap();
+            srv2.set_read_timeout(Some(Duration::from_millis(80))).unwrap();
+            let mut lo2 = Vec::new();
+            assert!(read_http_req(&mut srv2, &mut lo2).unwrap().is_none());
         });
 
         let mut cli = UnixStream::connect(&sock).unwrap();
@@ -186,7 +208,11 @@ mod tests {
         let mut resp = [0u8; 256];
         let n = cli.read(&mut resp).unwrap();
         assert!(std::str::from_utf8(&resp[..n]).unwrap().contains("{\"ok\":true}"));
-        cli.write_all(b"POST /v1/pick HTTP/1.1\r\nContent-Length: 2\r\nContent-Length: 3\r\n\r\n{}").unwrap();
+        cli.write_all(b"GET /healthz HTTP/1.0\r\n\r\n").unwrap();
+        let _ = cli.read(&mut resp).unwrap();
+        cli.write_all(b"POST /v1/pick HTTP/1.1\r\nContent-Length: +2\r\n\r\n{}").unwrap();
+
+        let _idle = UnixStream::connect(&sock).unwrap();
         h.join().unwrap();
         assert!(!sock.exists());
         let _ = std::fs::remove_dir_all(&dir);

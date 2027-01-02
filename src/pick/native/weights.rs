@@ -24,11 +24,14 @@ pub struct EncoderConfig {
     pub rope_parameters: Option<RopeParams>,
     #[serde(default)]
     pub global_rope_theta: Option<f32>,
+    #[serde(default)]
+    pub local_rope_theta: Option<f32>,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct RopeParams {
     pub full_attention: Option<RopeSpec>,
+    pub sliding_attention: Option<RopeSpec>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -72,7 +75,46 @@ struct OwnedSetLayerBufs<'a> {
     lin2_b: F32Tensor<'a>,
 }
 
+pub fn resolve_uniform_rope_theta(enc: &EncoderConfig) -> Result<f32, String> {
+    let global = enc
+        .rope_parameters
+        .as_ref()
+        .and_then(|r| r.full_attention.as_ref())
+        .map(|s| s.rope_theta)
+        .or(enc.global_rope_theta)
+        .unwrap_or(160000.0);
+    let local = enc
+        .rope_parameters
+        .as_ref()
+        .and_then(|r| r.sliding_attention.as_ref())
+        .map(|s| s.rope_theta)
+        .or(enc.local_rope_theta);
+    if !global.is_finite() || global <= 0.0 {
+        return Err(format!("invalid global rope_theta {global}"));
+    }
+    if let Some(loc) = local
+        && (!loc.is_finite() || (loc - global).abs() > 1e-3)
+    {
+        return Err(format!("unsupported distinct local rope_theta ({loc}) != global rope_theta ({global})"));
+    }
+    Ok(global)
+}
+
+pub fn validate_encoder_config(cfg: &SetConfig, enc: &EncoderConfig) -> Result<f32, String> {
+    if enc.vocab_size == 0 || enc.num_hidden_layers == 0 || enc.intermediate_size == 0 || enc.global_attn_every_n_layers == 0 {
+        return Err("encoder config contains zero dimension or global_attn_every_n_layers".into());
+    }
+    if enc.hidden_size == 0 || enc.hidden_size > 2048 || enc.num_attention_heads == 0 || !enc.hidden_size.is_multiple_of(enc.num_attention_heads) || enc.hidden_size / enc.num_attention_heads != 64 {
+        return Err("unsupported encoder hidden_size/num_attention_heads (expected head_dim=64, hidden<=2048)".into());
+    }
+    if cfg.set_dim == 0 || cfg.set_dim > 2048 || cfg.set_heads == 0 || !cfg.set_dim.is_multiple_of(cfg.set_heads) || cfg.set_dim / cfg.set_heads > 64 || cfg.set_ffn == 0 {
+        return Err("unsupported set_head dimensions".into());
+    }
+    resolve_uniform_rope_theta(enc)
+}
+
 pub fn build_hip_engine(lib: HipLib, cfg: &SetConfig, enc: &EncoderConfig, st: &MappedSafetensors, enable_graphs: bool) -> Result<HipEngine, String> {
+    let rope_theta = validate_encoder_config(cfg, enc)?;
     let h = enc.hidden_size;
     let inter = enc.intermediate_size;
     let d = cfg.set_dim;
@@ -155,14 +197,6 @@ pub fn build_hip_engine(lib: HipLib, cfg: &SetConfig, enc: &EncoderConfig, st: &
         })
         .collect();
 
-    let rope_theta = enc
-        .rope_parameters
-        .as_ref()
-        .and_then(|r| r.full_attention.as_ref())
-        .map(|s| s.rope_theta)
-        .or(enc.global_rope_theta)
-        .unwrap_or(160000.0);
-
     let c_cfg = EttinConfig {
         vocab_size: enc.vocab_size as i32,
         hidden_size: h as i32,
@@ -203,4 +237,44 @@ pub fn build_hip_engine(lib: HipLib, cfg: &SetConfig, enc: &EncoderConfig, st: &
         delta_b: delta_b.as_ptr(),
     };
     HipEngine::create(lib, &c_cfg, &c_weights)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_enc() -> EncoderConfig {
+        EncoderConfig {
+            vocab_size: 50368,
+            hidden_size: 1024,
+            intermediate_size: 2624,
+            num_hidden_layers: 28,
+            num_attention_heads: 16,
+            local_attention: 128,
+            global_attn_every_n_layers: 3,
+            norm_eps: 1e-5,
+            rope_parameters: Some(RopeParams {
+                full_attention: Some(RopeSpec { rope_theta: 160000.0 }),
+                sliding_attention: Some(RopeSpec { rope_theta: 160000.0 }),
+            }),
+            global_rope_theta: None,
+            local_rope_theta: None,
+        }
+    }
+
+    #[test]
+    fn rejects_distinct_local_rope_theta_and_invalid_dimensions() {
+        let cfg = SetConfig::default();
+        assert_eq!(validate_encoder_config(&cfg, &sample_enc()).unwrap(), 160000.0);
+        let mut diff_rope = sample_enc();
+        diff_rope.rope_parameters.as_mut().unwrap().sliding_attention = Some(RopeSpec { rope_theta: 10000.0 });
+        assert!(validate_encoder_config(&cfg, &diff_rope).is_err());
+        let mut zero_interval = sample_enc();
+        zero_interval.global_attn_every_n_layers = 0;
+        assert!(validate_encoder_config(&cfg, &zero_interval).is_err());
+        let mut huge_hidden = sample_enc();
+        huge_hidden.hidden_size = 4096;
+        huge_hidden.num_attention_heads = 64;
+        assert!(validate_encoder_config(&cfg, &huge_hidden).is_err());
+    }
 }

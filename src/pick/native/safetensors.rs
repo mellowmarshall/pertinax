@@ -1,4 +1,4 @@
-use crate::bundle::sha256::file_sha256;
+use crate::bundle::sha256::Sha256;
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::fs::OpenOptions;
@@ -66,12 +66,6 @@ impl F32Tensor<'_> {
 
 impl MappedSafetensors {
     pub fn open_verified(path: &Path, expected_sha256: Option<&str>) -> Result<MappedSafetensors, String> {
-        if let Some(expected) = expected_sha256 {
-            let actual = file_sha256(path)?;
-            if !actual.eq_ignore_ascii_case(expected) {
-                return Err(format!("weights sha256 mismatch: got {actual}, expected {expected}"));
-            }
-        }
         let file = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
@@ -91,6 +85,14 @@ impl MappedSafetensors {
         }
         let mut guard = MappedSafetensors { ptr: mapped as *const u8, len, data_start: 0, tensors: HashMap::new() };
         let bytes = unsafe { std::slice::from_raw_parts(guard.ptr, guard.len) };
+        if let Some(expected) = expected_sha256 {
+            let mut hasher = Sha256::default();
+            hasher.update(bytes);
+            let actual = hasher.hex();
+            if !actual.eq_ignore_ascii_case(expected) {
+                return Err(format!("weights sha256 mismatch: got {actual}, expected {expected}"));
+            }
+        }
         let header_len = usize::try_from(u64::from_le_bytes(bytes[..8].try_into().unwrap())).map_err(|_| "header length overflow")?;
         if header_len == 0 || header_len > MAX_HEADER_BYTES || 8 + header_len > len {
             return Err("invalid safetensors header length".into());
@@ -181,6 +183,16 @@ mod tests {
         let vals = unsafe { std::slice::from_raw_parts(got.as_ptr(), 2) };
         assert_eq!(vals, &[1.5, -2.25]);
         assert!(st.tensor_f32("w", &[3]).is_err());
+
+        let nan_path = dir.join("nan.safetensors");
+        let mut nf = std::fs::File::create(&nan_path).unwrap();
+        nf.write_all(&(hdr.len() as u64).to_le_bytes()).unwrap();
+        nf.write_all(hdr).unwrap();
+        nf.write_all(&f32::NAN.to_le_bytes()).unwrap();
+        nf.write_all(&1.0f32.to_le_bytes()).unwrap();
+        drop(nf);
+        let st_nan = MappedSafetensors::open_verified(&nan_path, None).unwrap();
+        assert!(st_nan.tensor_f32("w", &[2]).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

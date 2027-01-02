@@ -13,12 +13,22 @@ EttinHipEngine* ettin_hip_create(const EttinConfig* cfg, const EttinWeights* w, 
         write_err(err_buf, err_cap, "null config or weights");
         return nullptr;
     }
-    if (cfg->hidden_size <= 0 || cfg->num_heads <= 0 || cfg->hidden_size / cfg->num_heads != 64) {
-        write_err(err_buf, err_cap, "unsupported encoder head_dim (expected 64)");
+    if (cfg->vocab_size <= 0 || cfg->num_layers <= 0 || cfg->intermediate_size <= 0 ||
+        cfg->global_every_n <= 0 || cfg->max_seq_len <= 0 || cfg->max_chunk_pairs <= 0 ||
+        cfg->max_total_pairs <= 0 || cfg->set_layers < 0 || cfg->set_ffn <= 0) {
+        write_err(err_buf, err_cap, "invalid non-positive engine dimensions");
         return nullptr;
     }
-    if (cfg->set_dim <= 0 || cfg->set_heads <= 0 || cfg->set_dim / cfg->set_heads > 64) {
-        write_err(err_buf, err_cap, "unsupported set_head head_dim (expected <= 64)");
+    if (cfg->hidden_size <= 0 || cfg->hidden_size > EttinHipEngine::MAX_HIDDEN_SIZE ||
+        cfg->num_heads <= 0 || (cfg->hidden_size % cfg->num_heads) != 0 ||
+        (cfg->hidden_size / cfg->num_heads) != 64) {
+        write_err(err_buf, err_cap, "unsupported encoder hidden_size/num_heads (expected head_dim=64, hidden<=2048)");
+        return nullptr;
+    }
+    if (cfg->set_dim <= 0 || cfg->set_dim > EttinHipEngine::MAX_HIDDEN_SIZE ||
+        cfg->set_heads <= 0 || (cfg->set_dim % cfg->set_heads) != 0 ||
+        (cfg->set_dim / cfg->set_heads) <= 0 || (cfg->set_dim / cfg->set_heads) > 64) {
+        write_err(err_buf, err_cap, "unsupported set_head dimensions (expected 1<=head_dim<=64, set_dim<=2048)");
         return nullptr;
     }
 
@@ -55,7 +65,12 @@ EttinHipEngine* ettin_hip_create(const EttinConfig* cfg, const EttinWeights* w, 
         return nullptr;
     }
 
-    const size_t staging_elems = 8ULL * 1024 * 1024;
+    const size_t h = (size_t)cfg->hidden_size;
+    const size_t inter = (size_t)cfg->intermediate_size;
+    const size_t d = (size_t)cfg->set_dim;
+    const size_t ffn = (size_t)cfg->set_ffn;
+    const size_t min_staging = 8U * 1024U * 1024U;
+    const size_t staging_elems = std::max(min_staging, std::max(3 * h * h, 2 * inter * h));
     float* staging = nullptr;
     if (hipMalloc(&staging, staging_elems * sizeof(float)) != hipSuccess) {
         write_err(err_buf, err_cap, "hipMalloc staging failed");
@@ -64,10 +79,6 @@ EttinHipEngine* ettin_hip_create(const EttinConfig* cfg, const EttinWeights* w, 
     }
 
     bool ok = true;
-    const size_t h = (size_t)cfg->hidden_size;
-    const size_t inter = (size_t)cfg->intermediate_size;
-    const size_t d = (size_t)cfg->set_dim;
-    const size_t ffn = (size_t)cfg->set_ffn;
 
     ok = ok && eng->upload_f16(&eng->tok_embeddings, w->tok_embeddings, (size_t)cfg->vocab_size * h, staging, staging_elems, err);
     ok = ok && eng->upload_f32_async(&eng->emb_norm, w->emb_norm, h, err);
@@ -175,16 +186,20 @@ EttinHipEngine* ettin_hip_create(const EttinConfig* cfg, const EttinWeights* w, 
     ok = ok && eng->alloc_dev(&eng->d_set_proj, max_w * d, false, err);
     ok = ok && eng->alloc_dev(&eng->d_set_ff1, max_w * ffn, false, err);
     ok = ok && eng->alloc_dev(&eng->d_set_shift, max_w, false, err);
-    ok = ok && eng->alloc_dev(&eng->d_set_logits, max_pairs + 64, false, err);
+    ok = ok && eng->alloc_dev(&eng->d_set_logits, max_pairs + EttinHipEngine::MAX_SET_QUERIES, false, err);
 
     if (ok) {
+        (void)hipGetLastError();
         hipLaunchKernelGGL(
             build_rope_tables_kernel, dim3(cfg->max_seq_len), dim3((unsigned)half_hd), 0, eng->stream,
             eng->cos_tbl, eng->sin_tbl, cfg->max_seq_len, (int)half_hd, cfg->rope_theta
         );
-        hipError_t st = hipStreamSynchronize(eng->stream);
+        hipError_t st = hipGetLastError();
+        if (st == hipSuccess) {
+            st = hipStreamSynchronize(eng->stream);
+        }
         if (st != hipSuccess) {
-            err = std::string("rope init sync failed: ") + hipGetErrorString(st);
+            err = std::string("rope init failed: ") + hipGetErrorString(st);
             ok = false;
         }
     }
@@ -215,8 +230,8 @@ int32_t ettin_hip_score(
         write_err(err_buf, err_cap, "invalid arguments to ettin_hip_score");
         return -1;
     }
-    if (total_pairs > eng->cfg.max_total_pairs) {
-        write_err(err_buf, err_cap, "total_pairs exceeds max_total_pairs");
+    if (total_pairs > eng->cfg.max_total_pairs || num_queries > EttinHipEngine::MAX_SET_QUERIES) {
+        write_err(err_buf, err_cap, "total_pairs or num_queries exceeds engine limits");
         return -1;
     }
     int offset = 0;

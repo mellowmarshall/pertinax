@@ -214,4 +214,16 @@ mod tests {
         let million = vec![b'a'; 1_000_000];
         assert_eq!(digest(&[&million[..1], &million[1..]]), "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
     }
+
+    #[test]
+    fn scalar_block_matches_fips_vectors() {
+        let mut h = Sha256::default();
+        let mut block = [0u8; 64];
+        block[..3].copy_from_slice(b"abc");
+        block[3] = 0x80;
+        block[63] = 24;
+        h.block_scalar(&block);
+        let hex: String = h.h.iter().map(|w| format!("{w:08x}")).collect();
+        assert_eq!(hex, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    }
 }
