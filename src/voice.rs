@@ -12,6 +12,7 @@ pub mod hints;
 pub mod keys;
 pub mod parse;
 pub mod picker_flow;
+pub mod qwen4;
 pub mod session;
 mod stt_proc;
 

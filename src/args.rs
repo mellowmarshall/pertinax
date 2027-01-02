@@ -3,7 +3,7 @@ const VALUED: &[&str] = &[
     "tau-margin", "tau-none", "suite-report", "holdout", "reason", "max-upper", "from-dir", "min-samples", "dir", "retries", "brain-summary",
     "overlay-hold", "select", "state", "text", "step", "open",
     "once", "fallback-url", "fallback-cmd", "stt-bin", "stt-lib", "stt-model", "threads", "silence-ms",
-    "sock", "model-dir", "hip-lib",
+    "sock", "model-dir", "hip-lib", "model", "port", "ctx", "max-tokens",
 ];
 
 pub struct Args {
