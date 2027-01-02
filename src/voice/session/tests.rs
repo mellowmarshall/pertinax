@@ -31,7 +31,7 @@ impl Driver for VoiceTestDriver {
             }
             "eval" if expr.contains("location.href") => ok(json!(if self.clicked { "https://app.test/pricing" } else { "https://app.test/chat" })),
             "eval" => {
-                if expr.contains("__pertinax") || expr.contains("pertinax") {
+                if expr.contains("__pertinax_overlay_root") {
                     self.saw_overlay_paint = true;
                 }
                 ok(json!(true))
@@ -150,4 +150,13 @@ fn voice_zero_hold_plan_runs_two_steps_with_overlay_and_respects_stop() {
     assert_eq!((stop_rep.completed, stop_rep.halted_at), (0, Some(0)), "{stop_rep:?}");
     assert_eq!(stop_rep.steps[0].escalation.as_ref().map(|e| e.reason), Some(Reason::UserStopped));
     assert!(!stop_driver.tools.iter().any(|t| t == "click" || t == "press"));
+
+    let no_overlay_plan = two_step_voice_plan(&test_session(false));
+    assert!(!no_overlay_plan.overlay);
+    let mut no_ov_driver = VoiceTestDriver { polls: VecDeque::new(), tools: Vec::new(), clicked: false, saw_overlay_paint: false, saw_control_poll: false };
+    let mut picker3 = PricingPicker;
+    let no_ov_rep = Engine::new(&mut no_ov_driver, &mut picker3, &NoHint, None, Policy::builtin()).run(&no_overlay_plan);
+    assert_eq!((no_ov_rep.completed, no_ov_rep.halted_at), (2, None), "{no_ov_rep:?}");
+    assert!(!no_ov_driver.saw_overlay_paint);
+    assert!(!no_ov_driver.saw_control_poll);
 }

@@ -103,8 +103,25 @@ class TestVoiceStt(unittest.TestCase):
             def kill(self) -> None:
                 self._done = True
 
-        os.write(w_fd, stream_pcm)
-        os.close(w_fd)
+        def write_pcm() -> None:
+            try:
+                view = memoryview(stream_pcm)
+                off = 0
+                while off < len(view):
+                    n = os.write(w_fd, view[off : off + 4096])
+                    if n <= 0:
+                        break
+                    off += n
+            except OSError:
+                pass
+            finally:
+                try:
+                    os.close(w_fd)
+                except OSError:
+                    pass
+
+        writer = threading.Thread(target=write_pcm, daemon=True)
+        writer.start()
         fake_proc = FakeProc(r_fd)
         emitted = []
 
@@ -135,6 +152,8 @@ class TestVoiceStt(unittest.TestCase):
                 fake_proc.stdout.close()
             except OSError:
                 pass
+            writer.join(timeout=2.0)
+            self.assertFalse(writer.is_alive())
 
         self.assertEqual((rc, safe), (0, True))
         self.assertEqual(len(captured), 2, emitted)
