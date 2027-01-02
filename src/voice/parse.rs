@@ -1,4 +1,4 @@
-use super::keys::{KeyCombo, known_app_command, normalize_url_candidate, parse_key_phrase, split_target_and_role};
+use super::keys::{KeyCombo, known_app_command, normalize_url_candidate, parse_key_phrase, parse_tab_nav_phrase, split_target_and_role};
 use phrases::{
     clean_utterance, parse_choice_index, parse_explicit_fallback, split_fill_pair, strip_ci_prefix, strip_enter_suffix,
 };
@@ -81,6 +81,13 @@ pub fn parse_utterance(raw: &str) -> VoiceIntent {
     for prefix in ["press ", "hit ", "tap key ", "send key "] {
         if let Some(rest) = lower.strip_prefix(prefix)
             && let Some(key) = parse_key_phrase(rest)
+        {
+            return VoiceIntent::PressKey { key };
+        }
+    }
+    for prefix in ["go to ", "switch to ", "open ", "select "] {
+        if let Some(rest) = lower.strip_prefix(prefix)
+            && let Some(key) = parse_tab_nav_phrase(rest, prefix == "open ")
         {
             return VoiceIntent::PressKey { key };
         }

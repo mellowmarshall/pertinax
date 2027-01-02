@@ -13,6 +13,36 @@ fn parses_controls_navigation_keys_and_typing() {
         VoiceIntent::PressKey { key: key_combo("Control+c", "ctrl+c", "Ctrl+C") }
     );
     assert_eq!(parse_utterance("type hello world"), VoiceIntent::TypeText { text: "hello world".into() });
+    assert_eq!(
+        parse_utterance("Fourth tab."),
+        VoiceIntent::PressKey { key: key_combo("Control+4", "ctrl+4", "Ctrl+4") }
+    );
+    assert_eq!(
+        parse_utterance("Switch to the second tab"),
+        VoiceIntent::PressKey { key: key_combo("Control+2", "ctrl+2", "Ctrl+2") }
+    );
+    assert_eq!(
+        parse_utterance("go to tab 4"),
+        VoiceIntent::PressKey { key: key_combo("Control+4", "ctrl+4", "Ctrl+4") }
+    );
+    assert_eq!(
+        parse_utterance("last tab"),
+        VoiceIntent::PressKey { key: key_combo("Control+9", "ctrl+9", "Ctrl+9") }
+    );
+    assert_eq!(
+        parse_utterance("open exp.quest"),
+        VoiceIntent::OpenUrl { url: "https://exp.quest".into() }
+    );
+    assert_eq!(
+        parse_utterance("open new tab"),
+        VoiceIntent::PressKey { key: key_combo("Control+t", "ctrl+t", "Ctrl+T") }
+    );
+    assert!(matches!(parse_utterance("open close tab"), VoiceIntent::ClickTarget { .. }));
+    assert!(matches!(parse_utterance("select close tab"), VoiceIntent::ClickTarget { .. }));
+    assert!(matches!(parse_utterance("open tab"), VoiceIntent::ClickTarget { .. }));
+    assert!(matches!(parse_utterance("go to tab"), VoiceIntent::ClickTarget { .. }));
+    assert!(matches!(parse_utterance("open alt tab"), VoiceIntent::ClickTarget { .. }));
+    assert!(matches!(parse_utterance("open the settings tab"), VoiceIntent::ClickTarget { .. }));
 }
 
 #[test]

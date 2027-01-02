@@ -109,6 +109,130 @@ class TestVoiceStt(unittest.TestCase):
                 ["ARGS:voice --stdin --no-panel", "click login", "stop"],
             )
 
+    def test_launcher_records_failed_llm_status_when_llm_exits(self):
+        launcher = Path(__file__).resolve().parent / "pertinax-voice"
+        with tempfile.TemporaryDirectory() as tmp:
+            stub_pertinax = Path(tmp) / "pertinax"
+            stub_pertinax.write_text(
+                "#!/usr/bin/env bash\n"
+                "for _ in $(seq 1 40); do\n"
+                "  if [ -f \"${PERTINAX_VOICE_LLM_STATUS:-}\" ] && grep -q '^failed:' \"$PERTINAX_VOICE_LLM_STATUS\"; then\n"
+                "    cat \"$PERTINAX_VOICE_LLM_STATUS\"\n"
+                "    exit 0\n"
+                "  fi\n"
+                "  sleep 0.05\n"
+                "done\n"
+                "echo TIMEOUT\n"
+                "exit 1\n"
+            )
+            stub_pertinax.chmod(stub_pertinax.stat().st_mode | stat.S_IXUSR)
+            stub_llm = Path(tmp) / "llama-server"
+            stub_llm.write_text("#!/usr/bin/env bash\nexit 42\n")
+            stub_llm.chmod(stub_llm.stat().st_mode | stat.S_IXUSR)
+            fake_model = Path(tmp) / "model.gguf"
+            fake_model.write_bytes(b"GGUF")
+            status_path = Path(tmp) / "llm.status"
+            env = {
+                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                "PERTINAX_BIN": str(stub_pertinax),
+                "PERTINAX_VOICE_LLM_BIN": str(stub_llm),
+                "PERTINAX_VOICE_LLM_MODEL": str(fake_model),
+                "PERTINAX_VOICE_LLM_PORT": "18999",
+                "PERTINAX_VOICE_LLM_LOG": str(Path(tmp) / "llm.log"),
+                "PERTINAX_VOICE_LLM_STATUS": str(status_path),
+            }
+            proc = subprocess.run(
+                [str(launcher), "--stdin", "--no-panel"],
+                input="",
+                text=True,
+                capture_output=True,
+                env=env,
+                timeout=10,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("failed:local LLM exited (code 42)", proc.stdout)
+            self.assertFalse(status_path.exists())
+
+    def test_launcher_kills_stubborn_llm_child_and_preserves_custom_fallback_url(self):
+        launcher = Path(__file__).resolve().parent / "pertinax-voice"
+        with tempfile.TemporaryDirectory() as tmp:
+            pid_file = Path(tmp) / "llm.pid"
+            stub_llm = Path(tmp) / "llama-server"
+            stub_llm.write_text(
+                "#!/usr/bin/env bash\n"
+                "trap '' TERM\n"
+                f"echo $$ > {pid_file}\n"
+                "while true; do sleep 0.2; done\n"
+            )
+            stub_llm.chmod(stub_llm.stat().st_mode | stat.S_IXUSR)
+            stub_pertinax = Path(tmp) / "pertinax"
+            stub_pertinax.write_text(
+                "#!/usr/bin/env bash\n"
+                f"for _ in $(seq 1 40); do [ -s {pid_file} ] && break; sleep 0.05; done\n"
+                "exit 0\n"
+            )
+            stub_pertinax.chmod(stub_pertinax.stat().st_mode | stat.S_IXUSR)
+            fake_model = Path(tmp) / "model.gguf"
+            fake_model.write_bytes(b"GGUF")
+            env = {
+                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                "PERTINAX_BIN": str(stub_pertinax),
+                "PERTINAX_VOICE_LLM_BIN": str(stub_llm),
+                "PERTINAX_VOICE_LLM_MODEL": str(fake_model),
+                "PERTINAX_VOICE_LLM_PORT": "18998",
+                "PERTINAX_VOICE_LLM_LOG": str(Path(tmp) / "llm.log"),
+            }
+            proc = subprocess.run(
+                [str(launcher), "--stdin", "--no-panel"],
+                input="",
+                text=True,
+                capture_output=True,
+                env=env,
+                timeout=10,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            child_pid = int(pid_file.read_text().strip())
+            with self.assertRaises(ProcessLookupError):
+                os.kill(child_pid, 0)
+
+            stub_env_check = Path(tmp) / "pertinax_env"
+            stub_env_check.write_text("#!/usr/bin/env bash\nprintf 'ST=%s\\n' \"${PERTINAX_VOICE_LLM_STATUS:-}\"\n")
+            stub_env_check.chmod(stub_env_check.stat().st_mode | stat.S_IXUSR)
+            env_custom = dict(env)
+            env_custom["PERTINAX_BIN"] = str(stub_env_check)
+            env_custom["PERTINAX_VOICE_FALLBACK_URL"] = "http://127.0.0.1:19999/v1/chat/completions"
+            proc2 = subprocess.run(
+                [str(launcher), "--stdin", "--no-panel"],
+                input="",
+                text=True,
+                capture_output=True,
+                env=env_custom,
+                timeout=10,
+                check=False,
+            )
+            self.assertEqual(proc2.returncode, 0, proc2.stderr)
+            self.assertEqual(proc2.stdout.strip(), "ST=")
+
+            existing = Path(tmp) / "keep.txt"
+            existing.write_text("precious\n")
+            env_keep = dict(env)
+            env_keep["PERTINAX_BIN"] = str(stub_env_check)
+            env_keep["PERTINAX_VOICE_LLM_STATUS"] = str(existing)
+            proc3 = subprocess.run(
+                [str(launcher), "--stdin", "--no-panel"],
+                input="",
+                text=True,
+                capture_output=True,
+                env=env_keep,
+                timeout=10,
+                check=False,
+            )
+            self.assertEqual(proc3.returncode, 0, proc3.stderr)
+            self.assertEqual(proc3.stdout.strip(), "ST=")
+            self.assertEqual(existing.read_text(), "precious\n")
+
 
 if __name__ == "__main__":
     unittest.main()

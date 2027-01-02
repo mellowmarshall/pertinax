@@ -191,14 +191,19 @@ impl VoiceSession {
                         && let Some(b) = self.browse.as_mut()
                     {
                         let tabs = list_tabs(b);
-                        if let Some(t) = pick_tab_for_window(&tabs, &win.title, self.last_tab.as_deref()) {
-                            self.last_tab = Some(t);
-                        }
+                        self.last_tab = pick_tab_for_window(&tabs, &win.title, self.last_tab.as_deref());
+                    } else {
+                        self.last_tab = None;
                     }
                 } else {
                     self.last_desktop = Some(win.clone());
                 }
-                TurnOutcome::new(raw, true, "desktop", format!("Focused {}", win.app_name), self.last_tab.clone(), Some(win.app_name))
+                let msg = if is_chrome_window(&win) && self.last_tab.is_none() {
+                    format!("Focused {} — no Browse tab attached (click Browse extension or say 'open <site>')", win.app_name)
+                } else {
+                    format!("Focused {}", win.app_name)
+                };
+                TurnOutcome::new(raw, true, "desktop", msg, self.last_tab.clone(), Some(win.app_name))
             }
             Err(e) => TurnOutcome::new(raw, false, "desktop", e, self.last_tab.clone(), None),
         }
