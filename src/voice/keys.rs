@@ -113,7 +113,45 @@ pub fn parse_key_phrase(phrase: &str) -> Option<KeyCombo> {
         "alt f4" | "alt f 4" => Some(key_combo("Alt+F4", "alt+F4", "Alt+F4")),
         "control enter" | "ctrl enter" => Some(key_combo("Control+Enter", "ctrl+Return", "Ctrl+Enter")),
         "shift enter" | "new line" | "newline" => Some(key_combo("Shift+Enter", "shift+Return", "Shift+Enter")),
-        _ => parse_chord(&norm),
+        _ => parse_tab_number_phrase(&norm).or_else(|| parse_chord(&norm)),
+    }
+}
+
+fn parse_tab_number_phrase(norm: &str) -> Option<KeyCombo> {
+    let s = norm.strip_prefix("the ").unwrap_or(norm);
+    let digit = match s {
+        "first tab" | "1st tab" | "tab 1" | "tab one" => '1',
+        "second tab" | "2nd tab" | "tab 2" | "tab two" => '2',
+        "third tab" | "3rd tab" | "tab 3" | "tab three" => '3',
+        "fourth tab" | "4th tab" | "tab 4" | "tab four" => '4',
+        "fifth tab" | "5th tab" | "tab 5" | "tab five" => '5',
+        "sixth tab" | "6th tab" | "tab 6" | "tab six" => '6',
+        "seventh tab" | "7th tab" | "tab 7" | "tab seven" => '7',
+        "eighth tab" | "8th tab" | "tab 8" | "tab eight" => '8',
+        "ninth tab" | "9th tab" | "tab 9" | "tab nine" | "last tab" => '9',
+        _ => return None,
+    };
+    Some(key_combo(
+        &format!("Control+{digit}"),
+        &format!("ctrl+{digit}"),
+        &format!("Ctrl+{digit}"),
+    ))
+}
+
+pub fn parse_tab_nav_phrase(phrase: &str, allow_new_tab: bool) -> Option<KeyCombo> {
+    let norm = phrase
+        .trim()
+        .to_ascii_lowercase()
+        .replace('-', " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let s = norm.strip_prefix("the ").unwrap_or(&norm);
+    match s {
+        "next tab" => Some(key_combo("Control+Tab", "ctrl+Tab", "Ctrl+Tab")),
+        "previous tab" | "prev tab" => Some(key_combo("Control+Shift+Tab", "ctrl+shift+Tab", "Ctrl+Shift+Tab")),
+        "new tab" | "a new tab" if allow_new_tab => Some(key_combo("Control+t", "ctrl+t", "Ctrl+T")),
+        _ => parse_tab_number_phrase(s),
     }
 }
 
@@ -180,7 +218,35 @@ pub fn normalize_url_candidate(raw: &str) -> Option<String> {
     let (_, tld) = host.rsplit_once('.')?;
     let valid_tld = matches!(
         tld,
-        "com" | "org" | "net" | "io" | "dev" | "ai" | "edu" | "gov" | "co" | "app" | "gg" | "tv" | "me" | "us" | "uk" | "xyz" | "test"
+        "com"
+            | "org"
+            | "net"
+            | "io"
+            | "dev"
+            | "ai"
+            | "edu"
+            | "gov"
+            | "co"
+            | "app"
+            | "gg"
+            | "tv"
+            | "me"
+            | "us"
+            | "uk"
+            | "xyz"
+            | "test"
+            | "quest"
+            | "codes"
+            | "sh"
+            | "so"
+            | "to"
+            | "cloud"
+            | "site"
+            | "page"
+            | "tech"
+            | "info"
+            | "ca"
+            | "de"
     );
     if valid_tld && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == ':') {
         return Some(format!("https://{compact}"));

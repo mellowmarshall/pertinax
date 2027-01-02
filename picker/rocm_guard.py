@@ -71,6 +71,22 @@ def check_desktop_queues() -> None:
         raise RuntimeError(f"Refusing ROCm startup with {queues} active KFD queues (limit {MAX_DESKTOP_QUEUES})")
 
 
+def rocm_desktop_available() -> tuple[bool, str]:
+    if any(os.getenv(key) in ("", "-1") for key in ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES")):
+        return False, "GPU hidden by visibility environment"
+    if torch.version.hip:
+        try:
+            check_rocm_env()
+            queues, _ = inspect_kfd_queues(strict=True)
+        except Exception as exc:
+            return False, str(exc)
+        if queues > MAX_DESKTOP_QUEUES:
+            return False, f"{queues} active KFD queues (limit {MAX_DESKTOP_QUEUES})"
+    if not torch.cuda.is_available():
+        return False, "no GPU device available"
+    return True, "ok"
+
+
 def resolve_training_device(requested: str) -> torch.device:
     device = torch.device(requested)
     if device.type == "cpu":

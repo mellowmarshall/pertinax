@@ -50,29 +50,32 @@ async def _serve(app, sock_path: str) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Standalone pertinax W2_Ettin picker server")
     parser.add_argument("--sock", default=_default_sock())
-    parser.add_argument("--device", default="cuda:0")
+    parser.add_argument("--device", default="auto")
     parser.add_argument("--tunableop-csv", type=Path, default=Path(os.getenv("PERTINAX_TUNABLEOP_CSV")) if os.getenv("PERTINAX_TUNABLEOP_CSV", "").strip() else None)
     parser.add_argument("--no-warmup", action="store_true")
     args = parser.parse_args()
 
     picker = PickerEngine(Lock(), device=args.device, tunableop_csv=args.tunableop_csv)
+    if not picker.use_gpu and not os.getenv("OMP_NUM_THREADS"):
+        torch.set_num_threads(min(8, os.cpu_count() or 8))
     if not args.no_warmup:
         picker.warm()
-        for count in (8, 16, 32, 48):
+        warm_counts = (8, 16, 32, 48) if picker.use_gpu else (8,)
+        for count in warm_counts:
             picker.pick(
                 PickRequest(
                     query="Click Save in dialog",
                     candidates=[Candidate(id=f"c{i}", text=f"button 'Item {i}' region='Main'") for i in range(count)],
                 )
             )
-        pick_batch(
-            picker,
-            BatchPickRequest(
-                candidates=[{"id": f"c{i}", "text": f"button 'Item {i}' region='Main'"} for i in range(32)],
-                queries=[BatchQuery(query=f"Click Item {j}", verb="click") for j in range(3)],
-            ),
-        )
         if picker.use_gpu:
+            pick_batch(
+                picker,
+                BatchPickRequest(
+                    candidates=[{"id": f"c{i}", "text": f"button 'Item {i}' region='Main'"} for i in range(32)],
+                    queries=[BatchQuery(query=f"Click Item {j}", verb="click") for j in range(3)],
+                ),
+            )
             torch.cuda.synchronize()
             torch.cuda.empty_cache()
     if picker.use_gpu:
