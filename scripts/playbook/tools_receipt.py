@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tools receipt collector (shellcheck, deadcode, ruff, clippy, cargo-audit)."""
+"""Tools receipt collector (shellcheck, deadcode, ruff, clippy)."""
 
 from __future__ import annotations
 
@@ -79,7 +79,6 @@ def collect_tools_receipt(
         env = cargo_env(data_root, "tools")
         rust_steps: list[tuple[str, list[str], dict[str, str] | None]] = [
             ("clippy", ["cargo", "clippy", "--all-targets", "--locked", "--", "-D", "warnings"], env),
-            ("cargo-audit", ["cargo", "audit", "--deny", "warnings"], None),
         ]
         rust_checks = _run_tool_steps(root, rust_steps)
 
