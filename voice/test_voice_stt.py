@@ -37,6 +37,26 @@ class TestVoiceStt(unittest.TestCase):
         self.assertEqual(stt.suppress_hallucination("  you  "), "")
         self.assertEqual(stt.suppress_hallucination("click pricing"), "click pricing")
 
+    def test_default_silence_ms_is_350_and_env_override_applies(self):
+        self.assertEqual(stt.DEFAULT_SILENCE_MS, 350)
+        fake_asr = mock.Mock()
+        seen_silence = []
+
+        def fake_live(_asr, _mic, silence_ms, _min_rms):
+            seen_silence.append(silence_ms)
+            return (0, True)
+
+        with (
+            mock.patch.object(stt, "CpuTranscriber", return_value=fake_asr),
+            mock.patch.object(stt, "run_live", side_effect=fake_live),
+            mock.patch.dict(os.environ, {}, clear=False),
+        ):
+            os.environ.pop("PERTINAX_VOICE_SILENCE_MS", None)
+            self.assertEqual(stt.main(["--lib", "/tmp/a.so", "--model", "/tmp/m.gguf"]), 0)
+            os.environ["PERTINAX_VOICE_SILENCE_MS"] = "420"
+            self.assertEqual(stt.main(["--lib", "/tmp/a.so", "--model", "/tmp/m.gguf"]), 0)
+        self.assertEqual(seen_silence, [350, 420])
+
     def test_read_frame_reassembles_unbuffered_chunks_and_respects_stop(self):
         r_fd, w_fd = os.pipe()
         try:
