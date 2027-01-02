@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 pub const CONFIG_FILE: &str = "set_config.json";
 pub const DEFAULT_WEIGHTS_FILE: &str = "weights/model.safetensors";
-pub const MAX_DESKTOP_COMPUTE_QUEUES: usize = 4;
+pub const MAX_DESKTOP_COMPUTE_QUEUES: usize = 5;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
@@ -186,5 +186,12 @@ mod tests {
         assert_eq!(map.get("100"), Some(&1));
         assert_eq!(map.get("200"), Some(&1));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn desktop_kfd_cap_allows_two_native_engines_plus_resident_worker_within_hw_limit() {
+        let opts = engine::NativePickerOpts::default();
+        assert_eq!(opts.max_compute_queues, 5);
+        assert!(opts.max_compute_queues + 2 <= 8);
     }
 }
