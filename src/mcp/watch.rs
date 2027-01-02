@@ -90,6 +90,13 @@ impl WatchHook {
         self.inflight.load(Ordering::Acquire) > 0
     }
 
+    pub fn wait_idle(&self, max_wait: Duration) {
+        let deadline = Instant::now() + max_wait;
+        while self.is_busy() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     pub fn notify_open(&mut self, tool: &str) {
         if cfg!(test) || std::env::var("PERTINAX_NO_WATCH").ok().as_deref() == Some("1") {
             return;
@@ -135,5 +142,16 @@ mod tests {
         assert!(cfg.contains("pertinax_opened"));
         assert!(cfg.contains("\\\"tool\\\":\\\"computer_run\\\""));
         assert!(cfg.contains("\\\"pid\\\":42"));
+        let voice_cfg = build_curl_config("https://example.test/hook", "voice", 9).unwrap();
+        assert!(voice_cfg.contains("\\\"tool\\\":\\\"voice\\\""));
+        assert!(voice_cfg.contains("\\\"pid\\\":9"));
+    }
+
+    #[test]
+    fn wait_idle_returns_immediately_when_not_busy() {
+        let hook = WatchHook::new();
+        let t0 = Instant::now();
+        hook.wait_idle(Duration::from_secs(1));
+        assert!(t0.elapsed() < Duration::from_millis(100));
     }
 }

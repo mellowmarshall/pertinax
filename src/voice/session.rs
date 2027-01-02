@@ -11,6 +11,7 @@ use crate::desktop::gnome::{DesktopWindow, GnomeDesktop};
 use crate::grammar::step::{Plan, Step, Surface, Verb};
 use crate::handoff::packet::NoHint;
 use crate::ledger::writer::{Ledger, default_root};
+use crate::mcp::watch::WatchHook;
 use crate::pick::policy::Policy;
 use crate::pick::wire::connect_picker;
 use crate::run::engine::Engine;
@@ -37,6 +38,7 @@ pub struct VoiceSession {
     pub(super) last_desktop: Option<DesktopWindow>,
     pub(super) last_disambig: Option<DisambigState>,
     pub(super) last_focused_hit: Option<FocusedWebState>,
+    watch: WatchHook,
 }
 
 impl VoiceSession {
@@ -53,7 +55,12 @@ impl VoiceSession {
             last_desktop: None,
             last_disambig: None,
             last_focused_hit: None,
+            watch: WatchHook::new(),
         }
+    }
+
+    pub(super) fn notify_open(&mut self) {
+        self.watch.notify_open("voice");
     }
 
     pub(super) fn ensure_browse(&mut self) -> Result<(), String> {
@@ -205,6 +212,9 @@ impl VoiceSession {
 
     pub fn handle_utterance(&mut self, raw: &str) -> TurnOutcome {
         let intent = parse_utterance(raw);
+        if !matches!(intent, VoiceIntent::Empty) {
+            self.watch.notify_open("voice");
+        }
         let outcome = match intent {
             VoiceIntent::Empty => TurnOutcome::new(raw, false, "empty", String::new(), self.last_tab.clone(), None),
             VoiceIntent::Exit => {
@@ -333,5 +343,6 @@ impl VoiceSession {
         if let Some(d) = self.desktop.as_ref() {
             d.shutdown();
         }
+        self.watch.wait_idle(std::time::Duration::from_millis(2500));
     }
 }

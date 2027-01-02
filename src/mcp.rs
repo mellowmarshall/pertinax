@@ -4,6 +4,6 @@ mod reexec;
 pub mod schema;
 pub mod server;
 pub mod signal;
-mod watch;
+pub mod watch;
 
 pub use reexec::take_replay_line;
