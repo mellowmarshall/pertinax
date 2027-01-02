@@ -319,10 +319,7 @@ fn dispatch_handles_finish_reason_origin_context_and_fatal_hip_recovery() {
 #[derive(Default)]
 struct CaptureBackend {
     saved_prefix: Vec<i32>,
-    last_prompt: Vec<i32>,
     last_max_new: usize,
-    last_pin_len: Option<usize>,
-    last_cached: usize,
 }
 
 impl ChatBackend for CaptureBackend {
@@ -350,10 +347,7 @@ impl ChatBackend for CaptureBackend {
             }
             0
         };
-        self.last_prompt = prompt_tokens.to_vec();
         self.last_max_new = max_new;
-        self.last_pin_len = pin_sys_len;
-        self.last_cached = cached;
         Ok(GenerationResult {
             text: r#"{"steps":[],"reply":"ok"}"#.into(),
             token_ids: vec![1; max_new.min(10)],
