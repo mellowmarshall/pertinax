@@ -541,6 +541,25 @@ class TestAutoDeviceAndCpuInt8(unittest.TestCase):
         self.assertEqual(serve_health_info("cpu", False, "cpu_int8", torch.qint8), ("int8", "cpu_int8"))
         self.assertEqual(serve_health_info("cpu", False), ("fp32", "cpu_fp32"))
 
+    def test_inspect_kfd_queues_counts_only_compute_type0_and_fails_closed_when_type_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            p1 = root / "101" / "queues"
+            (p1 / "0").mkdir(parents=True)
+            (p1 / "0" / "type").write_text("0\n", encoding="utf-8")
+            (p1 / "1").mkdir(parents=True)
+            (p1 / "1" / "type").write_text("1\n", encoding="utf-8")
+            (p1 / "2").mkdir(parents=True)
+            (p1 / "2" / "type").write_text("1\n", encoding="utf-8")
+            p2 = root / "202" / "queues"
+            (p2 / "0").mkdir(parents=True)
+            (p2 / "1").mkdir(parents=True)
+            (p2 / "1" / "type").write_text("2\n", encoding="utf-8")
+            with mock.patch.object(guard, "Path", side_effect=lambda p: root if str(p) == "/sys/class/kfd/kfd/proc" else Path(p)):
+                total, per_pid = guard.inspect_kfd_queues(strict=True)
+            self.assertEqual(total, 2)
+            self.assertEqual(per_pid, {"101": 1, "202": 1})
+
 
 if __name__ == "__main__":
     unittest.main()

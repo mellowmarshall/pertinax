@@ -1,0 +1,206 @@
+use super::SetConfig;
+use super::format::PAIRS_PER_CHUNK;
+use super::hip_ffi::{EttinConfig, EttinLayerWeights, EttinSetLayerWeights, EttinWeights, HipEngine, HipLib};
+use super::safetensors::{F32Tensor, MappedSafetensors};
+use serde::Deserialize;
+
+pub const MAX_ENGINE_PAIRS: usize = 1024;
+pub const MAX_CHUNK_TOKENS: usize = 8192;
+
+#[derive(Debug, Deserialize)]
+pub struct EncoderConfig {
+    pub vocab_size: usize,
+    pub hidden_size: usize,
+    pub intermediate_size: usize,
+    pub num_hidden_layers: usize,
+    pub num_attention_heads: usize,
+    #[serde(default = "default_local_attn")]
+    pub local_attention: usize,
+    #[serde(default = "default_global_step")]
+    pub global_attn_every_n_layers: usize,
+    #[serde(default = "default_norm_eps")]
+    pub norm_eps: f32,
+    #[serde(default)]
+    pub rope_parameters: Option<RopeParams>,
+    #[serde(default)]
+    pub global_rope_theta: Option<f32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RopeParams {
+    pub full_attention: Option<RopeSpec>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RopeSpec {
+    pub rope_theta: f32,
+}
+
+fn default_local_attn() -> usize {
+    128
+}
+
+fn default_global_step() -> usize {
+    3
+}
+
+fn default_norm_eps() -> f32 {
+    1e-5
+}
+
+struct OwnedLayerBufs<'a> {
+    attn_norm: Option<F32Tensor<'a>>,
+    wqkv: F32Tensor<'a>,
+    wo: F32Tensor<'a>,
+    mlp_norm: F32Tensor<'a>,
+    wi: F32Tensor<'a>,
+    wo_mlp: F32Tensor<'a>,
+}
+
+struct OwnedSetLayerBufs<'a> {
+    norm1_w: F32Tensor<'a>,
+    norm1_b: F32Tensor<'a>,
+    in_proj_w: F32Tensor<'a>,
+    in_proj_b: F32Tensor<'a>,
+    out_proj_w: F32Tensor<'a>,
+    out_proj_b: F32Tensor<'a>,
+    norm2_w: F32Tensor<'a>,
+    norm2_b: F32Tensor<'a>,
+    lin1_w: F32Tensor<'a>,
+    lin1_b: F32Tensor<'a>,
+    lin2_w: F32Tensor<'a>,
+    lin2_b: F32Tensor<'a>,
+}
+
+pub fn build_hip_engine(lib: HipLib, cfg: &SetConfig, enc: &EncoderConfig, st: &MappedSafetensors, enable_graphs: bool) -> Result<HipEngine, String> {
+    let h = enc.hidden_size;
+    let inter = enc.intermediate_size;
+    let d = cfg.set_dim;
+    let ffn = cfg.set_ffn;
+
+    let tok_embeddings = st.tensor_f32("encoder.embeddings.tok_embeddings.weight", &[enc.vocab_size, h])?;
+    let emb_norm = st.tensor_f32("encoder.embeddings.norm.weight", &[h])?;
+    let final_norm = st.tensor_f32("encoder.final_norm.weight", &[h])?;
+
+    let mut owned_layers = Vec::with_capacity(enc.num_hidden_layers);
+    for l in 0..enc.num_hidden_layers {
+        let p = format!("encoder.layers.{l}");
+        let attn_norm = if l > 0 { Some(st.tensor_f32(&format!("{p}.attn_norm.weight"), &[h])?) } else { None };
+        owned_layers.push(OwnedLayerBufs {
+            attn_norm,
+            wqkv: st.tensor_f32(&format!("{p}.attn.Wqkv.weight"), &[3 * h, h])?,
+            wo: st.tensor_f32(&format!("{p}.attn.Wo.weight"), &[h, h])?,
+            mlp_norm: st.tensor_f32(&format!("{p}.mlp_norm.weight"), &[h])?,
+            wi: st.tensor_f32(&format!("{p}.mlp.Wi.weight"), &[2 * inter, h])?,
+            wo_mlp: st.tensor_f32(&format!("{p}.mlp.Wo.weight"), &[h, inter])?,
+        });
+    }
+    let layer_ptrs: Vec<EttinLayerWeights> = owned_layers
+        .iter()
+        .map(|l| EttinLayerWeights {
+            attn_norm: l.attn_norm.as_ref().filter(|t| !t.is_empty()).map_or(std::ptr::null(), F32Tensor::as_ptr),
+            wqkv: l.wqkv.as_ptr(),
+            wo: l.wo.as_ptr(),
+            mlp_norm: l.mlp_norm.as_ptr(),
+            wi: l.wi.as_ptr(),
+            wo_mlp: l.wo_mlp.as_ptr(),
+        })
+        .collect();
+
+    let dense_w = st.tensor_f32("dense.weight", &[h, h])?;
+    let norm_w = st.tensor_f32("norm.weight", &[h])?;
+    let norm_b = st.tensor_f32("norm.bias", &[h])?;
+    let base_out_w = st.tensor_f32("base_out.weight", &[1, h])?;
+    let base_out_b = st.tensor_f32("base_out.bias", &[1])?;
+    let proj_w = st.tensor_f32("proj.weight", &[d, h])?;
+    let proj_b = st.tensor_f32("proj.bias", &[d])?;
+    let none_vec = st.tensor_f32("none_vec", &[d])?;
+    let none_logit = st.tensor_f32("none_logit", &[1])?;
+    let delta_w = st.tensor_f32("delta.weight", &[1, d])?;
+    let delta_b = st.tensor_f32("delta.bias", &[1])?;
+
+    let mut owned_set_layers = Vec::with_capacity(cfg.set_layers);
+    for sl in 0..cfg.set_layers {
+        let p = format!("set_head.layers.{sl}");
+        owned_set_layers.push(OwnedSetLayerBufs {
+            norm1_w: st.tensor_f32(&format!("{p}.norm1.weight"), &[d])?,
+            norm1_b: st.tensor_f32(&format!("{p}.norm1.bias"), &[d])?,
+            in_proj_w: st.tensor_f32(&format!("{p}.self_attn.in_proj_weight"), &[3 * d, d])?,
+            in_proj_b: st.tensor_f32(&format!("{p}.self_attn.in_proj_bias"), &[3 * d])?,
+            out_proj_w: st.tensor_f32(&format!("{p}.self_attn.out_proj.weight"), &[d, d])?,
+            out_proj_b: st.tensor_f32(&format!("{p}.self_attn.out_proj.bias"), &[d])?,
+            norm2_w: st.tensor_f32(&format!("{p}.norm2.weight"), &[d])?,
+            norm2_b: st.tensor_f32(&format!("{p}.norm2.bias"), &[d])?,
+            lin1_w: st.tensor_f32(&format!("{p}.linear1.weight"), &[ffn, d])?,
+            lin1_b: st.tensor_f32(&format!("{p}.linear1.bias"), &[ffn])?,
+            lin2_w: st.tensor_f32(&format!("{p}.linear2.weight"), &[d, ffn])?,
+            lin2_b: st.tensor_f32(&format!("{p}.linear2.bias"), &[d])?,
+        });
+    }
+    let set_ptrs: Vec<EttinSetLayerWeights> = owned_set_layers
+        .iter()
+        .map(|s| EttinSetLayerWeights {
+            norm1_w: s.norm1_w.as_ptr(),
+            norm1_b: s.norm1_b.as_ptr(),
+            in_proj_w: s.in_proj_w.as_ptr(),
+            in_proj_b: s.in_proj_b.as_ptr(),
+            out_proj_w: s.out_proj_w.as_ptr(),
+            out_proj_b: s.out_proj_b.as_ptr(),
+            norm2_w: s.norm2_w.as_ptr(),
+            norm2_b: s.norm2_b.as_ptr(),
+            lin1_w: s.lin1_w.as_ptr(),
+            lin1_b: s.lin1_b.as_ptr(),
+            lin2_w: s.lin2_w.as_ptr(),
+            lin2_b: s.lin2_b.as_ptr(),
+        })
+        .collect();
+
+    let rope_theta = enc
+        .rope_parameters
+        .as_ref()
+        .and_then(|r| r.full_attention.as_ref())
+        .map(|s| s.rope_theta)
+        .or(enc.global_rope_theta)
+        .unwrap_or(160000.0);
+
+    let c_cfg = EttinConfig {
+        vocab_size: enc.vocab_size as i32,
+        hidden_size: h as i32,
+        intermediate_size: inter as i32,
+        num_layers: enc.num_hidden_layers as i32,
+        num_heads: enc.num_attention_heads as i32,
+        local_half_window: (enc.local_attention / 2) as i32,
+        global_every_n: enc.global_attn_every_n_layers as i32,
+        max_seq_len: cfg.max_length as i32,
+        max_chunk_pairs: PAIRS_PER_CHUNK as i32,
+        max_chunk_tokens: MAX_CHUNK_TOKENS as i32,
+        max_total_pairs: MAX_ENGINE_PAIRS as i32,
+        use_cls_pooling: i32::from(cfg.pooling == "cls"),
+        set_dim: d as i32,
+        set_heads: cfg.set_heads as i32,
+        set_layers: cfg.set_layers as i32,
+        set_ffn: ffn as i32,
+        enable_graphs: i32::from(enable_graphs),
+        norm_eps: enc.norm_eps,
+        rope_theta,
+    };
+    let c_weights = EttinWeights {
+        tok_embeddings: tok_embeddings.as_ptr(),
+        emb_norm: emb_norm.as_ptr(),
+        final_norm: final_norm.as_ptr(),
+        layers: layer_ptrs.as_ptr(),
+        dense_w: dense_w.as_ptr(),
+        norm_w: norm_w.as_ptr(),
+        norm_b: norm_b.as_ptr(),
+        base_out_w: base_out_w.as_ptr(),
+        base_out_b: base_out_b.as_ptr(),
+        proj_w: proj_w.as_ptr(),
+        proj_b: proj_b.as_ptr(),
+        none_vec: none_vec.as_ptr(),
+        none_logit: none_logit.as_ptr(),
+        set_layers: set_ptrs.as_ptr(),
+        delta_w: delta_w.as_ptr(),
+        delta_b: delta_b.as_ptr(),
+    };
+    HipEngine::create(lib, &c_cfg, &c_weights)
+}
