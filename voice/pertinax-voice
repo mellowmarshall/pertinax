@@ -8,7 +8,35 @@ PICKER_SOCK="${PERTINAX_PICKER_SOCK:-${XDG_RUNTIME_DIR:-/tmp}/pertinax/picker.so
 LLM_BIN="${PERTINAX_VOICE_LLM_BIN:-}"
 LLM_MODEL="${PERTINAX_VOICE_LLM_MODEL:-}"
 LLM_PORT="${PERTINAX_VOICE_LLM_PORT:-18082}"
-LLM_CTX="${PERTINAX_VOICE_LLM_CTX:-4096}"
+PERTINAX_BIN="${PERTINAX_BIN:-}"
+if [ -z "$PERTINAX_BIN" ]; then
+  if [ -x "$HERE/../target/release/pertinax" ]; then
+    PERTINAX_BIN="$HERE/../target/release/pertinax"
+  else
+    PERTINAX_BIN="pertinax"
+  fi
+fi
+NATIVE_LLM=0
+if [ "$LLM_BIN" = "native" ]; then
+  NATIVE_LLM=1
+  if [[ "$PERTINAX_BIN" == */* ]]; then
+    LLM_BIN="$PERTINAX_BIN"
+  else
+    LLM_BIN="$(command -v "$PERTINAX_BIN" 2>/dev/null || true)"
+  fi
+elif [ -n "$LLM_BIN" ] && [ "$(basename -- "$LLM_BIN")" = "pertinax" ]; then
+  NATIVE_LLM=1
+  if [[ "$LLM_BIN" != */* ]]; then
+    LLM_BIN="$(command -v "$LLM_BIN" 2>/dev/null || true)"
+  fi
+fi
+if [ -n "${PERTINAX_VOICE_LLM_CTX:-}" ]; then
+  LLM_CTX="$PERTINAX_VOICE_LLM_CTX"
+elif [ "$NATIVE_LLM" = 1 ]; then
+  LLM_CTX="1536"
+else
+  LLM_CTX="4096"
+fi
 LLM_LOG_EXPLICIT="${PERTINAX_VOICE_LLM_LOG:-}"
 TMP_LOG_DIR=""
 if [ -n "$LLM_LOG_EXPLICIT" ]; then
@@ -159,24 +187,37 @@ start_local_llm() {
     exit 0
   }
   trap stop_llm_child INT TERM
-  env \
-    GPU_MAX_HW_QUEUES="${PERTINAX_VOICE_LLM_HW_QUEUES:-2}" \
-    HSA_ENABLE_SDMA="${PERTINAX_VOICE_LLM_SDMA:-1}" \
-    "$LLM_BIN" \
-    -m "$LLM_MODEL" \
-    --host 127.0.0.1 \
-    --port "$LLM_PORT" \
-    -ngl 99 \
-    -c "$LLM_CTX" \
-    -np 1 \
-    -sps 0.1 \
-    -fa on \
-    --cache-type-k "${PERTINAX_VOICE_LLM_CTK:-q8_0}" \
-    --cache-type-v "${PERTINAX_VOICE_LLM_CTV:-q8_0}" \
-    --no-reasoning-preserve \
-    --no-webui \
-    "${extra[@]}" \
-    >"$LLM_LOG" 2>&1 &
+  if [ "$NATIVE_LLM" = 1 ]; then
+    env \
+      GPU_MAX_HW_QUEUES="${PERTINAX_VOICE_LLM_HW_QUEUES:-1}" \
+      HSA_ENABLE_SDMA="${PERTINAX_VOICE_LLM_SDMA:-0}" \
+      "$LLM_BIN" \
+      llm-serve \
+      --model "$LLM_MODEL" \
+      --port "$LLM_PORT" \
+      --ctx "$LLM_CTX" \
+      "${extra[@]}" \
+      >"$LLM_LOG" 2>&1 &
+  else
+    env \
+      GPU_MAX_HW_QUEUES="${PERTINAX_VOICE_LLM_HW_QUEUES:-2}" \
+      HSA_ENABLE_SDMA="${PERTINAX_VOICE_LLM_SDMA:-1}" \
+      "$LLM_BIN" \
+      -m "$LLM_MODEL" \
+      --host 127.0.0.1 \
+      --port "$LLM_PORT" \
+      -ngl 99 \
+      -c "$LLM_CTX" \
+      -np 1 \
+      -sps 0.1 \
+      -fa on \
+      --cache-type-k "${PERTINAX_VOICE_LLM_CTK:-q8_0}" \
+      --cache-type-v "${PERTINAX_VOICE_LLM_CTV:-q8_0}" \
+      --no-reasoning-preserve \
+      --no-webui \
+      "${extra[@]}" \
+      >"$LLM_LOG" 2>&1 &
+  fi
   child_pid="$!"
   local llm_rc=0
   wait "$child_pid" || llm_rc=$?
@@ -203,7 +244,7 @@ if [ -n "$PICKER_SVC" ] && ! systemctl --user is-active --quiet "$PICKER_SVC" 2>
   fi
 fi
 
-if [ -n "$LLM_BIN" ] && [ -x "$LLM_BIN" ] && [ -n "$LLM_MODEL" ] && [ -f "$LLM_MODEL" ]; then
+if [ -n "$LLM_BIN" ] && [ -f "$LLM_BIN" ] && [ -x "$LLM_BIN" ] && [ -n "$LLM_MODEL" ] && [ -f "$LLM_MODEL" ]; then
   local_llm_url="http://127.0.0.1:${LLM_PORT}/v1/chat/completions"
   if [ -z "${PERTINAX_VOICE_FALLBACK_URL:-}" ]; then
     export PERTINAX_VOICE_FALLBACK_URL="$local_llm_url"
@@ -219,15 +260,6 @@ if [ -n "$LLM_BIN" ] && [ -x "$LLM_BIN" ] && [ -n "$LLM_MODEL" ] && [ -f "$LLM_M
       start_local_llm &
       LLM_PID="$!"
     fi
-  fi
-fi
-
-PERTINAX_BIN="${PERTINAX_BIN:-}"
-if [ -z "$PERTINAX_BIN" ]; then
-  if [ -x "$HERE/../target/release/pertinax" ]; then
-    PERTINAX_BIN="$HERE/../target/release/pertinax"
-  else
-    PERTINAX_BIN="pertinax"
   fi
 fi
 
