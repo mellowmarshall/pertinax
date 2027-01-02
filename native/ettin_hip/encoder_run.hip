@@ -36,7 +36,7 @@ bool EttinHipEngine::upload_f16(__half** out, const float* src, size_t count, fl
             return false;
         }
         int blocks = (int)((n + 255) / 256);
-        hipLaunchKernelGGL(f32_to_f16_kernel, dim3(blocks), dim3(256), 0, stream, staging, *out + done, (int64_t)n);
+        ETTIN_LAUNCH(err, "f32_to_f16", f32_to_f16_kernel, dim3(blocks), dim3(256), 0, stream, staging, *out + done, (int64_t)n);
         done += n;
     }
     return true;
@@ -70,7 +70,7 @@ bool EttinHipEngine::upload_f16_transposed(
     }
     dim3 block(16, 16);
     dim3 grid((cols_k + 15) / 16, (rows_n + 15) / 16);
-    hipLaunchKernelGGL(f32_to_f16_transpose_kernel, grid, block, 0, stream, staging, *out, rows_n, cols_k);
+    ETTIN_LAUNCH(err, "f32_to_f16_transpose", f32_to_f16_transpose_kernel, grid, block, 0, stream, staging, *out, rows_n, cols_k);
     return true;
 }
 
@@ -81,8 +81,8 @@ bool EttinHipEngine::enqueue_encoder_chunk(int batch, int seq_len, std::string& 
     const int hd = h / nh;
     const int bs = batch * seq_len;
 
-    (void)hipGetLastError();
-    hipLaunchKernelGGL(
+    ETTIN_LAUNCH(
+        err, "emb_layernorm",
         emb_layernorm_f16_kernel, dim3(bs), dim3(256), 0, stream,
         d_ids, tok_embeddings, emb_norm, d_x, bs, cfg.vocab_size, h, cfg.norm_eps
     );
@@ -97,34 +97,39 @@ bool EttinHipEngine::enqueue_encoder_chunk(int batch, int seq_len, std::string& 
         if (!gemm_f16(attn_in, lw.wqkv, d_qkv, bs, 3 * h, h, err)) {
             return false;
         }
-        hipLaunchKernelGGL(
+        ETTIN_LAUNCH(
+            err, "qkv_rope",
             qkv_rope_f16_kernel, dim3(bs), dim3(hd / 2, nh), 0, stream,
             d_qkv, cos_tbl, sin_tbl, d_q, d_k, d_v, batch, seq_len, nh, hd
         );
 
         if (cls_tail) {
-            hipLaunchKernelGGL(
+            ETTIN_LAUNCH(
+                err, "flash_attn_cls",
                 flash_attn_d64_wave32_kernel, dim3(1, batch * nh), dim3(128), 0, stream,
                 d_q, d_k, d_v, d_lens, d_attn_out, batch, nh, seq_len, half_win, 1
             );
             if (!gemm_f16(d_attn_out, lw.wo, d_proj_out, batch, h, h, err)) {
                 return false;
             }
-            hipLaunchKernelGGL(
+            ETTIN_LAUNCH(
+                err, "residual_layernorm_cls",
                 residual_layernorm_cls_f16_kernel, dim3(batch), dim3(256), 0, stream,
                 d_x, d_proj_out, lw.mlp_norm, d_cls_x, d_norm, batch, seq_len, h, cfg.norm_eps
             );
             if (!gemm_f16(d_norm, lw.wi, d_wi_out, batch, 2 * inter, h, err)) {
                 return false;
             }
-            hipLaunchKernelGGL(
+            ETTIN_LAUNCH(
+                err, "geglu_cls",
                 geglu_clamp_f16_kernel, dim3((inter + 255) / 256, batch), dim3(256), 0, stream,
                 d_wi_out, d_mlp_act, batch, inter
             );
             if (!gemm_f16(d_mlp_act, lw.wo_mlp, d_mlp_proj_out, batch, h, inter, err)) {
                 return false;
             }
-            hipLaunchKernelGGL(
+            ETTIN_LAUNCH(
+                err, "residual_final_norm_cls",
                 residual_final_norm_f32_kernel, dim3(batch), dim3(256), 0, stream,
                 d_cls_x, d_mlp_proj_out, final_norm, d_chunk_pooled, batch, h, cfg.norm_eps
             );
@@ -132,21 +137,24 @@ bool EttinHipEngine::enqueue_encoder_chunk(int batch, int seq_len, std::string& 
         }
 
         int q_blocks = (seq_len + 3) / 4;
-        hipLaunchKernelGGL(
+        ETTIN_LAUNCH(
+            err, "flash_attn",
             flash_attn_d64_wave32_kernel, dim3(q_blocks, batch * nh), dim3(128), 0, stream,
             d_q, d_k, d_v, d_lens, d_attn_out, batch, nh, seq_len, half_win, 0
         );
         if (!gemm_f16(d_attn_out, lw.wo, d_proj_out, bs, h, h, err)) {
             return false;
         }
-        hipLaunchKernelGGL(
+        ETTIN_LAUNCH(
+            err, "residual_layernorm_mlp",
             residual_layernorm_f16_kernel, dim3(bs), dim3(256), 0, stream,
             d_x, d_proj_out, lw.mlp_norm, d_norm, bs, h, cfg.norm_eps
         );
         if (!gemm_f16(d_norm, lw.wi, d_wi_out, bs, 2 * inter, h, err)) {
             return false;
         }
-        hipLaunchKernelGGL(
+        ETTIN_LAUNCH(
+            err, "geglu",
             geglu_clamp_f16_kernel, dim3((inter + 255) / 256, bs), dim3(256), 0, stream,
             d_wi_out, d_mlp_act, bs, inter
         );
@@ -154,25 +162,23 @@ bool EttinHipEngine::enqueue_encoder_chunk(int batch, int seq_len, std::string& 
             return false;
         }
         if (!is_last) {
-            hipLaunchKernelGGL(
+            ETTIN_LAUNCH(
+                err, "residual_layernorm_attn",
                 residual_layernorm_f16_kernel, dim3(bs), dim3(256), 0, stream,
                 d_x, d_mlp_proj_out, layers[l + 1].attn_norm, d_norm, bs, h, cfg.norm_eps
             );
         } else {
-            hipLaunchKernelGGL(
+            ETTIN_LAUNCH(
+                err, "residual_final_norm",
                 residual_final_norm_f32_kernel, dim3(bs), dim3(256), 0, stream,
                 d_x, d_mlp_proj_out, final_norm, d_full_final, bs, h, cfg.norm_eps
             );
-            hipLaunchKernelGGL(
+            ETTIN_LAUNCH(
+                err, "mean_pool",
                 mean_pool_f32_kernel, dim3(batch, (h + 255) / 256), dim3(256), 0, stream,
                 d_full_final, d_lens, d_chunk_pooled, batch, seq_len, h
             );
         }
-    }
-    hipError_t kst = hipGetLastError();
-    if (kst != hipSuccess) {
-        err = std::string("encoder kernel launch failed: ") + hipGetErrorString(kst);
-        return false;
     }
     return true;
 }

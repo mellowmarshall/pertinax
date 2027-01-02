@@ -31,8 +31,6 @@ def require_kernels_dir() -> str:
 def _is_compute_kfd_queue(queue_dir: Path) -> bool:
     try:
         qtype = (queue_dir / "type").read_text(encoding="utf-8").strip()
-    except FileNotFoundError:
-        return True
     except OSError:
         return True
     return qtype == "" or qtype == "0"

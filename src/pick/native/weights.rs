@@ -3,6 +3,7 @@ use super::format::PAIRS_PER_CHUNK;
 use super::hip_ffi::{EttinConfig, EttinLayerWeights, EttinSetLayerWeights, EttinWeights, HipEngine, HipLib};
 use super::safetensors::{F32Tensor, MappedSafetensors};
 use serde::Deserialize;
+use std::collections::HashSet;
 
 pub const MAX_ENGINE_PAIRS: usize = 1024;
 pub const MAX_CHUNK_TOKENS: usize = 8192;
@@ -88,16 +89,91 @@ pub fn resolve_uniform_rope_theta(enc: &EncoderConfig) -> Result<f32, String> {
         .as_ref()
         .and_then(|r| r.sliding_attention.as_ref())
         .map(|s| s.rope_theta)
-        .or(enc.local_rope_theta);
+        .or(enc.local_rope_theta)
+        .unwrap_or(10000.0);
     if !global.is_finite() || global <= 0.0 {
         return Err(format!("invalid global rope_theta {global}"));
     }
-    if let Some(loc) = local
-        && (!loc.is_finite() || (loc - global).abs() > 1e-3)
-    {
-        return Err(format!("unsupported distinct local rope_theta ({loc}) != global rope_theta ({global})"));
+    if !local.is_finite() || (local - global).abs() > 1e-3 {
+        return Err(format!("unsupported distinct local rope_theta ({local}) != global rope_theta ({global})"));
     }
     Ok(global)
+}
+
+pub fn expected_tensor_names(cfg: &SetConfig, enc: &EncoderConfig) -> HashSet<String> {
+    let mut names = HashSet::with_capacity(enc.num_hidden_layers * 6 + cfg.set_layers * 12 + 16);
+    for n in [
+        "encoder.embeddings.tok_embeddings.weight",
+        "encoder.embeddings.norm.weight",
+        "encoder.final_norm.weight",
+        "dense.weight",
+        "norm.weight",
+        "norm.bias",
+        "base_out.weight",
+        "base_out.bias",
+        "proj.weight",
+        "proj.bias",
+        "none_vec",
+        "none_logit",
+        "delta.weight",
+        "delta.bias",
+    ] {
+        names.insert(n.into());
+    }
+    for l in 0..enc.num_hidden_layers {
+        let p = format!("encoder.layers.{l}");
+        if l > 0 {
+            names.insert(format!("{p}.attn_norm.weight"));
+        }
+        for s in ["attn.Wqkv.weight", "attn.Wo.weight", "mlp_norm.weight", "mlp.Wi.weight", "mlp.Wo.weight"] {
+            names.insert(format!("{p}.{s}"));
+        }
+    }
+    for sl in 0..cfg.set_layers {
+        let p = format!("set_head.layers.{sl}");
+        for s in [
+            "norm1.weight",
+            "norm1.bias",
+            "self_attn.in_proj_weight",
+            "self_attn.in_proj_bias",
+            "self_attn.out_proj.weight",
+            "self_attn.out_proj.bias",
+            "norm2.weight",
+            "norm2.bias",
+            "linear1.weight",
+            "linear1.bias",
+            "linear2.weight",
+            "linear2.bias",
+        ] {
+            names.insert(format!("{p}.{s}"));
+        }
+    }
+    names
+}
+
+pub fn validate_tensor_inventory<'a>(cfg: &SetConfig, enc: &EncoderConfig, present: impl IntoIterator<Item = &'a str>) -> Result<(), String> {
+    let expected = expected_tensor_names(cfg, enc);
+    let mut seen = HashSet::with_capacity(expected.len());
+    let mut extra = Vec::new();
+    for name in present {
+        if !expected.contains(name) {
+            extra.push(name.to_string());
+        } else {
+            seen.insert(name);
+        }
+    }
+    if !extra.is_empty() {
+        extra.sort();
+        extra.truncate(4);
+        return Err(format!("unexpected tensors in weights (config/bundle mismatch): {}", extra.join(", ")));
+    }
+    if seen.len() != expected.len() {
+        let mut missing: Vec<String> = expected.iter().filter(|k| !seen.contains(k.as_str())).cloned().collect();
+        missing.sort();
+        missing.truncate(4);
+        return Err(format!("missing required tensors in weights: {}", missing.join(", ")));
+    }
+    Ok(())
 }
 
 pub fn validate_encoder_config(cfg: &SetConfig, enc: &EncoderConfig) -> Result<f32, String> {
@@ -115,6 +191,7 @@ pub fn validate_encoder_config(cfg: &SetConfig, enc: &EncoderConfig) -> Result<f
 
 pub fn build_hip_engine(lib: HipLib, cfg: &SetConfig, enc: &EncoderConfig, st: &MappedSafetensors, enable_graphs: bool) -> Result<HipEngine, String> {
     let rope_theta = validate_encoder_config(cfg, enc)?;
+    validate_tensor_inventory(cfg, enc, st.tensors.keys().map(String::as_str))?;
     let h = enc.hidden_size;
     let inter = enc.intermediate_size;
     let d = cfg.set_dim;
@@ -269,6 +346,9 @@ mod tests {
         let mut diff_rope = sample_enc();
         diff_rope.rope_parameters.as_mut().unwrap().sliding_attention = Some(RopeSpec { rope_theta: 10000.0 });
         assert!(validate_encoder_config(&cfg, &diff_rope).is_err());
+        let mut missing_local_rope = sample_enc();
+        missing_local_rope.rope_parameters.as_mut().unwrap().sliding_attention = None;
+        assert!(validate_encoder_config(&cfg, &missing_local_rope).is_err());
         let mut zero_interval = sample_enc();
         zero_interval.global_attn_every_n_layers = 0;
         assert!(validate_encoder_config(&cfg, &zero_interval).is_err());
@@ -276,5 +356,11 @@ mod tests {
         huge_hidden.hidden_size = 4096;
         huge_hidden.num_attention_heads = 64;
         assert!(validate_encoder_config(&cfg, &huge_hidden).is_err());
+
+        let expected = expected_tensor_names(&cfg, &sample_enc());
+        assert_eq!(expected.len(), 205);
+        assert!(validate_tensor_inventory(&cfg, &sample_enc(), expected.iter().map(String::as_str)).is_ok());
+        let one_layer_cfg = SetConfig { set_layers: 1, ..cfg };
+        assert!(validate_tensor_inventory(&one_layer_cfg, &sample_enc(), expected.iter().map(String::as_str)).is_err());
     }
 }

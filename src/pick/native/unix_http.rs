@@ -168,6 +168,26 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
+    fn read_full_resp(stream: &mut UnixStream) -> String {
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 256];
+        loop {
+            let n = stream.read(&mut tmp).unwrap();
+            assert!(n > 0);
+            buf.extend_from_slice(&tmp[..n]);
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                let head = std::str::from_utf8(&buf[..pos]).unwrap();
+                let cl = head
+                    .lines()
+                    .find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("content-length")).and_then(|(_, v)| v.trim().parse::<usize>().ok()))
+                    .unwrap_or(0);
+                if buf.len() >= pos + 4 + cl {
+                    return String::from_utf8(buf).unwrap();
+                }
+            }
+        }
+    }
+
     #[test]
     fn bound_socket_replaces_stale_handles_keepalive_and_rejects_bad_headers() {
         let dir = std::env::temp_dir().join(format!("pertinax-unix-http-{}", std::process::id()));
@@ -192,25 +212,31 @@ mod tests {
             let r2 = read_http_req(&mut srv, &mut leftover).unwrap().unwrap();
             assert!(!r2.keep_alive);
             write_json_resp(&mut srv, 200, "OK", br#"{"ok":true}"#, false).unwrap();
-            let r3 = read_http_req(&mut srv, &mut leftover);
-            assert!(r3.is_err());
+            assert!(read_http_req(&mut srv, &mut leftover).is_err());
 
             let (mut srv2, _) = bound.listener.accept().unwrap();
-            srv2.set_read_timeout(Some(Duration::from_millis(80))).unwrap();
+            srv2.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
             let mut lo2 = Vec::new();
-            assert!(read_http_req(&mut srv2, &mut lo2).unwrap().is_none());
+            assert!(read_http_req(&mut srv2, &mut lo2).is_err());
+
+            let (mut srv3, _) = bound.listener.accept().unwrap();
+            srv3.set_read_timeout(Some(Duration::from_millis(80))).unwrap();
+            let mut lo3 = Vec::new();
+            assert!(read_http_req(&mut srv3, &mut lo3).unwrap().is_none());
         });
 
         let mut cli = UnixStream::connect(&sock).unwrap();
         cli.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         cli.write_all(b"POST /v1/pick HTTP/1.1\r\nContent-Length: 7\r\nConnection: keep-alive\r\n\r\n{\"a\":1}")
             .unwrap();
-        let mut resp = [0u8; 256];
-        let n = cli.read(&mut resp).unwrap();
-        assert!(std::str::from_utf8(&resp[..n]).unwrap().contains("{\"ok\":true}"));
+        assert!(read_full_resp(&mut cli).contains("{\"ok\":true}"));
         cli.write_all(b"GET /healthz HTTP/1.0\r\n\r\n").unwrap();
-        let _ = cli.read(&mut resp).unwrap();
-        cli.write_all(b"POST /v1/pick HTTP/1.1\r\nContent-Length: +2\r\n\r\n{}").unwrap();
+        assert!(read_full_resp(&mut cli).contains("{\"ok\":true}"));
+        cli.write_all(b"POST /v1/pick HTTP/1.1\r\nContent-Length: 5\r\nContent-Length: 7\r\n\r\n{\"a\":1}")
+            .unwrap();
+
+        let mut cli2 = UnixStream::connect(&sock).unwrap();
+        cli2.write_all(b"POST /v1/pick HTTP/1.1\r\nContent-Length: +2\r\n\r\n{}").unwrap();
 
         let _idle = UnixStream::connect(&sock).unwrap();
         h.join().unwrap();

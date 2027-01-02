@@ -25,6 +25,7 @@ const IO_TIMEOUT: Duration = Duration::from_secs(10);
 const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
 
 static STOP_FLAG: AtomicBool = AtomicBool::new(false);
+static FATAL_STOP: AtomicBool = AtomicBool::new(false);
 static ACTIVE_CLIENTS: AtomicUsize = AtomicUsize::new(0);
 
 struct ClientGuard;
@@ -99,10 +100,27 @@ fn acquire_err_resp(err: AcquireErr) -> (u16, &'static str, Vec<u8>) {
     match err {
         AcquireErr::Busy => (503, "Service Unavailable", br#"{"error":"busy"}"#.to_vec()),
         AcquireErr::Poisoned => {
+            FATAL_STOP.store(true, Ordering::SeqCst);
             STOP_FLAG.store(true, Ordering::SeqCst);
             (500, "Internal Server Error", br#"{"error":"engine_poisoned"}"#.to_vec())
         }
     }
+}
+
+fn validate_batch_request(parsed: &ApiBatchPickRequest) -> bool {
+    if !valid_mode(&parsed.mode)
+        || parsed.queries.len() > MAX_BATCH_QUERIES
+        || !valid_candidates(&parsed.candidates)
+        || parsed.queries.iter().any(|q| !valid_query_fields(&q.query, q.verb.as_deref()))
+    {
+        return false;
+    }
+    if let Some(raw_items) = &parsed.items
+        && (raw_items.len() > MAX_BATCH_QUERIES || raw_items.iter().any(|r| !validate_pick(r)))
+    {
+        return false;
+    }
+    true
 }
 
 fn dispatch(state: &Arc<ServerState>, req: &HttpReq) -> (u16, &'static str, Vec<u8>) {
@@ -128,7 +146,9 @@ fn dispatch(state: &Arc<ServerState>, req: &HttpReq) -> (u16, &'static str, Vec<
             match guard.score(&parsed.query, &cands, parsed.verb.as_deref()) {
                 Ok(r) => {
                     state.cached_graphs.store(guard.cached_graphs(), Ordering::Relaxed);
-                    state.set_last_error(None);
+                    if !cands.is_empty() {
+                        state.set_last_error(None);
+                    }
                     (
                         200,
                         "OK",
@@ -154,30 +174,22 @@ fn dispatch(state: &Arc<ServerState>, req: &HttpReq) -> (u16, &'static str, Vec<
                 Ok(v) => v,
                 Err(e) => return (422, "Unprocessable Entity", serde_json::to_vec(&serde_json::json!({"error": "invalid_request", "detail": e.to_string()})).unwrap_or_default()),
             };
-            if !valid_mode(&parsed.mode) {
+            if !validate_batch_request(&parsed) {
                 return (422, "Unprocessable Entity", br#"{"error":"invalid_request"}"#.to_vec());
             }
             if parsed.mode == "laya" {
                 return (503, "Service Unavailable", br#"{"error":"laya-browser model is not loaded"}"#.to_vec());
             }
             let items: Vec<(String, Vec<String>, Option<String>)> = if let Some(raw_items) = parsed.items {
-                if raw_items.len() > MAX_BATCH_QUERIES || raw_items.iter().any(|r| !validate_pick(r)) {
-                    return (422, "Unprocessable Entity", br#"{"error":"invalid_request"}"#.to_vec());
-                }
                 if raw_items.iter().any(|r| r.mode == "laya") {
                     return (503, "Service Unavailable", br#"{"error":"laya-browser model is not loaded"}"#.to_vec());
                 }
                 raw_items.into_iter().map(|r| (r.query, r.candidates.into_iter().map(|c| c.text).collect(), r.verb)).collect()
             } else {
-                if parsed.queries.len() > MAX_BATCH_QUERIES
-                    || !valid_candidates(&parsed.candidates)
-                    || parsed.queries.iter().any(|q| !valid_query_fields(&q.query, q.verb.as_deref()))
-                {
-                    return (422, "Unprocessable Entity", br#"{"error":"invalid_request"}"#.to_vec());
-                }
                 let texts: Vec<String> = parsed.candidates.into_iter().map(|c| c.text).collect();
                 parsed.queries.into_iter().map(|q| (q.query, texts.clone(), q.verb)).collect()
             };
+            let ran_gpu = items.iter().any(|(_, c, _)| !c.is_empty());
             let mut guard = match state.engine.acquire(LOCK_TIMEOUT) {
                 Ok(g) => g,
                 Err(e) => return acquire_err_resp(e),
@@ -186,7 +198,9 @@ fn dispatch(state: &Arc<ServerState>, req: &HttpReq) -> (u16, &'static str, Vec<
             match guard.score_batch(&items) {
                 Ok(rows) => {
                     state.cached_graphs.store(guard.cached_graphs(), Ordering::Relaxed);
-                    state.set_last_error(None);
+                    if ran_gpu {
+                        state.set_last_error(None);
+                    }
                     let results: Vec<serde_json::Value> = rows
                         .into_iter()
                         .map(|r| serde_json::json!({"scores": r.scores, "logits": r.logits, "abstention": r.abstention, "model": r.model, "latency_ms": r.latency_ms}))
@@ -260,6 +274,7 @@ pub fn cli(a: &Args) -> Result<ExitCode, String> {
     let bound = BoundSocket::bind(sock_path.clone())?;
 
     STOP_FLAG.store(false, Ordering::SeqCst);
+    FATAL_STOP.store(false, Ordering::SeqCst);
     unsafe {
         libc::signal(libc::SIGINT, on_signal as *const () as libc::sighandler_t);
         libc::signal(libc::SIGTERM, on_signal as *const () as libc::sighandler_t);
@@ -274,6 +289,11 @@ pub fn cli(a: &Args) -> Result<ExitCode, String> {
 
     let listen_fd = bound.listener.as_raw_fd();
     while !STOP_FLAG.load(Ordering::Relaxed) {
+        if state.engine.is_poisoned() {
+            FATAL_STOP.store(true, Ordering::SeqCst);
+            STOP_FLAG.store(true, Ordering::SeqCst);
+            break;
+        }
         if !poll_listener(listen_fd, 100) {
             continue;
         }
@@ -306,6 +326,9 @@ pub fn cli(a: &Args) -> Result<ExitCode, String> {
     while ACTIVE_CLIENTS.load(Ordering::Acquire) > 0 && Instant::now() < drain_deadline {
         std::thread::sleep(Duration::from_millis(10));
     }
+    if FATAL_STOP.load(Ordering::Acquire) || state.engine.is_poisoned() {
+        return Ok(ExitCode::FAILURE);
+    }
     Ok(ExitCode::SUCCESS)
 }
 
@@ -323,5 +346,12 @@ mod tests {
         assert!(valid_candidates(&[ApiCandidate { id: "a".repeat(128), text: "b".repeat(2048) }]));
         assert!(!valid_candidates(&[ApiCandidate { id: "a".repeat(129), text: "ok".into() }]));
         assert!(!valid_candidates(&[ApiCandidate { id: "ok".into(), text: "b".repeat(2049) }]));
+
+        let mixed: ApiBatchPickRequest = serde_json::from_value(serde_json::json!({
+            "items": [{"query": "ok", "candidates": [{"id": "1", "text": "btn"}]}],
+            "queries": [{"query": "x".repeat(1025)}]
+        }))
+        .unwrap();
+        assert!(!validate_batch_request(&mixed));
     }
 }

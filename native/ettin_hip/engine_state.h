@@ -232,3 +232,14 @@ static inline void write_err(char* buf, size_t cap, const std::string& msg) {
     std::memcpy(buf, msg.data(), n);
     buf[n] = '\0';
 }
+
+#define ETTIN_LAUNCH(err_out, label, kernel, grid, block, shmem, strm, ...) \
+    do { \
+        (void)hipGetLastError(); \
+        hipLaunchKernelGGL(kernel, grid, block, shmem, strm, __VA_ARGS__); \
+        hipError_t _ettin_launch_st = hipGetLastError(); \
+        if (_ettin_launch_st != hipSuccess) { \
+            (err_out) = std::string(label " launch failed: ") + hipGetErrorString(_ettin_launch_st); \
+            return false; \
+        } \
+    } while (0)

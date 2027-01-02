@@ -48,6 +48,10 @@ impl<T> LockedEngine<T> {
         LockedEngine { busy: Mutex::new(false), cv: Condvar::new(), inner: Mutex::new(engine) }
     }
 
+    pub fn is_poisoned(&self) -> bool {
+        self.busy.is_poisoned() || self.inner.is_poisoned()
+    }
+
     pub fn acquire(&self, timeout: Duration) -> Result<EnginePermit<'_, T>, AcquireErr> {
         let deadline = Instant::now() + timeout;
         let mut busy = self.busy.lock().map_err(|_| AcquireErr::Poisoned)?;
@@ -103,8 +107,13 @@ impl ServerState {
         let mut v = self.health_base.clone();
         if let Some(obj) = v.as_object_mut() {
             obj.insert("cached_graphs".into(), serde_json::json!(self.cached_graphs.load(Ordering::Relaxed)));
-            let err = self.last_error.lock().ok().and_then(|g| g.clone());
-            obj.insert("last_error".into(), serde_json::json!(err));
+            if self.engine.is_poisoned() {
+                obj.insert("ok".into(), serde_json::json!(false));
+                obj.insert("last_error".into(), serde_json::json!("engine_poisoned"));
+            } else {
+                let err = self.last_error.lock().ok().and_then(|g| g.clone());
+                obj.insert("last_error".into(), serde_json::json!(err));
+            }
         }
         v
     }
@@ -124,12 +133,14 @@ mod tests {
     #[test]
     fn locked_engine_distinguishes_poisoned_from_busy() {
         let eng = Arc::new(LockedEngine::new(42u32));
+        assert!(!eng.is_poisoned());
         let e2 = Arc::clone(&eng);
         let _ = std::thread::spawn(move || {
             let _g = e2.acquire(Duration::from_millis(100)).unwrap();
             panic!("intentional test panic");
         })
         .join();
+        assert!(eng.is_poisoned());
         assert_eq!(eng.acquire(Duration::from_millis(50)).err(), Some(AcquireErr::Poisoned));
     }
 }
