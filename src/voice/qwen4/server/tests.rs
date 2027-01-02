@@ -94,13 +94,14 @@ fn test_tokenizer() -> Arc<Qwen4Tokenizer> {
 enum MockMode {
     OkStop,
     OkLength,
-    HipErr { reset_ok: bool },
+    ShuttingDown,
+    HipErr { reset_ok: bool, delay_ms: u64 },
     Panic,
 }
 
 struct MockBackend {
     mode: MockMode,
-    calls: usize,
+    calls: Arc<AtomicUsize>,
     resets: usize,
 }
 
@@ -112,7 +113,7 @@ impl ChatBackend for MockBackend {
         _pin_sys_len: Option<usize>,
         _stop_flag: Option<&AtomicBool>,
     ) -> Result<GenerationResult, GenError> {
-        self.calls += 1;
+        self.calls.fetch_add(1, Ordering::AcqRel);
         match self.mode {
             MockMode::OkStop => Ok(GenerationResult {
                 text: "ok".into(),
@@ -138,7 +139,13 @@ impl ChatBackend for MockBackend {
                 mtp_drafted: 0,
                 mtp_accepted: 0,
             }),
-            MockMode::HipErr { .. } => Err(GenError::Hip("gpu fault".into())),
+            MockMode::ShuttingDown => Err(GenError::ShuttingDown),
+            MockMode::HipErr { delay_ms, .. } => {
+                if delay_ms > 0 {
+                    std::thread::sleep(Duration::from_millis(delay_ms));
+                }
+                Err(GenError::Hip("gpu fault".into()))
+            }
             MockMode::Panic => panic!("simulated panic"),
         }
     }
@@ -146,7 +153,7 @@ impl ChatBackend for MockBackend {
     fn reset_after_error(&mut self) -> Result<(), String> {
         self.resets += 1;
         match self.mode {
-            MockMode::HipErr { reset_ok: false } => Err("reset failed".into()),
+            MockMode::HipErr { reset_ok: false, .. } => Err("reset failed".into()),
             _ => Ok(()),
         }
     }
@@ -179,7 +186,7 @@ fn http_parser_validates_headers_host_origin_and_idle_close() {
     assert!(is_loopback_host("127.0.0.1:18082") && is_loopback_host("LOCALHOST") && is_loopback_host("[::1]:8080"));
     assert!(!is_loopback_host("evil.example") && !is_loopback_host("127.0.0.1:99999"));
     assert!(is_loopback_origin("http://127.0.0.1:5173") && is_loopback_origin("https://localhost"));
-    assert!(!is_loopback_origin("https://evil.example") && !is_loopback_origin("http://127.0.0.1@evil.example"));
+    assert!(!is_loopback_origin("https://evil.example") && !is_loopback_origin("http://127.0.0.1@evil.example") && !is_loopback_origin("日本語"));
 }
 
 #[test]
@@ -199,17 +206,23 @@ fn chat_validation_and_cli_args_reject_invalid_values() {
     assert!(parse_ctx_arg(&bad_ctx).is_err());
     let nan_ctx = Args::parse(&["--ctx".into(), "abc".into()]);
     assert!(parse_ctx_arg(&nan_ctx).is_err());
+    let missing_ctx = Args::parse(&["--ctx".into()]);
+    assert!(parse_ctx_arg(&missing_ctx).is_err());
     let bad_port = Args::parse(&["--port".into(), "0".into()]);
     assert!(parse_port_arg(&bad_port).is_err());
+    let missing_port = Args::parse(&["--port".into()]);
+    assert!(parse_port_arg(&missing_port).is_err());
     let bad_mt = Args::parse(&["--max-tokens".into(), "0".into()]);
     assert!(parse_max_tokens_arg(&bad_mt).is_err());
+    let missing_mt = Args::parse(&["--max-tokens".into()]);
+    assert!(parse_max_tokens_arg(&missing_mt).is_err());
 }
 
 #[test]
 fn dispatch_handles_finish_reason_origin_context_and_fatal_hip_recovery() {
     let tok = test_tokenizer();
     let stop = AtomicBool::new(false);
-    let st = ServerState::new(MockBackend { mode: MockMode::OkLength, calls: 0, resets: 0 }, Arc::clone(&tok), 128);
+    let st = ServerState::new(MockBackend { mode: MockMode::OkLength, calls: Arc::new(AtomicUsize::new(0)), resets: 0 }, Arc::clone(&tok), 128);
 
     let evil = HttpReq {
         method: "POST".into(),
@@ -220,6 +233,9 @@ fn dispatch_handles_finish_reason_origin_context_and_fatal_hip_recovery() {
         origin: Some("https://evil.example".into()),
     };
     assert_eq!(dispatch(&st, &evil, &stop).0, 403);
+
+    let utf8_origin = HttpReq { origin: Some("日本語".into()), ..evil };
+    assert_eq!(dispatch(&st, &utf8_origin, &stop).0, 403);
 
     let over = HttpReq {
         method: "POST".into(),
@@ -244,14 +260,21 @@ fn dispatch_handles_finish_reason_origin_context_and_fatal_hip_recovery() {
     let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(v["choices"][0]["finish_reason"], "length");
 
-    let st_stop = ServerState::new(MockBackend { mode: MockMode::OkStop, calls: 0, resets: 0 }, Arc::clone(&tok), 128);
+    let st_stop = ServerState::new(MockBackend { mode: MockMode::OkStop, calls: Arc::new(AtomicUsize::new(0)), resets: 0 }, Arc::clone(&tok), 128);
     let (code_s, _, body_s) = dispatch(&st_stop, &ok_req, &stop);
     assert_eq!(code_s, 200);
     let vs: serde_json::Value = serde_json::from_slice(&body_s).unwrap();
     assert_eq!(vs["choices"][0]["finish_reason"], "stop");
 
+    let st_sd = ServerState::new(MockBackend { mode: MockMode::ShuttingDown, calls: Arc::new(AtomicUsize::new(0)), resets: 0 }, Arc::clone(&tok), 128);
+    assert_eq!(dispatch(&st_sd, &ok_req, &stop).0, 503);
+
     let health = HttpReq { method: "GET".into(), path: "/health".into(), body: vec![], keep_alive: false, host: None, origin: None };
-    let st_err = ServerState::new(MockBackend { mode: MockMode::HipErr { reset_ok: true }, calls: 0, resets: 0 }, Arc::clone(&tok), 256);
+    let st_err = ServerState::new(
+        MockBackend { mode: MockMode::HipErr { reset_ok: true, delay_ms: 0 }, calls: Arc::new(AtomicUsize::new(0)), resets: 0 },
+        Arc::clone(&tok),
+        256,
+    );
     assert_eq!(dispatch(&st_err, &ok_req, &stop).0, 503);
     assert_eq!(dispatch(&st_err, &health, &stop).0, 200);
     assert!(!stop.load(Ordering::Acquire));
@@ -259,14 +282,34 @@ fn dispatch_handles_finish_reason_origin_context_and_fatal_hip_recovery() {
     assert!(stop.load(Ordering::Acquire));
     assert_eq!(dispatch(&st_err, &health, &stop).0, 503);
 
-    let stop_rf = AtomicBool::new(false);
-    let st_rf = ServerState::new(MockBackend { mode: MockMode::HipErr { reset_ok: false }, calls: 0, resets: 0 }, Arc::clone(&tok), 256);
-    assert_eq!(dispatch(&st_rf, &ok_req, &stop_rf).0, 503);
+    let stop_rf = Arc::new(AtomicBool::new(false));
+    let q_calls = Arc::new(AtomicUsize::new(0));
+    let st_rf = Arc::new(ServerState::new(
+        MockBackend { mode: MockMode::HipErr { reset_ok: false, delay_ms: 80 }, calls: Arc::clone(&q_calls), resets: 0 },
+        Arc::clone(&tok),
+        256,
+    ));
+    let st_rf_bg = Arc::clone(&st_rf);
+    let stop_rf_bg = Arc::clone(&stop_rf);
+    let req_bg = HttpReq {
+        method: "POST".into(),
+        path: "/v1/chat/completions".into(),
+        body: ok_req.body.clone(),
+        keep_alive: false,
+        host: None,
+        origin: None,
+    };
+    let h1 = std::thread::spawn(move || dispatch(&st_rf_bg, &req_bg, &stop_rf_bg).0);
+    std::thread::sleep(Duration::from_millis(20));
+    let c2 = dispatch(&st_rf, &ok_req, &stop_rf).0;
+    let c1 = h1.join().unwrap();
+    assert_eq!((c1, c2), (503, 503));
+    assert_eq!(q_calls.load(Ordering::Acquire), 1);
     assert!(stop_rf.load(Ordering::Acquire));
     assert_eq!(dispatch(&st_rf, &health, &stop_rf).0, 503);
 
     let stop2 = AtomicBool::new(false);
-    let st_panic = ServerState::new(MockBackend { mode: MockMode::Panic, calls: 0, resets: 0 }, tok, 256);
+    let st_panic = ServerState::new(MockBackend { mode: MockMode::Panic, calls: Arc::new(AtomicUsize::new(0)), resets: 0 }, tok, 256);
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let _ = dispatch(&st_panic, &ok_req, &stop2);
     }));

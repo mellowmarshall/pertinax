@@ -142,15 +142,16 @@ pub fn build_config_and_weights(
     validate_ple_ranges(gguf, ple)?;
     let n_layer_all = kv_u32(gguf, "qwen4exp.block_count", 41) as usize;
     let nextn = kv_u32(gguf, "qwen4exp.nextn_predict_layers", 1) as usize;
-    let n_layer = n_layer_all.saturating_sub(nextn);
-    if n_layer == 0 {
-        return Err("gguf reports zero trunk layers".into());
+    if n_layer_all == 0 || n_layer_all > 256 || nextn >= n_layer_all {
+        return Err(format!("invalid layer counts block_count={n_layer_all} nextn={nextn}"));
     }
+    let n_layer = n_layer_all - nextn;
     let has_mtp = enable_mtp && nextn >= 1;
     let ple_layer = match gguf.kv.get("qwen4exp.ple.layers") {
-        Some(GgufVal::ArrI32(v)) if !v.is_empty() => v[0],
-        Some(GgufVal::ArrU32(v)) if !v.is_empty() => v[0] as i32,
-        _ => 1,
+        Some(GgufVal::ArrI32(v)) if v.len() == 1 => v[0],
+        Some(GgufVal::ArrU32(v)) if v.len() == 1 => i32::try_from(v[0]).map_err(|_| "ple_layer overflow")?,
+        Some(_) => return Err("only a single PLE layer is supported in qwen4exp.ple.layers".into()),
+        None => 1,
     };
     if ple_layer < 0 || (ple_layer as usize) >= n_layer {
         return Err(format!("invalid ple_layer {ple_layer} for {n_layer} trunk layers"));

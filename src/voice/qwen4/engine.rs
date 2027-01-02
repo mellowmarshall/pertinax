@@ -24,6 +24,7 @@ pub struct Qwen4Opts {
 #[derive(Debug, Clone)]
 pub enum GenError {
     Client(String),
+    ShuttingDown,
     Hip(String),
 }
 
@@ -31,6 +32,7 @@ impl fmt::Display for GenError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             GenError::Client(s) | GenError::Hip(s) => f.write_str(s),
+            GenError::ShuttingDown => f.write_str("server shutting down"),
         }
     }
 }
@@ -172,6 +174,9 @@ impl NativeQwen4Engine {
         if max_new == 0 {
             return Err(GenError::Client("max_new must be positive".into()));
         }
+        if stop_flag.is_some_and(|f| f.load(Ordering::Relaxed)) {
+            return Err(GenError::ShuttingDown);
+        }
         let max_ctx = self.cfg.max_ctx as usize;
         let rem_budget = max_ctx
             .checked_sub(prompt_tokens.len())
@@ -219,7 +224,7 @@ impl NativeQwen4Engine {
 
         while generated.len() < max_new {
             if stop_flag.is_some_and(|f| f.load(Ordering::Relaxed)) {
-                return Err(GenError::Client("server shutting down".into()));
+                return Err(GenError::ShuttingDown);
             }
             if self.is_stop_tok(next_tok) {
                 hit_eos = true;

@@ -76,8 +76,16 @@ fn poll_listener(fd: i32, timeout_ms: i32) -> PollState {
     if (pfd.revents & libc::POLLIN) != 0 { PollState::Ready } else { PollState::Timeout }
 }
 
+fn opt_flag<'a>(a: &'a Args, name: &str) -> Result<Option<&'a str>, String> {
+    if a.has(name) {
+        a.get(name).map(Some).ok_or_else(|| format!("--{name} requires a value"))
+    } else {
+        Ok(None)
+    }
+}
+
 fn parse_ctx_arg(a: &Args) -> Result<usize, String> {
-    let Some(raw) = a.get("ctx") else { return Ok(1536) };
+    let Some(raw) = opt_flag(a, "ctx")? else { return Ok(1536) };
     let v: usize = raw.parse().map_err(|_| format!("invalid --ctx `{raw}`"))?;
     if v == 0 || v > 2048 {
         return Err(format!("--ctx must be between 1 and 2048 (got {v})"));
@@ -86,7 +94,7 @@ fn parse_ctx_arg(a: &Args) -> Result<usize, String> {
 }
 
 fn parse_port_arg(a: &Args) -> Result<u16, String> {
-    let Some(raw) = a.get("port") else { return Ok(18082) };
+    let Some(raw) = opt_flag(a, "port")? else { return Ok(18082) };
     let v: u16 = raw.parse().map_err(|_| format!("invalid --port `{raw}`"))?;
     if v == 0 {
         return Err("--port must be between 1 and 65535".into());
@@ -95,7 +103,7 @@ fn parse_port_arg(a: &Args) -> Result<u16, String> {
 }
 
 fn parse_max_tokens_arg(a: &Args) -> Result<usize, String> {
-    let Some(raw) = a.get("max-tokens") else { return Ok(64) };
+    let Some(raw) = opt_flag(a, "max-tokens")? else { return Ok(64) };
     let v: usize = raw.parse().map_err(|_| format!("invalid --max-tokens `{raw}`"))?;
     if v == 0 {
         return Err("--max-tokens must be positive".into());
@@ -114,16 +122,18 @@ pub fn cli(a: &Args) -> Result<ExitCode, String> {
             libc::setenv(c"HSA_ENABLE_SDMA".as_ptr(), c"0".as_ptr(), 0);
         }
     }
-    let model_path = a
-        .get("model")
+    let model_path = opt_flag(a, "model")?
         .map(PathBuf::from)
         .or_else(|| std::env::var("PERTINAX_VOICE_LLM_MODEL").ok().map(PathBuf::from))
         .ok_or("pass --model <path-to-gguf> or set PERTINAX_VOICE_LLM_MODEL")?;
+    let hip_lib = opt_flag(a, "hip-lib")?.map(PathBuf::from);
+    let once_prompt = opt_flag(a, "once")?;
     let max_ctx = parse_ctx_arg(a)?;
     let port = parse_port_arg(a)?;
+    let max_new = parse_max_tokens_arg(a)?;
     let opts = Qwen4Opts {
         model_path,
-        hip_lib: a.get("hip-lib").map(PathBuf::from),
+        hip_lib,
         max_ctx,
         enable_graphs: !a.has("no-graphs"),
         enable_mtp: !a.has("no-mtp"),
@@ -142,8 +152,7 @@ pub fn cli(a: &Args) -> Result<ExitCode, String> {
         info.graphs_enabled
     );
 
-    if let Some(prompt) = a.get("once") {
-        let max_new = parse_max_tokens_arg(a)?;
+    if let Some(prompt) = once_prompt {
         let msgs = vec![("user".to_string(), prompt.to_string())];
         let max_prompt = engine.max_ctx().checked_sub(max_new).filter(|&n| n > 0).ok_or("max-tokens exceeds context window")?;
         let (toks, _) = engine.tok.encode_chat_no_think_bounded(&msgs, max_prompt)?;

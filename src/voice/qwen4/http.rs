@@ -82,15 +82,8 @@ pub fn is_loopback_origin(origin: &str) -> bool {
     let rest = o
         .strip_prefix("http://")
         .or_else(|| o.strip_prefix("https://"))
-        .or_else(|| {
-            if o.len() >= 7 && o[..7].eq_ignore_ascii_case("http://") {
-                Some(&o[7..])
-            } else if o.len() >= 8 && o[..8].eq_ignore_ascii_case("https://") {
-                Some(&o[8..])
-            } else {
-                None
-            }
-        });
+        .or_else(|| o.get(..7).filter(|p| p.eq_ignore_ascii_case("http://")).map(|_| &o[7..]))
+        .or_else(|| o.get(..8).filter(|p| p.eq_ignore_ascii_case("https://")).map(|_| &o[8..]));
     let Some(authority) = rest else { return false };
     if authority.contains('/') || authority.contains('@') || authority.contains('?') || authority.contains('#') {
         return false;
@@ -308,6 +301,9 @@ pub fn dispatch<B: ChatBackend>(state: &ServerState<B>, req: &HttpReq, stop_flag
                     return (500, "Internal Server Error", br#"{"error":"engine_poisoned"}"#.to_vec());
                 }
             };
+            if state.is_fatal() || stop_flag.load(Ordering::Acquire) {
+                return (503, "Service Unavailable", br#"{"error":"engine_fatal"}"#.to_vec());
+            }
             match guard.generate_greedy(&prompt_tokens, max_new, sys_prefix_len, Some(stop_flag)) {
                 Ok(res) => {
                     state.consecutive_hip_errors.store(0, Ordering::Release);
@@ -339,6 +335,7 @@ pub fn dispatch<B: ChatBackend>(state: &ServerState<B>, req: &HttpReq, stop_flag
                     (200, "OK", serde_json::to_vec(&body).unwrap_or_default())
                 }
                 Err(GenError::Client(e)) => (400, "Bad Request", serde_json::to_vec(&serde_json::json!({"error": e})).unwrap_or_default()),
+                Err(GenError::ShuttingDown) => (503, "Service Unavailable", br#"{"error":"shutting_down"}"#.to_vec()),
                 Err(GenError::Hip(e)) => {
                     let count = state.consecutive_hip_errors.fetch_add(1, Ordering::AcqRel) + 1;
                     let reset_err = guard.reset_after_error().is_err();
