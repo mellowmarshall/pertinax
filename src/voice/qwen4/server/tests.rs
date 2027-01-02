@@ -376,6 +376,7 @@ impl ChatBackend for CaptureBackend {
 
 #[test]
 fn warm_voice_prefix_matches_fallback_http_prefix_and_handles_edge_cases() {
+    assert!(WARMUP_MAX_TOKENS >= 9);
     let tok = test_tokenizer();
     let stop = AtomicBool::new(false);
     let mut cap = CaptureBackend::default();

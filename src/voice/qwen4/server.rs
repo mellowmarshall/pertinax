@@ -241,6 +241,10 @@ pub fn cli(a: &Args) -> Result<ExitCode, String> {
         }
     }
 
+    if STOP_FLAG.load(Ordering::Acquire) {
+        return Ok(ExitCode::SUCCESS);
+    }
+
     let listener = TcpListener::bind(("127.0.0.1", port)).map_err(|e| format!("bind 127.0.0.1:{port}: {e}"))?;
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let state = Arc::new(ServerState::new(engine, tok, eng_ctx));

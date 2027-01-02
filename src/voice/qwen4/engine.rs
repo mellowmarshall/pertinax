@@ -200,6 +200,9 @@ impl NativeQwen4Engine {
             && plen < prompt_tokens.len()
         {
             self.pin_prefix(&prompt_tokens[..plen]).map_err(GenError::Hip)?;
+            if stop_flag.is_some_and(|f| f.load(Ordering::Relaxed)) {
+                return Err(GenError::ShuttingDown);
+            }
             prefill_start = plen;
         } else {
             self.hip.reset().map_err(GenError::Hip)?;

@@ -37,8 +37,8 @@ class TestVoiceStt(unittest.TestCase):
         self.assertEqual(stt.suppress_hallucination("  you  "), "")
         self.assertEqual(stt.suppress_hallucination("click pricing"), "click pricing")
 
-    def test_default_silence_ms_is_350_and_env_override_applies(self):
-        self.assertEqual(stt.DEFAULT_SILENCE_MS, 350)
+    def test_default_silence_ms_and_env_override_applies(self):
+        self.assertEqual(stt.DEFAULT_SILENCE_MS, 550)
         fake_asr = mock.Mock()
         seen_silence = []
 
@@ -53,9 +53,104 @@ class TestVoiceStt(unittest.TestCase):
         ):
             os.environ.pop("PERTINAX_VOICE_SILENCE_MS", None)
             self.assertEqual(stt.main(["--lib", "/tmp/a.so", "--model", "/tmp/m.gguf"]), 0)
-            os.environ["PERTINAX_VOICE_SILENCE_MS"] = "420"
+            os.environ["PERTINAX_VOICE_SILENCE_MS"] = "350"
             self.assertEqual(stt.main(["--lib", "/tmp/a.so", "--model", "/tmp/m.gguf"]), 0)
-        self.assertEqual(seen_silence, [350, 420])
+        self.assertEqual(seen_silence, [550, 350])
+
+    def test_run_live_short_silence_keeps_intra_pause_and_prevents_preroll_bleed(self):
+        frame_samples = stt.FRAME_SAMPLES
+        silent = b"\x00\x00" * frame_samples
+        burst1 = struct.pack(f"<{frame_samples}h", *([1001] * frame_samples))
+        burst2 = struct.pack(f"<{frame_samples}h", *([2002] * frame_samples))
+        stream_pcm = b"".join(
+            [silent] * 4
+            + [burst1] * 4
+            + [silent] * 5
+            + [burst1] * 4
+            + [silent] * 7
+            + [burst2] * 4
+            + [silent] * 7
+        )
+        r_fd, w_fd = os.pipe()
+        captured = []
+        done_two = threading.Event()
+
+        class FakeAsr:
+            backend = "CPU"
+            model_name = "parakeet-test"
+
+            def transcribe_pcm(self, pcm: bytes) -> tuple[str, int]:
+                captured.append(pcm)
+                if len(captured) >= 2:
+                    done_two.set()
+                return (f"utt-{len(captured)}", 1)
+
+        class FakeProc:
+            def __init__(self, fd: int) -> None:
+                self.stdout = os.fdopen(fd, "rb", buffering=0)
+                self._done = False
+
+            def poll(self):
+                return 0 if self._done else None
+
+            def send_signal(self, _sig) -> None:
+                self._done = True
+
+            def wait(self, timeout=None) -> int:
+                self._done = True
+                return 0
+
+            def kill(self) -> None:
+                self._done = True
+
+        os.write(w_fd, stream_pcm)
+        os.close(w_fd)
+        fake_proc = FakeProc(r_fd)
+        emitted = []
+
+        def fake_emit(obj: dict) -> bool:
+            emitted.append(obj)
+            return True
+
+        def fake_popen(*_args, **_kwargs):
+            return fake_proc
+
+        try:
+            with (
+                mock.patch.object(stt, "resolve_audio_source", return_value="test-mic"),
+                mock.patch.object(stt.subprocess, "Popen", side_effect=fake_popen),
+                mock.patch.object(stt, "emit", side_effect=fake_emit),
+            ):
+                orig_wait = threading.Event.wait
+
+                def stop_on_eof(ev, timeout=None):
+                    orig_wait(done_two, 2.0)
+                    ev.set()
+                    return True
+
+                with mock.patch.object(stt.threading.Event, "wait", autospec=True, side_effect=stop_on_eof):
+                    rc, safe = stt.run_live(FakeAsr(), "", silence_ms_limit=350, min_rms=180.0)
+        finally:
+            try:
+                fake_proc.stdout.close()
+            except OSError:
+                pass
+
+        self.assertEqual((rc, safe), (0, True))
+        self.assertEqual(len(captured), 2, emitted)
+        utt1_samples = struct.unpack(f"<{len(captured[0]) // 2}h", captured[0])
+        utt2_samples = struct.unpack(f"<{len(captured[1]) // 2}h", captured[1])
+        self.assertIn(1001, utt1_samples)
+        self.assertNotIn(2002, utt1_samples)
+        self.assertIn(2002, utt2_samples)
+        self.assertNotIn(1001, utt2_samples)
+        leading_zeros = 0
+        for s in utt2_samples:
+            if s == 0:
+                leading_zeros += 1
+            else:
+                break
+        self.assertEqual(leading_zeros, 7 * frame_samples)
 
     def test_read_frame_reassembles_unbuffered_chunks_and_respects_stop(self):
         r_fd, w_fd = os.pipe()
