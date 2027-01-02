@@ -36,6 +36,7 @@ const USAGE: &str = "usage:
   pertinax overlay [tab] [--state planning|thinking|active|listening|paused|done|confirm|stopped|visual|clear] [--text TEXT] [--step LABEL]
   pertinax overlay --open <url> [--foreground] [--state planning] [--text TEXT] [--step LABEL]
   pertinax voice [--stdin | --once TEXT] [--no-panel] [--background] [--close-owned] [--allow ORIGIN]... [--fallback-url URL] [--fallback-cmd CMD] [--stt-bin PATH] [--stt-lib PATH] [--stt-model PATH] [--threads N] [--silence-ms MS]
+  pertinax picker-serve [--sock PATH] [--bundle DIR] [--model-dir DIR] [--hip-lib PATH] [--no-graphs] [--no-warmup] [--ignore-kfd-cap]
   pertinax bench <url> [--iterations N] [--query TEXT]
   pertinax bench-suite --dir DIR [--shadow] [--auto-accept] [--lexical]
   pertinax visual-check
@@ -231,6 +232,7 @@ fn main() -> ExitCode {
         "run" => cmd_run(&a),
         "overlay" => cmd_overlay(&a).map(|_| ExitCode::SUCCESS),
         "voice" => voice::cli(&a),
+        "picker-serve" => pick::native::server::cli(&a),
         "bench" => cmd_bench(&a).map(|_| ExitCode::SUCCESS),
         "bench-suite" => bench_suite::cli(&a),
         "visual-check" => cmd_visual_check(),
