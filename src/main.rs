@@ -37,6 +37,7 @@ const USAGE: &str = "usage:
   pertinax overlay --open <url> [--foreground] [--state planning] [--text TEXT] [--step LABEL]
   pertinax voice [--stdin | --once TEXT] [--no-panel] [--background] [--close-owned] [--allow ORIGIN]... [--fallback-url URL] [--fallback-cmd CMD] [--stt-bin PATH] [--stt-lib PATH] [--stt-model PATH] [--threads N] [--silence-ms MS]
   pertinax picker-serve [--sock PATH] [--bundle DIR] [--model-dir DIR] [--hip-lib PATH] [--no-graphs] [--no-warmup] [--ignore-kfd-cap]
+  pertinax llm-serve [--model PATH] [--hip-lib PATH] [--port N] [--ctx N] [--no-graphs] [--no-mtp] [--ignore-kfd-cap] [--once PROMPT] [--max-tokens N]
   pertinax bench <url> [--iterations N] [--query TEXT]
   pertinax bench-suite --dir DIR [--shadow] [--auto-accept] [--lexical]
   pertinax visual-check
@@ -233,6 +234,7 @@ fn main() -> ExitCode {
         "overlay" => cmd_overlay(&a).map(|_| ExitCode::SUCCESS),
         "voice" => voice::cli(&a),
         "picker-serve" => pick::native::server::cli(&a),
+        "llm-serve" => voice::qwen4::server::cli(&a),
         "bench" => cmd_bench(&a).map(|_| ExitCode::SUCCESS),
         "bench-suite" => bench_suite::cli(&a),
         "visual-check" => cmd_visual_check(),
