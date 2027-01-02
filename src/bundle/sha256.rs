@@ -23,11 +23,104 @@ impl Default for Sha256 {
     }
 }
 
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sha,sse4.1")]
+unsafe fn sha256_blocks_ni(h: &mut [u32; 8], data: &[u8]) {
+    use std::arch::x86_64::*;
+    unsafe {
+        let mut s0 = _mm_loadu_si128(h.as_ptr() as *const __m128i);
+        let mut s1 = _mm_loadu_si128(h.as_ptr().add(4) as *const __m128i);
+        let tmp = _mm_shuffle_epi32(s0, 0xB1);
+        s1 = _mm_shuffle_epi32(s1, 0x1B);
+        s0 = _mm_alignr_epi8(tmp, s1, 8);
+        s1 = _mm_blend_epi16(s1, tmp, 0xF0);
+        let mask = _mm_set_epi64x(0x0c0d0e0f08090a0bu64 as i64, 0x0405060700010203u64 as i64);
+
+        for b in data.as_chunks::<64>().0 {
+            let abef_save = s0;
+            let cdgh_save = s1;
+            let mut m0 = _mm_shuffle_epi8(_mm_loadu_si128(b.as_ptr() as *const __m128i), mask);
+            let mut m1 = _mm_shuffle_epi8(_mm_loadu_si128(b.as_ptr().add(16) as *const __m128i), mask);
+            let mut m2 = _mm_shuffle_epi8(_mm_loadu_si128(b.as_ptr().add(32) as *const __m128i), mask);
+            let mut m3 = _mm_shuffle_epi8(_mm_loadu_si128(b.as_ptr().add(48) as *const __m128i), mask);
+
+            macro_rules! round4 {
+                ($k:expr, $m:expr) => {
+                    let msg = _mm_add_epi32($m, _mm_loadu_si128(K.as_ptr().add($k) as *const __m128i));
+                    s1 = _mm_sha256rnds2_epu32(s1, s0, msg);
+                    let msg = _mm_shuffle_epi32(msg, 0x0E);
+                    s0 = _mm_sha256rnds2_epu32(s0, s1, msg);
+                };
+            }
+            macro_rules! sched {
+                ($a:expr, $b:expr, $c:expr, $d:expr) => {
+                    $a = _mm_sha256msg1_epu32($a, $b);
+                    let t = _mm_alignr_epi8($d, $c, 4);
+                    $a = _mm_add_epi32($a, t);
+                    $a = _mm_sha256msg2_epu32($a, $d);
+                };
+            }
+
+            round4!(0, m0);
+            round4!(4, m1);
+            sched!(m0, m1, m2, m3);
+            round4!(8, m2);
+            sched!(m1, m2, m3, m0);
+            round4!(12, m3);
+            sched!(m2, m3, m0, m1);
+            round4!(16, m0);
+            sched!(m3, m0, m1, m2);
+            round4!(20, m1);
+            sched!(m0, m1, m2, m3);
+            round4!(24, m2);
+            sched!(m1, m2, m3, m0);
+            round4!(28, m3);
+            sched!(m2, m3, m0, m1);
+            round4!(32, m0);
+            sched!(m3, m0, m1, m2);
+            round4!(36, m1);
+            sched!(m0, m1, m2, m3);
+            round4!(40, m2);
+            sched!(m1, m2, m3, m0);
+            round4!(44, m3);
+            sched!(m2, m3, m0, m1);
+            round4!(48, m0);
+            sched!(m3, m0, m1, m2);
+            round4!(52, m1);
+            round4!(56, m2);
+            round4!(60, m3);
+
+            s0 = _mm_add_epi32(s0, abef_save);
+            s1 = _mm_add_epi32(s1, cdgh_save);
+        }
+
+        let tmp = _mm_shuffle_epi32(s0, 0x1B);
+        s1 = _mm_shuffle_epi32(s1, 0xB1);
+        s0 = _mm_blend_epi16(tmp, s1, 0xF0);
+        s1 = _mm_alignr_epi8(s1, tmp, 8);
+        _mm_storeu_si128(h.as_mut_ptr() as *mut __m128i, s0);
+        _mm_storeu_si128(h.as_mut_ptr().add(4) as *mut __m128i, s1);
+    }
+}
+
 impl Sha256 {
-    fn block(&mut self, b: &[u8]) {
+    fn blocks(&mut self, data: &[u8]) {
+        #[cfg(target_arch = "x86_64")]
+        if std::arch::is_x86_feature_detected!("sha") && std::arch::is_x86_feature_detected!("sse4.1") {
+            unsafe {
+                sha256_blocks_ni(&mut self.h, data);
+            }
+            return;
+        }
+        for c in data.as_chunks::<64>().0 {
+            self.block_scalar(c);
+        }
+    }
+
+    fn block_scalar(&mut self, b: &[u8]) {
         let mut w = [0u32; 64];
-        for (i, c) in b.chunks_exact(4).enumerate() {
-            w[i] = u32::from_be_bytes([c[0], c[1], c[2], c[3]]);
+        for (i, &c) in b.as_chunks::<4>().0.iter().enumerate() {
+            w[i] = u32::from_be_bytes(c);
         }
         for i in 16..64 {
             let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
@@ -57,14 +150,14 @@ impl Sha256 {
             data = &data[take..];
             if self.buf.len() == 64 {
                 let b = std::mem::take(&mut self.buf);
-                self.block(&b);
+                self.blocks(&b);
             }
         }
-        let mut chunks = data.chunks_exact(64);
-        for c in &mut chunks {
-            self.block(c);
+        let aligned = (data.len() / 64) * 64;
+        if aligned > 0 {
+            self.blocks(&data[..aligned]);
         }
-        self.buf.extend_from_slice(chunks.remainder());
+        self.buf.extend_from_slice(&data[aligned..]);
     }
 
     pub fn hex(mut self) -> String {
@@ -75,9 +168,7 @@ impl Sha256 {
             tail.push(0);
         }
         tail.extend_from_slice(&bits.to_be_bytes());
-        for c in tail.chunks_exact(64) {
-            self.block(c);
-        }
+        self.blocks(&tail);
         self.h.iter().map(|w| format!("{w:08x}")).collect()
     }
 }
@@ -122,5 +213,17 @@ mod tests {
         assert_eq!(digest(&[&two[..5], &two[5..50], &two[50..]]), digest(&[two]));
         let million = vec![b'a'; 1_000_000];
         assert_eq!(digest(&[&million[..1], &million[1..]]), "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
+    }
+
+    #[test]
+    fn scalar_block_matches_fips_vectors() {
+        let mut h = Sha256::default();
+        let mut block = [0u8; 64];
+        block[..3].copy_from_slice(b"abc");
+        block[3] = 0x80;
+        block[63] = 24;
+        h.block_scalar(&block);
+        let hex: String = h.h.iter().map(|w| format!("{w:08x}")).collect();
+        assert_eq!(hex, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     }
 }

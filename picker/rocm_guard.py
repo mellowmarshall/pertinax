@@ -28,6 +28,14 @@ def require_kernels_dir() -> str:
     return env_dir
 
 
+def _is_compute_kfd_queue(queue_dir: Path) -> bool:
+    try:
+        qtype = (queue_dir / "type").read_text(encoding="utf-8").strip()
+    except OSError:
+        return True
+    return qtype == "" or qtype == "0"
+
+
 def inspect_kfd_queues(*, strict: bool = False) -> tuple[int, dict[str, int]]:
     proc_root = Path("/sys/class/kfd/kfd/proc")
     if not proc_root.is_dir():
@@ -39,13 +47,14 @@ def inspect_kfd_queues(*, strict: bool = False) -> tuple[int, dict[str, int]]:
     for entry in sorted(proc_root.iterdir()):
         qdir = entry / "queues"
         try:
-            count = sum(1 for _ in qdir.iterdir())
+            queues = list(qdir.iterdir())
         except FileNotFoundError:
             continue
         except OSError:
             if strict:
                 raise
             continue
+        count = sum(1 for q in queues if _is_compute_kfd_queue(q))
         if count > 0:
             per_pid[entry.name] = count
             total += count
