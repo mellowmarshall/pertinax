@@ -89,6 +89,7 @@ pub fn run(a: &Args) -> Result<ExitCode, String> {
     }
 
     install_term_handlers();
+    session.notify_open();
     session.init_panel();
     if a.has("stdin") {
         run_line_loop(&mut session, BufReader::new(std::io::stdin()));
