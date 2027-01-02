@@ -10,8 +10,10 @@ use std::time::{Duration, Instant};
 const CONNECT_WAIT_MS: u64 = 2_500;
 const IO_TIMEOUT: Duration = Duration::from_millis(1_500);
 
+type WinGeomCache = Mutex<Option<(u64, [i64; 4])>>;
+
 static LAST_OWNER: OnceLock<Mutex<Option<(PathBuf, u32, String)>>> = OnceLock::new();
-static LAST_WIN_GEOM: OnceLock<Mutex<Option<(u64, [i64; 4])>>> = OnceLock::new();
+static LAST_WIN_GEOM: OnceLock<WinGeomCache> = OnceLock::new();
 static PANEL_REAP_ACTIVE: AtomicUsize = AtomicUsize::new(0);
 
 struct PanelChildGuard;

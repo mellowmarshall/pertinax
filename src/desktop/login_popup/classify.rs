@@ -156,7 +156,7 @@ fn scope_chrome_nodes(nodes: &[AtspiNode]) -> Option<Vec<&AtspiNode>> {
         })
         .collect();
 
-    containers.sort_by(|a, b| b.path.len().cmp(&a.path.len()));
+    containers.sort_by_key(|a| std::cmp::Reverse(a.path.len()));
     for c in containers {
         let scoped: Vec<&AtspiNode> = nodes
             .iter()

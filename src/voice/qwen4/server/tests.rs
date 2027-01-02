@@ -95,7 +95,7 @@ enum MockMode {
     OkStop,
     OkLength,
     ShuttingDown,
-    HipErr { reset_ok: bool, delay_ms: u64 },
+    HipErr { reset_ok: bool, gate: Option<(std::sync::mpsc::SyncSender<()>, std::sync::mpsc::Receiver<()>)> },
     Panic,
 }
 
@@ -140,9 +140,10 @@ impl ChatBackend for MockBackend {
                 mtp_accepted: 0,
             }),
             MockMode::ShuttingDown => Err(GenError::ShuttingDown),
-            MockMode::HipErr { delay_ms, .. } => {
-                if delay_ms > 0 {
-                    std::thread::sleep(Duration::from_millis(delay_ms));
+            MockMode::HipErr { ref gate, .. } => {
+                if let Some((entered_tx, release_rx)) = gate {
+                    let _ = entered_tx.send(());
+                    let _ = release_rx.recv_timeout(Duration::from_secs(2));
                 }
                 Err(GenError::Hip("gpu fault".into()))
             }
@@ -271,7 +272,7 @@ fn dispatch_handles_finish_reason_origin_context_and_fatal_hip_recovery() {
 
     let health = HttpReq { method: "GET".into(), path: "/health".into(), body: vec![], keep_alive: false, host: None, origin: None };
     let st_err = ServerState::new(
-        MockBackend { mode: MockMode::HipErr { reset_ok: true, delay_ms: 0 }, calls: Arc::new(AtomicUsize::new(0)), resets: 0 },
+        MockBackend { mode: MockMode::HipErr { reset_ok: true, gate: None }, calls: Arc::new(AtomicUsize::new(0)), resets: 0 },
         Arc::clone(&tok),
         256,
     );
@@ -284,8 +285,10 @@ fn dispatch_handles_finish_reason_origin_context_and_fatal_hip_recovery() {
 
     let stop_rf = Arc::new(AtomicBool::new(false));
     let q_calls = Arc::new(AtomicUsize::new(0));
+    let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel::<()>(1);
+    let (release_tx, release_rx) = std::sync::mpsc::sync_channel::<()>(1);
     let st_rf = Arc::new(ServerState::new(
-        MockBackend { mode: MockMode::HipErr { reset_ok: false, delay_ms: 80 }, calls: Arc::clone(&q_calls), resets: 0 },
+        MockBackend { mode: MockMode::HipErr { reset_ok: false, gate: Some((entered_tx, release_rx)) }, calls: Arc::clone(&q_calls), resets: 0 },
         Arc::clone(&tok),
         256,
     ));
@@ -300,10 +303,34 @@ fn dispatch_handles_finish_reason_origin_context_and_fatal_hip_recovery() {
         origin: None,
     };
     let h1 = std::thread::spawn(move || dispatch(&st_rf_bg, &req_bg, &stop_rf_bg).0);
-    std::thread::sleep(Duration::from_millis(20));
-    let c2 = dispatch(&st_rf, &ok_req, &stop_rf).0;
-    let c1 = h1.join().unwrap();
+    entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    let st_rf_q = Arc::clone(&st_rf);
+    let stop_rf_q = Arc::clone(&stop_rf);
+    let req_q = HttpReq {
+        method: "POST".into(),
+        path: "/v1/chat/completions".into(),
+        body: ok_req.body.clone(),
+        keep_alive: false,
+        host: None,
+        origin: None,
+    };
+    let h2 = std::thread::spawn(move || dispatch(&st_rf_q, &req_q, &stop_rf_q));
+    let wait_deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while st_rf.lock_waiters() < 1 {
+        assert!(
+            std::time::Instant::now() < wait_deadline,
+            "second request never reached engine lock before release"
+        );
+        std::thread::yield_now();
+    }
+    release_tx.send(()).unwrap();
+    let (c1, (c2, _, body2)) = (h1.join().unwrap(), h2.join().unwrap());
     assert_eq!((c1, c2), (503, 503));
+    assert!(
+        String::from_utf8_lossy(&body2).contains("engine_fatal"),
+        "queued request body: {}",
+        String::from_utf8_lossy(&body2)
+    );
     assert_eq!(q_calls.load(Ordering::Acquire), 1);
     assert!(stop_rf.load(Ordering::Acquire));
     assert_eq!(dispatch(&st_rf, &health, &stop_rf).0, 503);
@@ -420,6 +447,6 @@ fn warm_voice_prefix_matches_fallback_http_prefix_and_handles_edge_cases() {
     let stop_now = AtomicBool::new(true);
     assert_eq!(warm_voice_prefix(&mut small_cap, &tok, 1536, &stop_now).unwrap(), WarmupOutcome::ShuttingDown);
 
-    let mut err_backend = MockBackend { mode: MockMode::HipErr { reset_ok: true, delay_ms: 0 }, calls: Arc::new(AtomicUsize::new(0)), resets: 0 };
+    let mut err_backend = MockBackend { mode: MockMode::HipErr { reset_ok: true, gate: None }, calls: Arc::new(AtomicUsize::new(0)), resets: 0 };
     assert!(warm_voice_prefix(&mut err_backend, &tok, 1536, &stop).unwrap_err().contains("voice prefix warmup failed"));
 }

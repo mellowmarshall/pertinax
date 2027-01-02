@@ -12,6 +12,23 @@ from panel_layout import (
     parse_net_workarea, pid_alive, query_workarea, should_auto_quit,
 )
 
+__all__ = [
+    "MAX_PRIOR_TRAIL",
+    "PANEL_CSS",
+    "PANEL_INSET",
+    "PANEL_WIDTH",
+    "STATE_META",
+    "compute_workarea",
+    "default_socket_path",
+    "detect_fixed_left_dock_px",
+    "list_windows_dbus",
+    "overlay_bounds_for_window",
+    "parse_net_workarea",
+    "pid_alive",
+    "query_workarea",
+    "should_auto_quit",
+]
+
 STATE_META = {
     "planning":    ("#7DB8FF", "Planning",               False),
     "working":     ("#7DB8FF", "Working",                False),
@@ -34,10 +51,14 @@ STATE_META = {
     "offline":     ("#98A2B3", "Assistant disconnected", False),
 }
 
-_BRAND_LOGO_URI = (Path(__file__).resolve().parent / "icons" / "mars-software-horizontal-dark.png").as_uri()
+_PANEL_DIR = Path(__file__).resolve().parent
+_BRAND_LOGO_URI = (_PANEL_DIR / "icons" / "mars-software-horizontal-dark.png").as_uri()
 PANEL_CSS = (
-    (Path(__file__).resolve().parent / "panel.css")
-    .read_text(encoding="utf-8")
+    (
+        (_PANEL_DIR / "panel_chrome.css").read_text(encoding="utf-8")
+        + "\n"
+        + (_PANEL_DIR / "panel_rows.css").read_text(encoding="utf-8")
+    )
     .replace("__BRAND_LOGO_URI__", _BRAND_LOGO_URI)
     .encode("utf-8")
 )

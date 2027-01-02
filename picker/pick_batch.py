@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 if TYPE_CHECKING:
-    from pick_service import Candidate, PickerEngine
+    from pick_service import PickRequest, PickerEngine
 
 MAX_BATCH_QUERIES = 32
 

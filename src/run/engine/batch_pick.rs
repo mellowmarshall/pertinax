@@ -23,8 +23,8 @@ pub(super) struct ApprovedWeb {
 }
 
 pub(super) enum BatchPick {
-    Fallback(StepReport),
-    Approved(Vec<ApprovedWeb>, Option<(StepReport, StepCtx, Reason, usize)>),
+    Fallback(Box<StepReport>),
+    Approved(Vec<ApprovedWeb>, Option<Box<(StepReport, StepCtx, Reason, usize)>>),
 }
 
 impl Engine<'_> {
@@ -49,7 +49,7 @@ impl Engine<'_> {
             }
         }
         if cands.is_empty() {
-            return BatchPick::Fallback(self.step_at(start_idx, trail_start, &steps[0]));
+            return BatchPick::Fallback(Box::new(self.step_at(start_idx, trail_start, &steps[0])));
         }
 
         let queries_owned: Vec<String> = steps
@@ -65,14 +65,14 @@ impl Engine<'_> {
         let pt0 = Instant::now();
         let resps = match self.picker.pick_batch(&wire_queries, &cands) {
             Ok(r) => r,
-            Err(_) => return BatchPick::Fallback(self.step_at(start_idx, trail_start, &steps[0])),
+            Err(_) => return BatchPick::Fallback(Box::new(self.step_at(start_idx, trail_start, &steps[0]))),
         };
         let batch_wall_ms = pt0.elapsed().as_secs_f64() * 1000.0;
         let picker_name = self.picker.name();
 
         let mut approved: Vec<ApprovedWeb> = Vec::new();
-        let mut halted_tail: Option<(StepReport, StepCtx, Reason, usize)> = None;
-        for (pos, (step, resp)) in steps.iter().zip(resps.into_iter()).enumerate() {
+        let mut halted_tail: Option<Box<(StepReport, StepCtx, Reason, usize)>> = None;
+        for (pos, (step, resp)) in steps.iter().zip(resps).enumerate() {
             let idx = start_idx + pos;
             let mut ctx = StepCtx {
                 pre_url: before_url.map(String::from),
@@ -92,7 +92,7 @@ impl Engine<'_> {
             let value = step.value.as_ref().and_then(|v| v.resolve());
             if step.verb.needs_value() && value.is_none() {
                 rep.escalation = Some(self.web_halt_pkt(idx, step, Reason::NeedsValue, "step has no value".into(), &ctx, None));
-                halted_tail = Some((rep, ctx, Reason::NeedsValue, pos));
+                halted_tail = Some(Box::new((rep, ctx, Reason::NeedsValue, pos)));
                 break;
             }
             let v: Verdict = gate::decide(&cands, &resp, false, &self.policy);
@@ -106,17 +106,17 @@ impl Engine<'_> {
                 let r = v.reason.unwrap_or(Reason::LowScore);
                 let msg = v.detail.unwrap_or_else(|| r.as_str().into());
                 rep.escalation = Some(self.web_halt_pkt(idx, step, r, msg, &ctx, v.would_pick));
-                halted_tail = Some((rep, ctx, r, pos));
+                halted_tail = Some(Box::new((rep, ctx, r, pos)));
                 break;
             }
             let Some(pick) = v.would_pick.as_ref() else {
                 rep.escalation = Some(self.web_halt_pkt(idx, step, Reason::NoCandidate, "target not found".into(), &ctx, None));
-                halted_tail = Some((rep, ctx, Reason::NoCandidate, pos));
+                halted_tail = Some(Box::new((rep, ctx, Reason::NoCandidate, pos)));
                 break;
             };
             let Some(cand) = cands.iter().find(|c| c.id == pick.id) else {
                 rep.escalation = Some(self.web_halt_pkt(idx, step, Reason::NoCandidate, "target not found".into(), &ctx, v.would_pick));
-                halted_tail = Some((rep, ctx, Reason::NoCandidate, pos));
+                halted_tail = Some(Box::new((rep, ctx, Reason::NoCandidate, pos)));
                 break;
             };
             let ask = confirm::Ask { query: step.target.as_ref().and_then(TargetSpec::query_text), within: None, key: None, explicit_ref: false, secret: false };
@@ -127,7 +127,7 @@ impl Engine<'_> {
             {
                 ctx.confirm_source = Some(hit.source);
                 rep.escalation = Some(self.web_halt_pkt(idx, step, Reason::ConfirmRequired, format!("{} matched `{}`", hit.source, hit.term), &ctx, v.would_pick));
-                halted_tail = Some((rep, ctx, Reason::ConfirmRequired, pos));
+                halted_tail = Some(Box::new((rep, ctx, Reason::ConfirmRequired, pos)));
                 break;
             }
             if !self.full_auto
@@ -137,7 +137,7 @@ impl Engine<'_> {
             {
                 ctx.confirm_source = Some(hit.source);
                 rep.escalation = Some(self.web_halt_pkt(idx, step, Reason::ConfirmRequired, format!("{} matched `{}`", hit.source, hit.term), &ctx, v.would_pick));
-                halted_tail = Some((rep, ctx, Reason::ConfirmRequired, pos));
+                halted_tail = Some(Box::new((rep, ctx, Reason::ConfirmRequired, pos)));
                 break;
             }
             ctx.auto_accepted = true;

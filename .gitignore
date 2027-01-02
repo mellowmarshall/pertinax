@@ -17,3 +17,5 @@ ci-hosts.json
 ci-hosts*
 native/ettin_hip/*.so
 native/qwen4_hip/*.so
+.playbook/
+.ruff_cache/

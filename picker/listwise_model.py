@@ -89,10 +89,6 @@ def cast_listwise_dtype(model: "ListwiseModernBertPicker", dtype: torch.dtype) -
     cast_module_dtype(model, dtype, keep_fp32_modules=_head_modules(model))
 
 
-def cast_listwise_fp16(model: "ListwiseModernBertPicker") -> None:
-    cast_listwise_dtype(model, torch.float16)
-
-
 class ListwiseModernBertPicker(nn.Module):
     def __init__(self, encoder: nn.Module, cfg: ListwiseConfig) -> None:
         super().__init__()

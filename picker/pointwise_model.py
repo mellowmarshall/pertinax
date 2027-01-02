@@ -17,9 +17,8 @@ from transformers import AutoModel, AutoTokenizer
 
 from bundle_integrity import file_sha256, valid_bundle_id
 from gpu_backend import cast_module_dtype
-from listwise_model import SERIALIZER_VERSION, apply_global_attn_override, strip_specials
+from listwise_model import SERIALIZER_VERSION, apply_global_attn_override
 from rocm_guard import preserve_rope_fp32
-from v5_format import format_v5_row
 
 POINTWISE_MODEL_NAME = "ettin-400m-pointwise"
 
@@ -72,47 +71,6 @@ def cast_pointwise_dtype(model: PointwiseEttinPicker, dtype: torch.dtype) -> Non
 
 def cast_pointwise_fp16(model: PointwiseEttinPicker) -> None:
     cast_pointwise_dtype(model, torch.float16)
-
-
-@torch.inference_mode()
-def score_pointwise(
-    model: PointwiseEttinPicker,
-    query: str,
-    cands: list[str],
-    tok: Any,
-    specials: tuple[str, ...],
-    device: torch.device,
-    within: str | None = None,
-    verb: str | None = None,
-    batch_size: int = 64,
-    use_triton: bool = False,
-) -> list[float]:
-    if not cands:
-        return []
-    q_fmt, c_fmt, _ = format_v5_row(
-        query, cands, within=within, verb=verb, hoist_title=model.cfg.title_hoist
-    )
-    clean_q = strip_specials(q_fmt, specials)
-    pairs = [[clean_q, strip_specials(c, specials)] for c in c_fmt]
-    out: list[float] = []
-    for start in range(0, len(pairs), batch_size):
-        enc = tok(
-            pairs[start : start + batch_size],
-            padding=True,
-            truncation=True,
-            max_length=model.cfg.max_length,
-            split_special_tokens=True,
-            return_tensors="pt",
-        )
-        logits = model(
-            enc["input_ids"].to(device),
-            enc["attention_mask"].to(device),
-            use_triton=use_triton,
-        ).float().cpu()
-        if not torch.isfinite(logits).all():
-            raise RuntimeError("non-finite logits from pointwise model")
-        out.extend(float(x) for x in logits.tolist())
-    return out
 
 
 def save_pointwise_bundle(

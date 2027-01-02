@@ -96,7 +96,7 @@ impl Engine<'_> {
         let t_probe = Instant::now();
         let probe = match self.probe_click_or_fallback(step, mode, resolved.ref_id.as_deref(), &role, &before, scoped.as_ref(), truncated, &expect, ctx) {
             Ok(p) => p,
-            Err(res) => return res,
+            Err(res) => return *res,
         };
         ctx.probe_ms = Some(t_probe.elapsed().as_millis() as u64);
         let will_pulse = self.overlay && overlay::panel::enabled() && resolved.ref_id.is_some() && matches!(step.verb, Verb::Click | Verb::Fill | Verb::Select);

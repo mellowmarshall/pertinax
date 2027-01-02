@@ -1,9 +1,7 @@
 from __future__ import annotations
 
 import contextlib
-import json
 import random
-import shutil
 import sys
 import tempfile
 import unittest
@@ -20,7 +18,6 @@ from set_model import (
     SetConfig,
     SetRerankerPicker,
     chunk_ends,
-    format_pairs,
     load_set_bundle,
     load_tokenizer,
     save_set_bundle,

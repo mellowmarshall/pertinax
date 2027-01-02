@@ -662,6 +662,54 @@ class TestVoiceStt(unittest.TestCase):
                 f"Q=2 SDMA=1 ARGS=-m {fake_model} --host 127.0.0.1 --port 18992 -ngl 99 -c 4096 -np 1 -sps 0.1 -fa on --cache-type-k q8_0 --cache-type-v q8_0 --no-reasoning-preserve --no-webui",
             )
 
+            # Existing shared log/status directories keep their original mode (never chmod 700'd).
+            shared_dir = Path(tmp) / "shared_dir"
+            shared_dir.mkdir(mode=0o755)
+            os.chmod(shared_dir, 0o755)
+            shared_log = shared_dir / "voice.log"
+            shared_status = shared_dir / "voice.status"
+            env_shared = {
+                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                "PERTINAX_BIN": str(stub_wait),
+                "PERTINAX_VOICE_LLM_BIN": str(stub_llama),
+                "PERTINAX_VOICE_LLM_MODEL": str(fake_model),
+                "PERTINAX_VOICE_LLM_PORT": "18993",
+                "PERTINAX_VOICE_LLM_LOG": str(shared_log),
+                "PERTINAX_VOICE_LLM_STATUS": str(shared_status),
+            }
+            proc6 = subprocess.run(
+                [str(launcher), "--stdin", "--no-panel"],
+                input="",
+                text=True,
+                capture_output=True,
+                env=env_shared,
+                timeout=10,
+                check=False,
+            )
+            self.assertEqual(proc6.returncode, 0, proc6.stderr)
+            self.assertEqual(stat.S_IMODE(shared_dir.stat().st_mode), 0o755)
+            self.assertFalse(shared_status.exists())
+
+            # Newly created nested log/status dirs get mode 0o700 without touching existing parents.
+            new_nested = shared_dir / "private_sub" / "logs"
+            env_new = dict(env_shared)
+            env_new["PERTINAX_VOICE_LLM_PORT"] = "18994"
+            env_new["PERTINAX_VOICE_LLM_LOG"] = str(new_nested / "voice.log")
+            env_new["PERTINAX_VOICE_LLM_STATUS"] = str(new_nested / "voice.status")
+            proc7 = subprocess.run(
+                [str(launcher), "--stdin", "--no-panel"],
+                input="",
+                text=True,
+                capture_output=True,
+                env=env_new,
+                timeout=10,
+                check=False,
+            )
+            self.assertEqual(proc7.returncode, 0, proc7.stderr)
+            self.assertEqual(stat.S_IMODE(shared_dir.stat().st_mode), 0o755)
+            self.assertEqual(stat.S_IMODE((shared_dir / "private_sub").stat().st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE(new_nested.stat().st_mode), 0o700)
+
 
 if __name__ == "__main__":
     unittest.main()

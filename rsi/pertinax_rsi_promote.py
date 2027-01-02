@@ -4,9 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 import json
-import os
 from pathlib import Path
-import subprocess
 import sys
 from typing import Any
 
@@ -20,16 +18,13 @@ from mrp_rsi.calibration import (  # noqa: E402
     check_replay_buffer_floor,
     refine_2d_continuous,
 )
-from mrp_rsi.freeze import freeze_promotions  # noqa: E402
 from mrp_rsi.hashing import sha256_file  # noqa: E402
 from mrp_rsi.holdout_ledger import reset_holdout_candidates_on_promotion  # noqa: E402
-from mrp_rsi.locks_and_io import atomic_symlink, atomic_write_json, run_json_subprocess, utc_now_iso  # noqa: E402
-from mrp_rsi.promote import atomic_promote_symlink_with_rollback  # noqa: E402
+from mrp_rsi.locks_and_io import utc_now_iso  # noqa: E402
 
 from rsi.pertinax_rsi_config import (
     PertinaxRsiConfig,
     HOLDOUT_LEDGER_SCHEMA,
-    build_pinned_env,
 )
 from rsi.pertinax_rsi_stats import (
     clamp_thresholds_to_gen0,
@@ -154,139 +149,3 @@ def promote_calibration_fastpath(
     else:
         swap_res["status"] = "smoke_fail" if swap_res.get("rolled_back") else "gate_reject"
     return swap_res
-
-
-def promote_symlink_bundle(
-    cfg: PertinaxRsiConfig,
-    *,
-    cycle_id: str,
-    target_dir: Path,
-    smoke_fn: Callable[..., bool | dict[str, Any]],
-) -> dict[str, Any]:
-    """Promote an already-adopted immutable bundle directory via `mrp_rsi` symlink rollback."""
-    res = atomic_promote_symlink_with_rollback(
-        target_dir=target_dir,
-        current_link=cfg.bundle_dir / "current",
-        previous_link=cfg.bundle_dir / "previous",
-        smoke_fn=smoke_fn,
-        lock_path=cfg.bundle_dir / ".current.lock",
-    )
-    if res.get("promoted"):
-        res["holdout_budget"] = reset_holdout_candidates_on_promotion(
-            cfg.holdout_ledger_path,
-            f"bundle:{target_dir.name}",
-            max_holdout_candidates=cfg.max_holdout_candidates,
-            schema=HOLDOUT_LEDGER_SCHEMA,
-        )
-        res["status"] = "promoted"
-    else:
-        if res.get("rolled_back"):
-            freeze_promotions(
-                cfg.freeze_path,
-                reason=f"smoke failed during symlink promote of {target_dir.name}",
-                rolled_back_from=target_dir.name,
-                restored=res.get("restored_target"),
-                metadata={"cycle_id": cycle_id},
-            )
-        res["status"] = "smoke_fail" if res.get("rolled_back") else "gate_reject"
-    return res
-
-
-def promote_bundle_with_rollback(
-    cfg: PertinaxRsiConfig,
-    *,
-    cycle_id: str,
-    candidate_dir: Path,
-    holdout_path: Path,
-    smoke_fn: Callable[..., bool | dict[str, Any]],
-    timeout_sec: int = 120,
-) -> dict[str, Any]:
-    """Verify bundle weights SHA-256, run `pertinax rsi promote`, and restore previous symlink on smoke failure."""
-    manifest_path = candidate_dir / "manifest.json"
-    if not manifest_path.is_file():
-        return {"promoted": False, "rolled_back": False, "status": "failed", "reason": "missing candidate manifest.json"}
-    try:
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        return {"promoted": False, "rolled_back": False, "status": "failed", "reason": f"invalid manifest: {exc}"}
-
-    adapter_rel = manifest.get("adapter_file")
-    if isinstance(adapter_rel, str) and adapter_rel.strip():
-        adapter_path = candidate_dir / adapter_rel
-        if not adapter_path.is_file():
-            return {"promoted": False, "rolled_back": False, "status": "failed", "reason": f"missing adapter: {adapter_rel}"}
-        actual_sha = sha256_file(adapter_path)
-        expected_sha = str(manifest.get("weights_sha256") or "")
-        if actual_sha != expected_sha:
-            return {
-                "promoted": False,
-                "rolled_back": False,
-                "status": "gate_reject",
-                "reason": f"weights_sha256 mismatch: {actual_sha[:12]} != {expected_sha[:12]}",
-            }
-
-    current_link = cfg.bundle_dir / "current"
-    prev_target: str | None = os.readlink(current_link) if current_link.is_symlink() else None
-    cmd = [
-        str(cfg.pertinax_bin),
-        "rsi",
-        "promote",
-        "--from-dir",
-        str(candidate_dir),
-        "--holdout",
-        str(holdout_path),
-        "--bundles",
-        str(cfg.bundle_dir),
-        "--max-upper",
-        str(cfg.max_wrong_upper_95),
-    ]
-    proc_res = run_json_subprocess(cmd, timeout_sec=timeout_sec, env=build_pinned_env(cfg))
-    if not proc_res["ok"]:
-        return {
-            "promoted": False,
-            "rolled_back": False,
-            "status": "failed" if proc_res.get("timeout") else "gate_reject",
-            "reason": str(proc_res.get("error") or "pertinax rsi promote failed"),
-        }
-
-    try:
-        smoke_out = smoke_fn(bundle_dir=cfg.bundle_dir, bundle_id=manifest.get("id"))
-        smoke_ok = bool(smoke_out.get("passed")) if isinstance(smoke_out, dict) else bool(smoke_out)
-    except Exception as exc:
-        smoke_out = {"passed": False, "error": f"{type(exc).__name__}: {exc}"}
-        smoke_ok = False
-
-    if not smoke_ok:
-        restored: str | None = None
-        if prev_target is not None:
-            atomic_symlink(prev_target, current_link)
-            restored = prev_target
-        freeze_promotions(
-            cfg.freeze_path,
-            reason=f"smoke failed after promote of {manifest.get('id')}",
-            rolled_back_from=str(manifest.get("id") or ""),
-            restored=restored,
-            metadata={"cycle_id": cycle_id, "smoke": smoke_out},
-        )
-        return {
-            "promoted": False,
-            "rolled_back": prev_target is not None,
-            "restored": restored,
-            "status": "smoke_fail",
-            "smoke": smoke_out,
-        }
-
-    budget = reset_holdout_candidates_on_promotion(
-        cfg.holdout_ledger_path,
-        f"bundle:{manifest.get('id') or cycle_id}",
-        max_holdout_candidates=cfg.max_holdout_candidates,
-        schema=HOLDOUT_LEDGER_SCHEMA,
-    )
-    return {
-        "promoted": True,
-        "rolled_back": False,
-        "status": "promoted",
-        "bundle_id": manifest.get("id"),
-        "smoke": smoke_out,
-        "holdout_budget": budget,
-    }

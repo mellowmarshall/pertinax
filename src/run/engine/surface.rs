@@ -67,6 +67,7 @@ pub fn resolve_step_surface(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn switch_report(
     engine: &mut Engine<'_>,
     index: usize,
@@ -251,9 +252,8 @@ impl Engine<'_> {
                 let found = if step.verb == Verb::LaunchApp {
                     desktop.launch_app(&val, step.timeout())
                 } else {
-                    desktop.find_window(&val).and_then(|o| o.ok_or_else(|| format!("window not found for `{val}`"))).map(|w| {
+                    desktop.find_window(&val).and_then(|o| o.ok_or_else(|| format!("window not found for `{val}`"))).inspect(|w| {
                         let _ = desktop.activate_window(w.window_id);
-                        w
                     })
                 };
                 match found {

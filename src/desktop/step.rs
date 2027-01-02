@@ -58,6 +58,7 @@ fn snapshot_changed(before: &DesktopSnapshot, after: &DesktopSnapshot) -> bool {
         .any(|(b, a)| b.role != a.role || b.name != a.name || b.value != a.value || b.state != a.state)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn build_packet(
     run_id: &str,
     index: usize,
@@ -138,6 +139,7 @@ pub struct DesktopExec<'a> {
     pub ledger: Option<&'a mut Ledger>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn finish_step(
     exec: DesktopExec<'_>,
     step: &Step,

@@ -144,7 +144,7 @@ pub fn rotate_session(sock: Option<&Path>) -> String {
 pub fn is_stopped() -> bool {
     #[cfg(test)]
     {
-        return TEST_STOPPED.with(|c| c.get());
+        TEST_STOPPED.with(|c| c.get())
     }
     #[cfg(not(test))]
     {
@@ -155,7 +155,7 @@ pub fn is_stopped() -> bool {
 pub fn is_dismissed() -> bool {
     #[cfg(test)]
     {
-        return TEST_DISMISSED.with(|c| c.get());
+        TEST_DISMISSED.with(|c| c.get())
     }
     #[cfg(not(test))]
     {

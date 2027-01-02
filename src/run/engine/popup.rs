@@ -258,7 +258,7 @@ mod tests {
                         let (scores, logits): (Vec<f64>, Vec<f64>) = cands
                             .iter()
                             .map(|c| {
-                                if c.name.eq_ignore_ascii_case(&q.query) {
+                                if c.name.eq_ignore_ascii_case(q.query) {
                                     (0.99, 10.0)
                                 } else {
                                     (0.01, -10.0)

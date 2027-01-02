@@ -120,12 +120,6 @@ class StepListView:
             self.on_toggle()
         return not cur
 
-    def _set_state_classes(self, widget: Any, prefix: str, state: str) -> str:
-        return set_state_classes(widget, prefix, state)
-
-    def _sync_sub_rows(self, block: dict[str, Any], subs: list[dict[str, Any]], _allow_motion: bool) -> None:
-        sync_sub_rows(block, subs, self.gtk, self.pango)
-
     def render(self, tasks: list[dict[str, Any]], active_task_idx: int, ui_state: str = "working") -> None:
         if len(tasks) < len(self.task_blocks):
             self.cancel_scroll()
