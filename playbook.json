@@ -253,7 +253,6 @@
     "tools": [
       "cargo",
       "rust",
-      "cargo-audit",
       "cc",
       "uv",
       "shellcheck",
