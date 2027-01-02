@@ -358,7 +358,7 @@ __global__ void lm_head_argmax_stage1_m_kernel(
                         out_logits[row] = v;
                     }
                     if (!masked || ((vocab_mask[row >> 5] >> (row & 31)) & 1U) != 0U) {
-                        if (v > best_v[t]) {
+                        if (v > best_v[t] || (v == best_v[t] && row < best_i[t])) {
                             best_v[t] = v;
                             best_i[t] = row;
                         }
@@ -381,7 +381,7 @@ __global__ void lm_head_argmax_stage1_m_kernel(
         float bv = -1e30f;
         int32_t bi = 0;
         for (int w = 0; w < 8; ++w) {
-            if (s_v[tid][w] > bv) {
+            if (s_v[tid][w] > bv || (s_v[tid][w] == bv && s_i[tid][w] < bi)) {
                 bv = s_v[tid][w];
                 bi = s_i[tid][w];
             }

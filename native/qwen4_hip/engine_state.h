@@ -189,10 +189,15 @@ struct Qwen4HipEngine {
 
     hipGraphExec_t decode_graph = nullptr;
     int32_t decode_warmed = 0;
+    int32_t decode_graph_failed = 0;
     hipGraphExec_t verify_graph_m4 = nullptr;
     int32_t verify_m4_warmed = 0;
+    int32_t verify_graph_failed = 0;
     hipGraphExec_t mtp_draft_graph = nullptr;
     int32_t mtp_draft_warmed = 0;
+    int32_t draft_graph_failed = 0;
+    int32_t last_verify_pos0 = -1;
+    int32_t last_verify_n = 0;
 
     ~Qwen4HipEngine() {
         if (decode_graph) {

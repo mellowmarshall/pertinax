@@ -61,7 +61,7 @@ bool Qwen4HipEngine::enqueue_layer(
     QWEN4_LAUNCH(
         err, "hc_attn_norm",
         hc_norm_q8_kernel, dim3(hc, m_tokens), dim3(512), 0, stream,
-        res_buf, (const float*)lw.hc_attn_norm.ptr, d_hc_xn, d_hc_xn_q8, m_tokens, n_embd, hc, cfg.norm_eps
+        res_buf, (const float*)lw.hc_attn_norm.ptr, d_hc_xn, d_hc_xn_q8, n_embd, hc, cfg.norm_eps
     );
     if (!launch_hc_down(stream, lw.hc_attn_down_inject, d_hc_xn_q8, d_hc_xn, d_hc_lo, d_hc_inject, m_tokens, hc_lr + hc, hc_lr, hc_dim, inv_hc, "hc_attn_down", err)) {
         return false;
@@ -100,7 +100,7 @@ bool Qwen4HipEngine::enqueue_layer(
         QWEN4_LAUNCH(
             err, "gdn_norm_gate",
             gdn_norm_gate_q8_kernel, dim3(n_vh, m_tokens), dim3(s_dim), 0, stream,
-            d_gdn_out, d_qkvz, (const float*)lw.ssm_norm.ptr, d_gdn_out, d_gdn_q8,
+            d_gdn_out, d_qkvz, (const float*)lw.ssm_norm.ptr, d_gdn_q8,
             n_vh, s_dim, n_qkv, qkvz_dim, cfg.norm_eps
         );
         if (!launch_gemv_hc_post(stream, lw.ssm_out, d_gdn_q8, d_gdn_out, d_hc_inject, res_buf, m_tokens, n_embd, hc, cfg.ssm_d_inner, "gdn_out", err)) {
@@ -139,7 +139,7 @@ bool Qwen4HipEngine::enqueue_layer(
     QWEN4_LAUNCH(
         err, "hc_ffn_norm",
         hc_norm_q8_kernel, dim3(hc, m_tokens), dim3(512), 0, stream,
-        res_buf, (const float*)lw.hc_ffn_norm.ptr, d_hc_xn, d_hc_xn_q8, m_tokens, n_embd, hc, cfg.norm_eps
+        res_buf, (const float*)lw.hc_ffn_norm.ptr, d_hc_xn, d_hc_xn_q8, n_embd, hc, cfg.norm_eps
     );
     if (!launch_hc_down(stream, lw.hc_ffn_down_inject, d_hc_xn_q8, d_hc_xn, d_hc_lo, d_hc_inject, m_tokens, hc_lr + hc, hc_lr, hc_dim, inv_hc, "hc_ffn_down", err)) {
         return false;
@@ -205,7 +205,7 @@ bool Qwen4HipEngine::enqueue_head_and_lm(
     QWEN4_LAUNCH(
         err, "head_hc_norm",
         hc_norm_q8_kernel, dim3(hc, m_tokens), dim3(512), 0, stream,
-        res_src, (const float*)hc_norm.ptr, d_hc_xn, d_hc_xn_q8, m_tokens, n_embd, hc, cfg.norm_eps
+        res_src, (const float*)hc_norm.ptr, d_hc_xn, d_hc_xn_q8, n_embd, hc, cfg.norm_eps
     );
     if (!launch_hc_down(stream, hc_down, d_hc_xn_q8, d_hc_xn, d_hc_lo, nullptr, m_tokens, hc_lr, hc_lr, hc_dim, 1.0f / (float)hc, "head_hc_down", err)) {
         return false;
@@ -294,6 +294,8 @@ bool Qwen4HipEngine::run_decode_step(
         err = "invalid decode step args";
         return false;
     }
+    last_verify_pos0 = -1;
+    last_verify_n = 0;
     int32_t mask_flag = vocab_mask ? 1 : 0;
     hipError_t st = hipMemcpyAsync(d_tok_in, tok_embd, (size_t)cfg.n_embd * sizeof(float), hipMemcpyHostToDevice, stream);
     if (st == hipSuccess) {
@@ -315,7 +317,7 @@ bool Qwen4HipEngine::run_decode_step(
     }
 
     bool launched = false;
-    if (cfg.enable_graphs != 0 && out_logits == nullptr) {
+    if (cfg.enable_graphs != 0 && decode_graph_failed == 0 && out_logits == nullptr) {
         if (decode_graph != nullptr) {
             st = hipGraphLaunch(decode_graph, stream);
             if (st == hipSuccess) {
@@ -323,8 +325,9 @@ bool Qwen4HipEngine::run_decode_step(
             } else {
                 (void)hipGraphExecDestroy(decode_graph);
                 decode_graph = nullptr;
-                decode_warmed = 0;
-                (void)hipGetLastError();
+                decode_graph_failed = 1;
+                err = std::string("decode graph launch failed: ") + hipGetErrorString(st);
+                return false;
             }
         } else if (decode_warmed != 0) {
             hipGraph_t g = nullptr;
@@ -341,20 +344,24 @@ bool Qwen4HipEngine::run_decode_step(
                         } else {
                             (void)hipGraphExecDestroy(decode_graph);
                             decode_graph = nullptr;
-                            decode_warmed = 0;
-                            (void)hipGetLastError();
+                            decode_graph_failed = 1;
+                            err = std::string("decode graph launch failed: ") + hipGetErrorString(st);
+                            return false;
                         }
                     } else {
                         (void)hipGraphDestroy(g);
+                        decode_graph_failed = 1;
                         (void)hipGetLastError();
                     }
                 } else {
                     if (g != nullptr) {
                         (void)hipGraphDestroy(g);
                     }
+                    decode_graph_failed = 1;
                     (void)hipGetLastError();
                 }
             } else {
+                decode_graph_failed = 1;
                 (void)hipGetLastError();
             }
         } else {
@@ -399,10 +406,12 @@ bool Qwen4HipEngine::run_batch_step(
     float* out_logits,
     std::string& err
 ) {
-    if (pos0 < 0 || n_tokens <= 0 || pos0 + n_tokens > cfg.max_ctx || !tok_embds || !ple_embds) {
+    if (pos0 < 0 || n_tokens <= 0 || n_tokens > cfg.max_ctx || pos0 > cfg.max_ctx - n_tokens || !tok_embds || !ple_embds) {
         err = "invalid prefill batch args";
         return false;
     }
+    last_verify_pos0 = -1;
+    last_verify_n = 0;
     const int n_embd = cfg.n_embd;
     const int hc_dim = cfg.hc_mult * n_embd;
     const int max_b = cfg.max_batch;

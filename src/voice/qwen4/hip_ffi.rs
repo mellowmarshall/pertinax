@@ -59,16 +59,23 @@ unsafe fn load_sym<T: Copy>(handle: *mut c_void, name: &[u8]) -> Result<T, Strin
     Ok(unsafe { std::mem::transmute_copy(&ptr) })
 }
 
-pub fn default_qwen4_lib_candidates(explicit: Option<&Path>) -> Vec<PathBuf> {
+pub fn default_qwen4_lib_candidates(explicit: Option<&Path>) -> Result<Vec<PathBuf>, String> {
     let mut out = Vec::new();
     if let Some(p) = explicit {
+        if !p.is_absolute() {
+            return Err(format!("--hip-lib path must be absolute: {}", p.display()));
+        }
         out.push(p.to_path_buf());
-        return out;
+        return Ok(out);
     }
     if let Ok(env) = std::env::var("PERTINAX_QWEN4_HIP_LIB")
         && !env.trim().is_empty()
     {
-        out.push(PathBuf::from(env.trim()));
+        let p = PathBuf::from(env.trim());
+        if !p.is_absolute() {
+            return Err(format!("PERTINAX_QWEN4_HIP_LIB must be an absolute path: {}", p.display()));
+        }
+        out.push(p);
     }
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
@@ -79,7 +86,7 @@ pub fn default_qwen4_lib_candidates(explicit: Option<&Path>) -> Vec<PathBuf> {
             out.push(parent.join("native").join("qwen4_hip").join("libqwen4_hip.so"));
         }
     }
-    out
+    Ok(out)
 }
 
 impl Qwen4HipLib {

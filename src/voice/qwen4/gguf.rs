@@ -1,7 +1,5 @@
+use super::mmap::MmapFile;
 use std::collections::HashMap;
-use std::fs::OpenOptions;
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 const GGUF_MAGIC: &[u8; 4] = b"GGUF";
@@ -10,6 +8,7 @@ const MAX_GGUF_ARR: usize = 4_000_000;
 const MAX_GGUF_TENSORS: usize = 1_000_000;
 const MAX_GGUF_KV: usize = 1_000_000;
 const MAX_GGUF_SHARDS: usize = 64;
+const MAX_GGUF_DEPTH: usize = 4;
 
 #[derive(Debug, Clone)]
 pub enum GgufVal {
@@ -18,6 +17,7 @@ pub enum GgufVal {
     F32(f32),
     U64(u64),
     F64(f64),
+    Str(String),
     ArrU32(Vec<u32>),
     ArrI32(Vec<i32>),
     ArrU64(Vec<u64>),
@@ -27,6 +27,13 @@ pub enum GgufVal {
 }
 
 impl GgufVal {
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            GgufVal::Str(s) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+
     pub fn as_u32(&self) -> Option<u32> {
         match *self {
             GgufVal::U32(v) => Some(v),
@@ -52,71 +59,6 @@ pub struct TensorInfo {
     pub dims: Vec<usize>,
     pub offset: usize,
     pub nbytes: usize,
-}
-
-pub struct MmapFile {
-    ptr: *const u8,
-    len: usize,
-}
-
-unsafe impl Send for MmapFile {}
-unsafe impl Sync for MmapFile {}
-
-impl Drop for MmapFile {
-    fn drop(&mut self) {
-        if !self.ptr.is_null() && self.len > 0 {
-            unsafe {
-                libc::munmap(self.ptr as *mut libc::c_void, self.len);
-            }
-        }
-    }
-}
-
-impl MmapFile {
-    pub fn open(path: &Path) -> Result<MmapFile, String> {
-        let file = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-            .open(path)
-            .map_err(|e| format!("open {}: {e}", path.display()))?;
-        let meta = file.metadata().map_err(|e| e.to_string())?;
-        if !meta.is_file() || meta.uid() != unsafe { libc::geteuid() } {
-            return Err(format!("{} is not a regular file owned by current user", path.display()));
-        }
-        let len = usize::try_from(meta.len()).map_err(|_| "gguf file too large")?;
-        if len < 24 {
-            return Err("gguf file truncated".into());
-        }
-        let mapped = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_PRIVATE, file.as_raw_fd(), 0) };
-        if mapped == libc::MAP_FAILED {
-            return Err(format!("mmap {}: {}", path.display(), std::io::Error::last_os_error()));
-        }
-        Ok(MmapFile { ptr: mapped as *const u8, len })
-    }
-
-    pub fn as_bytes(&self) -> &[u8] {
-        unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
-    }
-
-    pub fn release_pages(&self) {
-        if !self.ptr.is_null() && self.len > 0 {
-            unsafe {
-                libc::madvise(self.ptr as *mut libc::c_void, self.len, libc::MADV_DONTNEED);
-            }
-        }
-    }
-
-    pub fn prefetch_range(&self, offset: usize, len: usize) {
-        if self.ptr.is_null() || offset >= self.len || len == 0 {
-            return;
-        }
-        let page = 4096usize;
-        let start = offset & !(page - 1);
-        let end = (offset + len).min(self.len);
-        unsafe {
-            libc::madvise(self.ptr.add(start) as *mut libc::c_void, end - start, libc::MADV_WILLNEED);
-        }
-    }
 }
 
 pub struct MappedGguf {
@@ -170,7 +112,10 @@ impl<'a> Cursor<'a> {
     }
 }
 
-fn read_val(c: &mut Cursor<'_>, vtype: u32, keep_str_arr: bool) -> Result<GgufVal, String> {
+fn read_val(c: &mut Cursor<'_>, vtype: u32, keep_str: bool, keep_str_arr: bool, depth: usize) -> Result<GgufVal, String> {
+    if depth > MAX_GGUF_DEPTH {
+        return Err("gguf nested array exceeds depth limit".into());
+    }
     match vtype {
         0 | 1 | 7 => {
             let _ = c.u8()?;
@@ -184,8 +129,16 @@ fn read_val(c: &mut Cursor<'_>, vtype: u32, keep_str_arr: bool) -> Result<GgufVa
         5 => Ok(GgufVal::I32(c.i32()?)),
         6 => Ok(GgufVal::F32(c.f32()?)),
         8 => {
-            let _ = c.str()?;
-            Ok(GgufVal::Skipped)
+            if keep_str {
+                Ok(GgufVal::Str(c.str()?))
+            } else {
+                let slen = usize::try_from(c.u64()?).map_err(|_| "str len overflow")?;
+                if slen > MAX_GGUF_STR {
+                    return Err("gguf string exceeds limit".into());
+                }
+                c.take(slen)?;
+                Ok(GgufVal::Skipped)
+            }
         }
         10 => Ok(GgufVal::U64(c.u64()?)),
         11 => {
@@ -231,6 +184,9 @@ fn read_val(c: &mut Cursor<'_>, vtype: u32, keep_str_arr: bool) -> Result<GgufVa
                     } else {
                         for _ in 0..n {
                             let slen = usize::try_from(c.u64()?).map_err(|_| "str len overflow")?;
+                            if slen > MAX_GGUF_STR {
+                                return Err("gguf string exceeds limit".into());
+                            }
                             c.take(slen)?;
                         }
                         Ok(GgufVal::Skipped)
@@ -245,7 +201,7 @@ fn read_val(c: &mut Cursor<'_>, vtype: u32, keep_str_arr: bool) -> Result<GgufVa
                 }
                 _ => {
                     for _ in 0..n {
-                        let _ = read_val(c, et, false)?;
+                        let _ = read_val(c, et, false, false, depth + 1)?;
                     }
                     Ok(GgufVal::Skipped)
                 }
@@ -282,7 +238,13 @@ fn discover_shards(first: &Path) -> Vec<PathBuf> {
     if let Some(idx) = name.find("-00001-of-") {
         let prefix = &name[..idx];
         let rest = &name[idx + "-00001-of-".len()..];
-        if rest.len() >= 5 && rest.ends_with(".gguf") && let Ok(total) = rest[..5].parse::<usize>() && (2..=MAX_GGUF_SHARDS).contains(&total) {
+        if rest.len() == 10
+            && rest.ends_with(".gguf")
+            && let Some(digits) = rest.get(..5)
+            && digits.bytes().all(|b| b.is_ascii_digit())
+            && let Ok(total) = digits.parse::<usize>()
+            && (2..=MAX_GGUF_SHARDS).contains(&total)
+        {
             let parent = first.parent().unwrap_or_else(|| Path::new("."));
             let mut out = Vec::with_capacity(total);
             for i in 1..=total {
@@ -321,8 +283,9 @@ impl MappedGguf {
             for _ in 0..n_kv {
                 let key = c.str()?;
                 let vt = c.u32()?;
+                let keep_str = key == "general.architecture";
                 let keep_strs = matches!(key.as_str(), "tokenizer.ggml.tokens" | "tokenizer.ggml.merges");
-                let val = read_val(&mut c, vt, keep_strs)?;
+                let val = read_val(&mut c, vt, keep_str, keep_strs, 0)?;
                 if key == "general.alignment" && let Some(a) = val.as_u32() && a > 0 {
                     alignment = a as usize;
                 }

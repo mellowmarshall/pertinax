@@ -31,7 +31,6 @@ __global__ void hc_norm_q8_kernel(
     const float* __restrict__ w_norm,
     float* __restrict__ xn_f32,
     BlockQ8_16* __restrict__ xn_q8,
-    int m_tokens,
     int n_embd,
     int hc,
     float eps

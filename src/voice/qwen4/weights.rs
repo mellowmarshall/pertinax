@@ -1,19 +1,17 @@
 use super::ffi_types::{Qwen4Config, Qwen4LayerWeights, Qwen4MtpWeights, Qwen4TensorDesc, Qwen4WeightsDesc};
 use super::gguf::{GgufVal, MappedGguf};
-use super::ple::PleParams;
-use super::tokenizer::TOK_ENDOFTEXT;
+use super::ple::{PleParams, validate_ple_ranges};
 use std::ffi::c_void;
 
 pub fn tensor_desc(gguf: &MappedGguf, name: &str) -> Result<Qwen4TensorDesc, String> {
     let (info, bytes) = gguf.tensor_bytes(name)?;
-    Ok(Qwen4TensorDesc {
-        data: bytes.as_ptr() as *const c_void,
-        nbytes: bytes.len(),
-        dtype: info.dtype,
-        ne0: *info.dims.first().unwrap_or(&1) as i32,
-        ne1: *info.dims.get(1).unwrap_or(&1) as i32,
-        ne2: *info.dims.get(2).unwrap_or(&1) as i32,
-    })
+    if info.dims.is_empty() || info.dims.len() > 3 {
+        return Err(format!("unsupported tensor rank {} for `{name}`", info.dims.len()));
+    }
+    let ne0 = i32::try_from(info.dims[0]).map_err(|_| format!("ne0 overflow for `{name}`"))?;
+    let ne1 = i32::try_from(*info.dims.get(1).unwrap_or(&1)).map_err(|_| format!("ne1 overflow for `{name}`"))?;
+    let ne2 = i32::try_from(*info.dims.get(2).unwrap_or(&1)).map_err(|_| format!("ne2 overflow for `{name}`"))?;
+    Ok(Qwen4TensorDesc { data: bytes.as_ptr() as *const c_void, nbytes: bytes.len(), dtype: info.dtype, ne0, ne1, ne2 })
 }
 
 pub fn kv_u32(gguf: &MappedGguf, key: &str, default: u32) -> u32 {
@@ -24,11 +22,11 @@ pub fn kv_f32(gguf: &MappedGguf, key: &str, default: f32) -> f32 {
     gguf.kv.get(key).and_then(GgufVal::as_f32).unwrap_or(default)
 }
 
-pub fn extract_ple_params(gguf: &MappedGguf) -> Result<PleParams, String> {
+pub fn extract_ple_params(gguf: &MappedGguf, default_eos: i32) -> Result<PleParams, String> {
     let head_dim = kv_u32(gguf, "qwen4exp.embedding_length_per_layer_input", 128) as usize;
     let ngram = kv_u32(gguf, "qwen4exp.ple.ngram_size", 3) as usize;
     let heads_per_ngram = kv_u32(gguf, "qwen4exp.ple.heads_per_ngram", 8) as usize;
-    let eos_token_id = kv_u32(gguf, "qwen4exp.ple.eos_token_id", TOK_ENDOFTEXT as u32) as i32;
+    let eos_token_id = kv_u32(gguf, "qwen4exp.ple.eos_token_id", default_eos as u32) as i32;
     let multipliers = match gguf.kv.get("qwen4exp.ple.layer_multipliers") {
         Some(GgufVal::ArrU64(v)) if v.len() >= 3 => [v[0], v[1], v[2]],
         _ => return Err("missing qwen4exp.ple.layer_multipliers".into()),
@@ -126,6 +124,22 @@ pub fn build_config_and_weights(
     enable_graphs: bool,
     enable_mtp: bool,
 ) -> Result<(Qwen4Config, PreparedWeights), String> {
+    let arch = gguf.kv.get("general.architecture").and_then(GgufVal::as_str);
+    if arch != Some("qwen4exp") {
+        return Err(format!("unsupported gguf architecture: {:?}", arch));
+    }
+    if max_ctx == 0 || max_ctx > 2048 {
+        return Err(format!("max_ctx {max_ctx} out of supported range 1..=2048"));
+    }
+    let indexer_top_k = gguf
+        .kv
+        .get("qwen4exp.attention.indexer.top_k")
+        .and_then(GgufVal::as_u32)
+        .ok_or("missing qwen4exp.attention.indexer.top_k")? as usize;
+    if indexer_top_k < max_ctx {
+        return Err(format!("qwen4exp.attention.indexer.top_k ({indexer_top_k}) < max_ctx ({max_ctx}); dense attention is not equivalent"));
+    }
+    validate_ple_ranges(gguf, ple)?;
     let n_layer_all = kv_u32(gguf, "qwen4exp.block_count", 41) as usize;
     let nextn = kv_u32(gguf, "qwen4exp.nextn_predict_layers", 1) as usize;
     let n_layer = n_layer_all.saturating_sub(nextn);
@@ -175,7 +189,7 @@ pub fn build_config_and_weights(
         ple_layer,
         ple_conv_kernel: kv_u32(gguf, "qwen4exp.ple.conv_kernel", 4) as i32,
         ple_ngram_size: kv_u32(gguf, "qwen4exp.ple.ngram_size", 3) as i32,
-        max_ctx: max_ctx.min(2048) as i32,
+        max_ctx: max_ctx as i32,
         max_batch: 16,
         enable_graphs: i32::from(enable_graphs),
     };

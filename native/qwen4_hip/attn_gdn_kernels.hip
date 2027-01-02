@@ -273,10 +273,9 @@ __global__ void gdn_recurrent_step_kernel(
 }
 
 __global__ void gdn_norm_gate_q8_kernel(
-    const float* __restrict__ gdn_out,
+    float* __restrict__ gdn_buf,
     const float* __restrict__ qkvz,
     const float* __restrict__ ssm_norm,
-    float* __restrict__ out_f32,
     BlockQ8_16* __restrict__ out_q8,
     int n_v_heads,
     int s_dim,
@@ -290,7 +289,7 @@ __global__ void gdn_norm_gate_q8_kernel(
     int d = (int)threadIdx.x;
 
     int off = ((size_t)t * n_v_heads + h) * s_dim + d;
-    float y = gdn_out[off];
+    float y = gdn_buf[off];
     float z = qkvz[(size_t)t * qkvz_stride + n_qkv + h * s_dim + d];
 
     float ss = warp_sum_32(y * y);
@@ -304,7 +303,7 @@ __global__ void gdn_norm_gate_q8_kernel(
     __syncthreads();
 
     float val = (y * inv * ssm_norm[d]) / (1.0f + expf(-z));
-    out_f32[off] = val;
+    gdn_buf[off] = val;
     quantize_block16_halfwarp(val, out_q8 + (off >> 4), d & 15);
 }
 

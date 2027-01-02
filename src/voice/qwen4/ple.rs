@@ -14,8 +14,45 @@ pub struct PleParams {
     pub head_vocab_sizes: Vec<u64>,
 }
 
+pub fn validate_ple_ranges(gguf: &MappedGguf, ple: &PleParams) -> Result<(), String> {
+    let (info, bytes) = gguf.tensor_bytes("per_layer_token_embd.weight")?;
+    if ple.n_heads == 0
+        || ple.n_heads > MAX_PLE_HEADS
+        || ple.head_dim == 0
+        || !ple.head_dim.is_multiple_of(32)
+        || info.dtype != 20
+        || info.dims.len() != 2
+        || info.dims[0] != ple.head_dim
+    {
+        return Err("unexpected per_layer_token_embd layout".into());
+    }
+    if ple.head_offsets.len() < ple.n_heads || ple.head_vocab_sizes.len() < ple.n_heads {
+        return Err("ple head metadata truncated".into());
+    }
+    let row_bytes = (ple.head_dim / 32).checked_mul(18).ok_or("ple row_bytes overflow")?;
+    let total_rows = info.dims[1] as u64;
+    for h in 0..ple.n_heads {
+        let vocab = ple.head_vocab_sizes[h];
+        if vocab == 0 {
+            return Err(format!("zero ple head vocab size for head {h}"));
+        }
+        let end_row = ple.head_offsets[h].checked_add(vocab).ok_or("ple head range overflow")?;
+        if end_row > total_rows {
+            return Err(format!("ple head {h} range exceeds embedding table rows ({end_row} > {total_rows})"));
+        }
+        let end_bytes = usize::try_from(end_row).ok().and_then(|r| r.checked_mul(row_bytes)).ok_or("ple head byte offset overflow")?;
+        if end_bytes > bytes.len() {
+            return Err(format!("ple head {h} exceeds embedding tensor bytes"));
+        }
+    }
+    Ok(())
+}
+
 pub fn prefetch_ple_rows(gguf: &MappedGguf, history: &[i32], start: usize, count: usize, ple: &PleParams) {
     let Ok((info, _)) = gguf.tensor_bytes("per_layer_token_embd.weight") else { return };
+    if ple.head_dim == 0 || !ple.head_dim.is_multiple_of(32) {
+        return;
+    }
     let row_bytes = (ple.head_dim / 32) * 18;
     let eos = ple.eos_token_id;
     let (m0, m1, m2) = (ple.multipliers[0], ple.multipliers[1], ple.multipliers[2]);
@@ -36,15 +73,19 @@ pub fn prefetch_ple_rows(gguf: &MappedGguf, history: &[i32], start: usize, count
                 continue;
             }
             let mixed = if h < ple.heads_per_ngram { mix2 } else { mix3 };
-            let r = ((mixed % vocab) + ple.head_offsets[h]) as usize;
-            gguf.prefetch_tensor_range(info, r * row_bytes, row_bytes);
+            let Some(row_u64) = (mixed % vocab).checked_add(ple.head_offsets[h]) else { continue };
+            let Ok(r) = usize::try_from(row_u64) else { continue };
+            let Some(byte_off) = r.checked_mul(row_bytes) else { continue };
+            if byte_off.checked_add(row_bytes).is_some_and(|e| e <= info.nbytes) {
+                gguf.prefetch_tensor_range(info, byte_off, row_bytes);
+            }
         }
     }
 }
 
 pub fn compute_ple_embd(gguf: &MappedGguf, tok_cur: i32, tok_prev1: i32, tok_prev2: i32, ple: &PleParams, out: &mut [f32]) -> Result<(), String> {
     let (info, bytes) = gguf.tensor_bytes("per_layer_token_embd.weight")?;
-    if ple.n_heads > MAX_PLE_HEADS || info.dtype != 20 || info.dims[0] != ple.head_dim || out.len() != ple.n_heads * ple.head_dim {
+    if ple.n_heads > MAX_PLE_HEADS || ple.head_dim == 0 || !ple.head_dim.is_multiple_of(32) || info.dtype != 20 || info.dims[0] != ple.head_dim || out.len() != ple.n_heads * ple.head_dim {
         return Err("unexpected per_layer_token_embd layout".into());
     }
     let eos = ple.eos_token_id;
@@ -68,9 +109,14 @@ pub fn compute_ple_embd(gguf: &MappedGguf, tok_cur: i32, tok_prev1: i32, tok_pre
             return Err("zero ple head vocab size".into());
         }
         let mixed = if h < ple.heads_per_ngram { mix2 } else { mix3 };
-        let r = ((mixed % vocab) + ple.head_offsets[h]) as usize;
+        let row_u64 = (mixed % vocab).checked_add(ple.head_offsets[h]).ok_or("ple row index overflow")?;
+        let r = usize::try_from(row_u64).map_err(|_| "ple row index usize overflow")?;
+        let byte_off = r.checked_mul(row_bytes).ok_or("ple row offset overflow")?;
+        if byte_off.checked_add(row_bytes).is_none_or(|e| e > bytes.len()) {
+            return Err("ple row index out of bounds".into());
+        }
         *slot = r;
-        gguf.prefetch_tensor_range(info, r * row_bytes, row_bytes);
+        gguf.prefetch_tensor_range(info, byte_off, row_bytes);
     }
     for (h, &row_idx) in row_idxs.iter().enumerate().take(ple.n_heads) {
         let start = row_idx.checked_mul(row_bytes).ok_or("ple row offset overflow")?;
@@ -120,6 +166,8 @@ pub fn dequant_iq4_nl_row(src: &[u8], dst: &mut [f32]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
     fn fp16_and_iq4_nl_dequant_accuracy() {
@@ -141,5 +189,51 @@ mod tests {
             assert_eq!(out[j], KVALUES_IQ4NL[j] as f32);
             assert_eq!(out[j + 16], KVALUES_IQ4NL[15 - j] as f32);
         }
+    }
+
+    #[test]
+    fn validate_ple_ranges_rejects_overflow_and_oob() {
+        let uniq = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("pertinax-ple-test-{uniq}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ple.gguf");
+        let mut buf = Vec::new();
+        buf.extend_from_slice(b"GGUF");
+        buf.extend_from_slice(&3u32.to_le_bytes());
+        buf.extend_from_slice(&1u64.to_le_bytes());
+        buf.extend_from_slice(&0u64.to_le_bytes());
+        let tname = b"per_layer_token_embd.weight";
+        buf.extend_from_slice(&(tname.len() as u64).to_le_bytes());
+        buf.extend_from_slice(tname);
+        buf.extend_from_slice(&2u32.to_le_bytes());
+        buf.extend_from_slice(&32u64.to_le_bytes());
+        buf.extend_from_slice(&8u64.to_le_bytes());
+        buf.extend_from_slice(&20i32.to_le_bytes());
+        buf.extend_from_slice(&0u64.to_le_bytes());
+        while !buf.len().is_multiple_of(32) {
+            buf.push(0);
+        }
+        buf.resize(buf.len() + 8 * 18, 0);
+        std::fs::File::create(&path).unwrap().write_all(&buf).unwrap();
+
+        let g = MappedGguf::open(&path).unwrap();
+        let ok_ple = PleParams {
+            head_dim: 32,
+            n_heads: 2,
+            heads_per_ngram: 1,
+            eos_token_id: 0,
+            multipliers: [3, 5, 7],
+            head_offsets: vec![0, 4],
+            head_vocab_sizes: vec![4, 4],
+        };
+        assert!(validate_ple_ranges(&g, &ok_ple).is_ok());
+
+        let oob_ple = PleParams { head_offsets: vec![0, 5], ..ok_ple.clone() };
+        assert!(validate_ple_ranges(&g, &oob_ple).is_err());
+
+        let ovf_ple = PleParams { head_offsets: vec![u64::MAX - 1, 0], ..ok_ple };
+        assert!(validate_ple_ranges(&g, &ovf_ple).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

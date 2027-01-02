@@ -171,6 +171,8 @@ int32_t qwen4_hip_reset(Qwen4HipEngine* eng, char* err_buf, size_t err_cap) {
         return -1;
     }
     eng->cur_pos = 0;
+    eng->last_verify_pos0 = -1;
+    eng->last_verify_n = 0;
     return 0;
 }
 
@@ -179,6 +181,9 @@ int32_t qwen4_hip_save_prefix(Qwen4HipEngine* eng, int32_t prefix_len, char* err
         qwen4_write_err(err_buf, err_cap, "invalid prefix_len");
         return -1;
     }
+    eng->prefix_len = 0;
+    eng->last_verify_pos0 = -1;
+    eng->last_verify_n = 0;
     hipError_t st = copy_prefix_state(eng, prefix_len, true);
     if (st != hipSuccess) {
         qwen4_write_err(err_buf, err_cap, std::string("save_prefix failed: ") + hipGetErrorString(st));
@@ -193,6 +198,8 @@ int32_t qwen4_hip_restore_prefix(Qwen4HipEngine* eng, int32_t* out_prefix_len, c
         qwen4_write_err(err_buf, err_cap, "no saved prefix snapshot");
         return -1;
     }
+    eng->last_verify_pos0 = -1;
+    eng->last_verify_n = 0;
     hipError_t st = copy_prefix_state(eng, eng->prefix_len, false);
     if (st != hipSuccess) {
         qwen4_write_err(err_buf, err_cap, std::string("restore_prefix failed: ") + hipGetErrorString(st));

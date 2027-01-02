@@ -19,17 +19,19 @@ fn tensor_nbytes_matches_ggml_block_sizes() {
 }
 
 #[test]
-fn shard_discovery_expands_multipart_and_caps_total() {
+fn shard_discovery_expands_multipart_and_handles_utf8() {
     let sh = discover_shards(Path::new("/tmp/m-00001-of-00002.gguf"));
     assert_eq!(sh, vec![PathBuf::from("/tmp/m-00001-of-00002.gguf"), PathBuf::from("/tmp/m-00002-of-00002.gguf")]);
     let single = discover_shards(Path::new("/tmp/m.gguf"));
     assert_eq!(single, vec![PathBuf::from("/tmp/m.gguf")]);
     let huge = discover_shards(Path::new("/tmp/m-00001-of-00999.gguf"));
     assert_eq!(huge.len(), 1);
+    let utf8 = discover_shards(Path::new("/tmp/m-00001-of-日本語.gguf"));
+    assert_eq!(utf8, vec![PathBuf::from("/tmp/m-00001-of-日本語.gguf")]);
 }
 
 #[test]
-fn synthetic_gguf_parses_and_rejects_corrupt_counts() {
+fn synthetic_gguf_parses_architecture_and_rejects_corrupt_or_deep_arrays() {
     let uniq = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
     let dir = std::env::temp_dir().join(format!("pertinax-gguf-test-{uniq}"));
     std::fs::create_dir_all(&dir).unwrap();
@@ -38,7 +40,14 @@ fn synthetic_gguf_parses_and_rejects_corrupt_counts() {
     buf.extend_from_slice(b"GGUF");
     buf.extend_from_slice(&3u32.to_le_bytes());
     buf.extend_from_slice(&1u64.to_le_bytes());
-    buf.extend_from_slice(&1u64.to_le_bytes());
+    buf.extend_from_slice(&2u64.to_le_bytes());
+    let arch_k = b"general.architecture";
+    let arch_v = b"qwen4exp";
+    buf.extend_from_slice(&(arch_k.len() as u64).to_le_bytes());
+    buf.extend_from_slice(arch_k);
+    buf.extend_from_slice(&8u32.to_le_bytes());
+    buf.extend_from_slice(&(arch_v.len() as u64).to_le_bytes());
+    buf.extend_from_slice(arch_v);
     let key = b"qwen4exp.embedding_length";
     buf.extend_from_slice(&(key.len() as u64).to_le_bytes());
     buf.extend_from_slice(key);
@@ -62,6 +71,7 @@ fn synthetic_gguf_parses_and_rejects_corrupt_counts() {
     std::fs::File::create(&path).unwrap().write_all(&buf).unwrap();
 
     let g = MappedGguf::open(&path).unwrap();
+    assert_eq!(g.kv.get("general.architecture").and_then(GgufVal::as_str), Some("qwen4exp"));
     assert_eq!(g.kv.get("qwen4exp.embedding_length").and_then(GgufVal::as_u32), Some(4));
     let mut emb = [0.0f32; 4];
     g.lookup_token_embd_bf16(1, &mut emb).unwrap();
@@ -76,5 +86,25 @@ fn synthetic_gguf_parses_and_rejects_corrupt_counts() {
     bad.extend_from_slice(&0u64.to_le_bytes());
     std::fs::File::create(&bad_path).unwrap().write_all(&bad).unwrap();
     assert!(MappedGguf::open(&bad_path).is_err());
+
+    let deep_path = dir.join("deep.gguf");
+    let mut deep = Vec::new();
+    deep.extend_from_slice(b"GGUF");
+    deep.extend_from_slice(&3u32.to_le_bytes());
+    deep.extend_from_slice(&0u64.to_le_bytes());
+    deep.extend_from_slice(&1u64.to_le_bytes());
+    let dk = b"nested";
+    deep.extend_from_slice(&(dk.len() as u64).to_le_bytes());
+    deep.extend_from_slice(dk);
+    deep.extend_from_slice(&9u32.to_le_bytes());
+    for _ in 0..8 {
+        deep.extend_from_slice(&9u32.to_le_bytes());
+        deep.extend_from_slice(&1u64.to_le_bytes());
+    }
+    deep.extend_from_slice(&4u32.to_le_bytes());
+    deep.extend_from_slice(&0u64.to_le_bytes());
+    std::fs::File::create(&deep_path).unwrap().write_all(&deep).unwrap();
+    assert!(MappedGguf::open(&deep_path).is_err());
+
     let _ = std::fs::remove_dir_all(&dir);
 }

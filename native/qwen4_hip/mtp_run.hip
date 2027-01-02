@@ -49,7 +49,7 @@ bool Qwen4HipEngine::run_mtp_draft(int32_t pos, bool from_trunk_pending, const f
     }
 
     bool launched = false;
-    if (cfg.enable_graphs != 0) {
+    if (cfg.enable_graphs != 0 && draft_graph_failed == 0) {
         if (mtp_draft_graph != nullptr) {
             st = hipGraphLaunch(mtp_draft_graph, stream);
             if (st == hipSuccess) {
@@ -57,8 +57,9 @@ bool Qwen4HipEngine::run_mtp_draft(int32_t pos, bool from_trunk_pending, const f
             } else {
                 (void)hipGraphExecDestroy(mtp_draft_graph);
                 mtp_draft_graph = nullptr;
-                mtp_draft_warmed = 0;
-                (void)hipGetLastError();
+                draft_graph_failed = 1;
+                err = std::string("mtp_draft graph launch failed: ") + hipGetErrorString(st);
+                return false;
             }
         } else if (mtp_draft_warmed != 0) {
             hipGraph_t g = nullptr;
@@ -75,20 +76,24 @@ bool Qwen4HipEngine::run_mtp_draft(int32_t pos, bool from_trunk_pending, const f
                         } else {
                             (void)hipGraphExecDestroy(mtp_draft_graph);
                             mtp_draft_graph = nullptr;
-                            mtp_draft_warmed = 0;
-                            (void)hipGetLastError();
+                            draft_graph_failed = 1;
+                            err = std::string("mtp_draft graph launch failed: ") + hipGetErrorString(st);
+                            return false;
                         }
                     } else {
                         (void)hipGraphDestroy(g);
+                        draft_graph_failed = 1;
                         (void)hipGetLastError();
                     }
                 } else {
                     if (g != nullptr) {
                         (void)hipGraphDestroy(g);
                     }
+                    draft_graph_failed = 1;
                     (void)hipGetLastError();
                 }
             } else {
+                draft_graph_failed = 1;
                 (void)hipGetLastError();
             }
         } else {
@@ -96,10 +101,8 @@ bool Qwen4HipEngine::run_mtp_draft(int32_t pos, bool from_trunk_pending, const f
         }
     }
 
-    if (!launched) {
-        if (!enqueue_mtp_draft_body(err)) {
-            return false;
-        }
+    if (!launched && !enqueue_mtp_draft_body(err)) {
+        return false;
     }
     st = hipMemcpyAsync(out_draft_id, d_argmax_out, sizeof(int32_t), hipMemcpyDeviceToHost, stream);
     if (st == hipSuccess) {
@@ -132,10 +135,14 @@ bool Qwen4HipEngine::run_mtp_verify(
     int32_t* out_argmax_ids,
     std::string& err
 ) {
-    if (!cfg.has_mtp || pos0 < 0 || n_tokens <= 0 || n_tokens > MAX_MTP_VERIFY || pos0 + n_tokens > cfg.max_ctx || !tok_embds || !ple_embds || !out_argmax_ids) {
+    if (!cfg.has_mtp || pos0 < 0 || n_tokens <= 0 || n_tokens > MAX_MTP_VERIFY ||
+        n_tokens > cfg.max_batch || n_tokens > cfg.max_ctx || pos0 > cfg.max_ctx - n_tokens ||
+        !tok_embds || !ple_embds || !out_argmax_ids) {
         err = "invalid mtp_verify args";
         return false;
     }
+    last_verify_pos0 = -1;
+    last_verify_n = 0;
     int32_t zero_mask = 0;
     hipError_t st = hipMemcpyAsync(d_tok_in, tok_embds, (size_t)n_tokens * cfg.n_embd * sizeof(float), hipMemcpyHostToDevice, stream);
     if (st == hipSuccess) {
@@ -153,7 +160,7 @@ bool Qwen4HipEngine::run_mtp_verify(
     }
 
     bool launched = false;
-    if (cfg.enable_graphs != 0 && n_tokens == 4) {
+    if (cfg.enable_graphs != 0 && verify_graph_failed == 0 && n_tokens == 4) {
         if (verify_graph_m4 != nullptr) {
             st = hipGraphLaunch(verify_graph_m4, stream);
             if (st == hipSuccess) {
@@ -161,8 +168,9 @@ bool Qwen4HipEngine::run_mtp_verify(
             } else {
                 (void)hipGraphExecDestroy(verify_graph_m4);
                 verify_graph_m4 = nullptr;
-                verify_m4_warmed = 0;
-                (void)hipGetLastError();
+                verify_graph_failed = 1;
+                err = std::string("mtp_verify graph launch failed: ") + hipGetErrorString(st);
+                return false;
             }
         } else if (verify_m4_warmed != 0) {
             hipGraph_t g = nullptr;
@@ -179,20 +187,24 @@ bool Qwen4HipEngine::run_mtp_verify(
                         } else {
                             (void)hipGraphExecDestroy(verify_graph_m4);
                             verify_graph_m4 = nullptr;
-                            verify_m4_warmed = 0;
-                            (void)hipGetLastError();
+                            verify_graph_failed = 1;
+                            err = std::string("mtp_verify graph launch failed: ") + hipGetErrorString(st);
+                            return false;
                         }
                     } else {
                         (void)hipGraphDestroy(g);
+                        verify_graph_failed = 1;
                         (void)hipGetLastError();
                     }
                 } else {
                     if (g != nullptr) {
                         (void)hipGraphDestroy(g);
                     }
+                    verify_graph_failed = 1;
                     (void)hipGetLastError();
                 }
             } else {
+                verify_graph_failed = 1;
                 (void)hipGetLastError();
             }
         } else {
@@ -200,10 +212,8 @@ bool Qwen4HipEngine::run_mtp_verify(
         }
     }
 
-    if (!launched) {
-        if (!enqueue_verify_body(n_tokens, false, pos0, err)) {
-            return false;
-        }
+    if (!launched && !enqueue_verify_body(n_tokens, false, pos0, err)) {
+        return false;
     }
 
     st = hipMemcpyAsync(out_argmax_ids, d_argmax_out, (size_t)n_tokens * sizeof(int32_t), hipMemcpyDeviceToHost, stream);
@@ -214,14 +224,19 @@ bool Qwen4HipEngine::run_mtp_verify(
         err = std::string("mtp_verify sync failed: ") + hipGetErrorString(st);
         return false;
     }
+    last_verify_pos0 = pos0;
+    last_verify_n = n_tokens;
     return true;
 }
 
 bool Qwen4HipEngine::run_mtp_commit(int32_t pos0, int32_t n_committed, int32_t n_verified, std::string& err) {
-    if (!cfg.has_mtp || n_committed <= 0 || n_committed > n_verified || n_verified > MAX_MTP_VERIFY) {
-        err = "invalid mtp_commit args";
+    if (!cfg.has_mtp || last_verify_n <= 0 || pos0 != last_verify_pos0 || n_verified != last_verify_n ||
+        n_committed <= 0 || n_committed > n_verified || n_verified > MAX_MTP_VERIFY || pos0 > cfg.max_ctx - n_committed) {
+        err = "invalid mtp_commit args or missing matching verify";
         return false;
     }
+    last_verify_pos0 = -1;
+    last_verify_n = 0;
     hipError_t st = hipSuccess;
     if (n_committed < n_verified) {
         size_t slot = (size_t)(n_committed - 1);

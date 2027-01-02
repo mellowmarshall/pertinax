@@ -43,6 +43,10 @@ __global__ void router_topk8_shexp_kernel(
     float esum = block_sum_n(ev, smem);
     float my_p = (tid < n_expert) ? (ev / esum) : -2.0f;
 
+    if (lane < 8) {
+        s_cand_v[wid * 8 + lane] = -3.0f;
+        s_cand_i[wid * 8 + lane] = 0;
+    }
     for (int k = 0; k < k_used; ++k) {
         float bv = my_p;
         int32_t bi = tid;

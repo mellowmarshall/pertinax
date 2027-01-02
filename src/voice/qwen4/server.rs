@@ -1,8 +1,7 @@
 use super::engine::{NativeQwen4Engine, Qwen4Opts};
+use super::http::{ServerState, dispatch, read_http_req, write_json_resp};
 use crate::args::Args;
-use crate::pick::native::lock::{AcquireErr, LockedEngine};
-use serde::Deserialize;
-use std::io::{ErrorKind, Read, Write};
+use std::io::ErrorKind;
 use std::net::{TcpListener, TcpStream};
 use std::os::fd::AsRawFd;
 use std::path::PathBuf;
@@ -11,18 +10,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-const MAX_HEADER_BYTES: usize = 32 * 1024;
-const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
-const MAX_MESSAGES: usize = 64;
-const MAX_ROLE_CHARS: usize = 32;
-const MAX_TOTAL_CHARS: usize = 32_768;
 const MAX_CONCURRENT_CLIENTS: usize = 16;
-const LOCK_TIMEOUT: Duration = Duration::from_secs(10);
-const IO_TIMEOUT: Duration = Duration::from_secs(30);
+const KEEP_ALIVE_CLIENT_LIMIT: usize = 8;
+const IO_TIMEOUT: Duration = Duration::from_secs(10);
 const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
 
 static STOP_FLAG: AtomicBool = AtomicBool::new(false);
-static FATAL_STOP: AtomicBool = AtomicBool::new(false);
 static ACTIVE_CLIENTS: AtomicUsize = AtomicUsize::new(0);
 
 struct ClientGuard;
@@ -37,206 +30,7 @@ extern "C" fn on_signal(_: libc::c_int) {
     STOP_FLAG.store(true, Ordering::SeqCst);
 }
 
-#[derive(Debug, Deserialize)]
-struct ChatMsg {
-    role: String,
-    content: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct ChatReq {
-    #[serde(default)]
-    model: Option<String>,
-    messages: Vec<ChatMsg>,
-    #[serde(default = "default_max_tokens")]
-    max_tokens: usize,
-}
-
-fn default_max_tokens() -> usize {
-    128
-}
-
-fn validate_chat_req(req: &ChatReq) -> bool {
-    if req.messages.is_empty() || req.messages.len() > MAX_MESSAGES {
-        return false;
-    }
-    let mut total_chars = 0usize;
-    for m in &req.messages {
-        let rc = m.role.chars().count();
-        if rc == 0 || rc > MAX_ROLE_CHARS {
-            return false;
-        }
-        total_chars = total_chars.saturating_add(m.content.chars().count());
-        if total_chars > MAX_TOTAL_CHARS {
-            return false;
-        }
-    }
-    true
-}
-
-struct HttpReq {
-    method: String,
-    path: String,
-    body: Vec<u8>,
-    keep_alive: bool,
-}
-
-fn read_http_req<R: Read>(stream: &mut R, leftover: &mut Vec<u8>) -> Result<Option<HttpReq>, String> {
-    let mut buf = std::mem::take(leftover);
-    let mut tmp = [0u8; 8192];
-    let head_end = loop {
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            if pos > MAX_HEADER_BYTES {
-                return Err("header too large".into());
-            }
-            break pos;
-        }
-        if buf.len() > MAX_HEADER_BYTES {
-            return Err("header too large".into());
-        }
-        match stream.read(&mut tmp) {
-            Ok(0) => return if buf.is_empty() { Ok(None) } else { Err("truncated request".into()) },
-            Ok(n) => buf.extend_from_slice(&tmp[..n]),
-            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) && buf.is_empty() => return Ok(None),
-            Err(e) => return Err(e.to_string()),
-        }
-    };
-    let head = std::str::from_utf8(&buf[..head_end]).map_err(|_| "non-utf8 headers")?;
-    let mut lines = head.split("\r\n");
-    let first = lines.next().ok_or("empty request")?;
-    let mut parts = first.split_whitespace();
-    let method = parts.next().ok_or("missing method")?.to_string();
-    let path = parts.next().ok_or("missing path")?.split('?').next().unwrap_or("").to_string();
-    let version = parts.next().unwrap_or("HTTP/1.0");
-    let mut content_len: Option<usize> = None;
-    let mut keep_alive = version.eq_ignore_ascii_case("HTTP/1.1");
-    for line in lines {
-        let Some((k, v)) = line.split_once(':') else { continue };
-        let (k, v) = (k.trim().to_ascii_lowercase(), v.trim());
-        if k == "content-length" {
-            if v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) {
-                return Err("bad content-length".into());
-            }
-            let n = v.parse::<usize>().map_err(|_| "bad content-length")?;
-            if n > MAX_BODY_BYTES {
-                return Err("body too large".into());
-            }
-            if content_len.is_some_and(|prev| prev != n) {
-                return Err("conflicting content-length".into());
-            }
-            content_len = Some(n);
-        } else if k == "transfer-encoding" {
-            return Err("unsupported transfer-encoding".into());
-        } else if k == "connection" {
-            let lower = v.to_ascii_lowercase();
-            if lower.contains("close") {
-                keep_alive = false;
-            } else if lower.contains("keep-alive") {
-                keep_alive = true;
-            }
-        }
-    }
-    let content_len = content_len.unwrap_or(0);
-    let body_start = head_end + 4;
-    while buf.len() < body_start + content_len {
-        match stream.read(&mut tmp) {
-            Ok(0) => return Err("truncated body".into()),
-            Ok(n) => buf.extend_from_slice(&tmp[..n]),
-            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e.to_string()),
-        }
-    }
-    *leftover = buf.split_off(body_start + content_len);
-    Ok(Some(HttpReq { method, path, body: buf[body_start..].to_vec(), keep_alive }))
-}
-
-fn write_json_resp<W: Write>(stream: &mut W, status: u16, reason: &str, body: &[u8], keep_alive: bool) -> Result<(), String> {
-    let conn = if keep_alive { "keep-alive" } else { "close" };
-    let head = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: {conn}\r\n\r\n",
-        body.len()
-    );
-    stream.write_all(head.as_bytes()).and_then(|_| stream.write_all(body)).map_err(|e| e.to_string())
-}
-
-fn dispatch(engine: &Arc<LockedEngine<NativeQwen4Engine>>, req: &HttpReq) -> (u16, &'static str, Vec<u8>) {
-    match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/health") | ("GET", "/healthz") => {
-            if engine.is_poisoned() {
-                (503, "Service Unavailable", br#"{"status":"error","error":"engine_poisoned"}"#.to_vec())
-            } else {
-                (200, "OK", br#"{"status":"ok"}"#.to_vec())
-            }
-        }
-        ("POST", "/v1/chat/completions") => {
-            let parsed: ChatReq = match serde_json::from_slice(&req.body) {
-                Ok(v) => v,
-                Err(e) => return (422, "Unprocessable Entity", serde_json::to_vec(&serde_json::json!({"error": e.to_string()})).unwrap_or_default()),
-            };
-            if !validate_chat_req(&parsed) {
-                return (422, "Unprocessable Entity", br#"{"error":"invalid_request"}"#.to_vec());
-            }
-            let max_new = parsed.max_tokens.clamp(1, 512);
-            let msgs: Vec<(String, String)> = parsed.messages.into_iter().map(|m| (m.role, m.content)).collect();
-            let mut guard = match engine.acquire(LOCK_TIMEOUT) {
-                Ok(g) => g,
-                Err(AcquireErr::Busy) => return (503, "Service Unavailable", br#"{"error":"busy"}"#.to_vec()),
-                Err(AcquireErr::Poisoned) => {
-                    FATAL_STOP.store(true, Ordering::SeqCst);
-                    STOP_FLAG.store(true, Ordering::SeqCst);
-                    return (500, "Internal Server Error", br#"{"error":"engine_poisoned"}"#.to_vec());
-                }
-            };
-            let sys_prefix_len = if msgs.first().is_some_and(|(r, _)| r == "system") {
-                let mut sys_only = Vec::new();
-                sys_only.push(super::tokenizer::TOK_IM_START);
-                guard.tok.encode_plain("system\n", &mut sys_only);
-                guard.tok.encode_plain(&msgs[0].1, &mut sys_only);
-                sys_only.push(super::tokenizer::TOK_IM_END);
-                guard.tok.encode_plain("\n", &mut sys_only);
-                Some(sys_only.len())
-            } else {
-                None
-            };
-            let prompt_tokens = guard.tok.encode_chat_no_think(&msgs);
-            match guard.generate_greedy(&prompt_tokens, max_new, sys_prefix_len) {
-                Ok(res) => {
-                    let body = serde_json::json!({
-                        "id": "qwen4-hip",
-                        "object": "chat.completion",
-                        "model": parsed.model.unwrap_or_else(|| "qwen4-native-hip".into()),
-                        "choices": [{
-                            "index": 0,
-                            "message": {"role": "assistant", "content": res.text},
-                            "finish_reason": "stop",
-                        }],
-                        "usage": {
-                            "prompt_tokens": res.prompt_tokens,
-                            "completion_tokens": res.token_ids.len(),
-                            "total_tokens": res.prompt_tokens + res.token_ids.len(),
-                        },
-                        "timings": {
-                            "prompt_n": res.prompt_tokens.saturating_sub(res.cached_tokens),
-                            "prompt_ms": res.prompt_ms,
-                            "predicted_n": res.token_ids.len(),
-                            "predicted_ms": res.decode_ms,
-                            "predicted_per_second": res.decode_tps,
-                            "cache_n": res.cached_tokens,
-                            "mtp_drafted": res.mtp_drafted,
-                            "mtp_accepted": res.mtp_accepted,
-                        },
-                    });
-                    (200, "OK", serde_json::to_vec(&body).unwrap_or_default())
-                }
-                Err(e) => (503, "Service Unavailable", serde_json::to_vec(&serde_json::json!({"error": e})).unwrap_or_default()),
-            }
-        }
-        _ => (404, "Not Found", br#"{"error":"not_found"}"#.to_vec()),
-    }
-}
-
-fn handle_client(mut stream: TcpStream, state: Arc<LockedEngine<NativeQwen4Engine>>) {
+fn handle_client(mut stream: TcpStream, state: Arc<ServerState<NativeQwen4Engine>>) {
     let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
     let mut leftover = Vec::new();
@@ -249,17 +43,64 @@ fn handle_client(mut stream: TcpStream, state: Arc<LockedEngine<NativeQwen4Engin
                 break;
             }
         };
-        let (status, reason, body) = dispatch(&state, &req);
-        if write_json_resp(&mut stream, status, reason, &body, req.keep_alive).is_err() || !req.keep_alive {
+        let (status, reason, body) = dispatch(&state, &req, &STOP_FLAG);
+        let allow_keep_alive = req.keep_alive && ACTIVE_CLIENTS.load(Ordering::Acquire) <= KEEP_ALIVE_CLIENT_LIMIT && !state.is_fatal();
+        if write_json_resp(&mut stream, status, reason, &body, allow_keep_alive).is_err() || !allow_keep_alive {
             break;
         }
     }
 }
 
-fn poll_listener(fd: i32, timeout_ms: i32) -> bool {
+enum PollState {
+    Ready,
+    Timeout,
+    Fatal(String),
+}
+
+fn poll_listener(fd: i32, timeout_ms: i32) -> PollState {
     let mut pfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
     let rc = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
-    rc > 0 && (pfd.revents & libc::POLLIN) != 0
+    if rc == 0 {
+        return PollState::Timeout;
+    }
+    if rc < 0 {
+        let err = std::io::Error::last_os_error();
+        if err.kind() == ErrorKind::Interrupted {
+            return PollState::Timeout;
+        }
+        return PollState::Fatal(format!("poll failed: {err}"));
+    }
+    if (pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) != 0 {
+        return PollState::Fatal(format!("listener poll error flags: 0x{:x}", pfd.revents));
+    }
+    if (pfd.revents & libc::POLLIN) != 0 { PollState::Ready } else { PollState::Timeout }
+}
+
+fn parse_ctx_arg(a: &Args) -> Result<usize, String> {
+    let Some(raw) = a.get("ctx") else { return Ok(1536) };
+    let v: usize = raw.parse().map_err(|_| format!("invalid --ctx `{raw}`"))?;
+    if v == 0 || v > 2048 {
+        return Err(format!("--ctx must be between 1 and 2048 (got {v})"));
+    }
+    Ok(v)
+}
+
+fn parse_port_arg(a: &Args) -> Result<u16, String> {
+    let Some(raw) = a.get("port") else { return Ok(18082) };
+    let v: u16 = raw.parse().map_err(|_| format!("invalid --port `{raw}`"))?;
+    if v == 0 {
+        return Err("--port must be between 1 and 65535".into());
+    }
+    Ok(v)
+}
+
+fn parse_max_tokens_arg(a: &Args) -> Result<usize, String> {
+    let Some(raw) = a.get("max-tokens") else { return Ok(64) };
+    let v: usize = raw.parse().map_err(|_| format!("invalid --max-tokens `{raw}`"))?;
+    if v == 0 {
+        return Err("--max-tokens must be positive".into());
+    }
+    Ok(v)
 }
 
 pub fn cli(a: &Args) -> Result<ExitCode, String> {
@@ -278,7 +119,8 @@ pub fn cli(a: &Args) -> Result<ExitCode, String> {
         .map(PathBuf::from)
         .or_else(|| std::env::var("PERTINAX_VOICE_LLM_MODEL").ok().map(PathBuf::from))
         .ok_or("pass --model <path-to-gguf> or set PERTINAX_VOICE_LLM_MODEL")?;
-    let max_ctx = a.get("ctx").and_then(|v| v.parse().ok()).unwrap_or(1536);
+    let max_ctx = parse_ctx_arg(a)?;
+    let port = parse_port_arg(a)?;
     let opts = Qwen4Opts {
         model_path,
         hip_lib: a.get("hip-lib").map(PathBuf::from),
@@ -301,15 +143,17 @@ pub fn cli(a: &Args) -> Result<ExitCode, String> {
     );
 
     if let Some(prompt) = a.get("once") {
-        let max_new = a.get("max-tokens").and_then(|v| v.parse().ok()).unwrap_or(64);
+        let max_new = parse_max_tokens_arg(a)?;
         let msgs = vec![("user".to_string(), prompt.to_string())];
-        let toks = engine.tok.encode_chat_no_think(&msgs);
-        let res = engine.generate_greedy(&toks, max_new, None)?;
+        let max_prompt = engine.max_ctx().checked_sub(max_new).filter(|&n| n > 0).ok_or("max-tokens exceeds context window")?;
+        let (toks, _) = engine.tok.encode_chat_no_think_bounded(&msgs, max_prompt)?;
+        let res = engine.generate_greedy(&toks, max_new, None, None).map_err(|e| e.to_string())?;
         println!(
             "{}",
             serde_json::json!({
                 "prompt_tokens": res.prompt_tokens,
                 "gen_tokens": res.token_ids.len(),
+                "finish_reason": res.finish_reason,
                 "prompt_ms": res.prompt_ms,
                 "decode_ms": res.decode_ms,
                 "decode_tps": res.decode_tps,
@@ -322,27 +166,32 @@ pub fn cli(a: &Args) -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
 
-    let port: u16 = a.get("port").and_then(|v| v.parse().ok()).unwrap_or(18082);
     let listener = TcpListener::bind(("127.0.0.1", port)).map_err(|e| format!("bind 127.0.0.1:{port}: {e}"))?;
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     STOP_FLAG.store(false, Ordering::SeqCst);
-    FATAL_STOP.store(false, Ordering::SeqCst);
     unsafe {
         libc::signal(libc::SIGINT, on_signal as *const () as libc::sighandler_t);
         libc::signal(libc::SIGTERM, on_signal as *const () as libc::sighandler_t);
     }
-    let state = Arc::new(LockedEngine::new(engine));
+    let tok = Arc::clone(&engine.tok);
+    let eng_ctx = engine.max_ctx();
+    let state = Arc::new(ServerState::new(engine, tok, eng_ctx));
     println!("listening on http://127.0.0.1:{port}");
 
     let listen_fd = listener.as_raw_fd();
+    let mut loop_err: Option<String> = None;
     while !STOP_FLAG.load(Ordering::Relaxed) {
-        if state.is_poisoned() {
-            FATAL_STOP.store(true, Ordering::SeqCst);
-            STOP_FLAG.store(true, Ordering::SeqCst);
+        if state.is_fatal() {
+            state.mark_fatal(&STOP_FLAG);
             break;
         }
-        if !poll_listener(listen_fd, 100) {
-            continue;
+        match poll_listener(listen_fd, 100) {
+            PollState::Timeout => continue,
+            PollState::Fatal(e) => {
+                loop_err = Some(e);
+                break;
+            }
+            PollState::Ready => {}
         }
         match listener.accept() {
             Ok((mut stream, _)) => {
@@ -361,19 +210,26 @@ pub fn cli(a: &Args) -> Result<ExitCode, String> {
                     ACTIVE_CLIENTS.fetch_sub(1, Ordering::AcqRel);
                 }
             }
-            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => continue,
-            Err(e) if matches!(e.raw_os_error(), Some(libc::EMFILE | libc::ENFILE)) => {
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted | ErrorKind::ConnectionAborted | ErrorKind::ConnectionReset) => continue,
+            Err(e) if matches!(e.raw_os_error(), Some(libc::EMFILE | libc::ENFILE | libc::ENOBUFS | libc::ENOMEM)) => {
                 std::thread::sleep(Duration::from_millis(25));
             }
-            Err(e) => return Err(format!("accept failed: {e}")),
+            Err(e) => {
+                loop_err = Some(format!("accept failed: {e}"));
+                break;
+            }
         }
     }
 
+    STOP_FLAG.store(true, Ordering::SeqCst);
     let drain_deadline = Instant::now() + SHUTDOWN_DRAIN_TIMEOUT;
     while ACTIVE_CLIENTS.load(Ordering::Acquire) > 0 && Instant::now() < drain_deadline {
         std::thread::sleep(Duration::from_millis(10));
     }
-    if FATAL_STOP.load(Ordering::Acquire) || state.is_poisoned() {
+    if let Some(e) = loop_err {
+        return Err(e);
+    }
+    if state.is_fatal() {
         return Ok(ExitCode::FAILURE);
     }
     Ok(ExitCode::SUCCESS)
