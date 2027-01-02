@@ -287,6 +287,7 @@ class TestVoiceStt(unittest.TestCase):
                 "#!/usr/bin/env bash\n"
                 "if [ \"${1:-}\" = \"llm-serve\" ]; then\n"
                 f"  printf 'Q=%s SDMA=%s ARGS=%s\\n' \"${{GPU_MAX_HW_QUEUES:-}}\" \"${{HSA_ENABLE_SDMA:-}}\" \"$*\" > {capture2}\n"
+                "  echo 'pertinax: refusing GPU load: KFD cap exceeded' >&2\n"
                 "  exit 17\n"
                 "fi\n"
                 "for _ in $(seq 1 40); do\n"
@@ -323,7 +324,7 @@ class TestVoiceStt(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(proc2.returncode, 0, proc2.stderr)
-            self.assertIn("failed:local LLM exited (code 17)", proc2.stdout)
+            self.assertIn("failed:local LLM exited (code 17): pertinax: refusing GPU load: KFD cap exceeded", proc2.stdout)
             self.assertFalse(status_path.exists())
             self.assertEqual(
                 capture2.read_text().strip(),
@@ -354,6 +355,22 @@ class TestVoiceStt(unittest.TestCase):
             self.assertEqual(proc3.returncode, 0, proc3.stderr)
             self.assertEqual(proc3.stdout.strip(), "URL= ST=")
 
+            dir_named_pertinax = Path(tmp) / "dir_guard" / "pertinax"
+            dir_named_pertinax.mkdir(parents=True)
+            env_dir = dict(env_missing)
+            env_dir["PERTINAX_VOICE_LLM_BIN"] = str(dir_named_pertinax)
+            proc_dir = subprocess.run(
+                [str(launcher), "--stdin", "--no-panel"],
+                input="",
+                text=True,
+                capture_output=True,
+                env=env_dir,
+                timeout=10,
+                check=False,
+            )
+            self.assertEqual(proc_dir.returncode, 0, proc_dir.stderr)
+            self.assertEqual(proc_dir.stdout.strip(), "URL= ST=")
+
             path_dir = Path(tmp) / "path_bin"
             path_dir.mkdir()
             capture_path = Path(tmp) / "capture_path.txt"
@@ -361,15 +378,25 @@ class TestVoiceStt(unittest.TestCase):
             path_pertinax.write_text(
                 "#!/usr/bin/env bash\n"
                 "if [ \"${1:-}\" = \"llm-serve\" ]; then\n"
-                f"  printf 'Q=%s SDMA=%s ARGS=%s\\n' \"${{GPU_MAX_HW_QUEUES:-}}\" \"${{HSA_ENABLE_SDMA:-}}\" \"$*\" > {capture_path}\n"
+                f"  printf 'SRC=PATH Q=%s SDMA=%s ARGS=%s\\n' \"${{GPU_MAX_HW_QUEUES:-}}\" \"${{HSA_ENABLE_SDMA:-}}\" \"$*\" > {capture_path}\n"
                 "  exit 0\n"
+                "fi\n"
+                "exit 0\n"
+            )
+            path_pertinax.chmod(path_pertinax.stat().st_mode | stat.S_IXUSR)
+            voice_only = Path(tmp) / "voice_only_pertinax"
+            voice_only.write_text(
+                "#!/usr/bin/env bash\n"
+                "if [ \"${1:-}\" = \"llm-serve\" ]; then\n"
+                f"  echo WRONG_BIN > {capture_path}\n"
+                "  exit 1\n"
                 "fi\n"
                 f"for _ in $(seq 1 40); do [ -s {capture_path} ] && break; sleep 0.05; done\n"
             )
-            path_pertinax.chmod(path_pertinax.stat().st_mode | stat.S_IXUSR)
+            voice_only.chmod(voice_only.stat().st_mode | stat.S_IXUSR)
             env_path = {
                 "PATH": f"{path_dir}:{os.environ.get('PATH', '/usr/bin:/bin')}",
-                "PERTINAX_BIN": str(path_pertinax),
+                "PERTINAX_BIN": str(voice_only),
                 "PERTINAX_VOICE_LLM_BIN": "pertinax",
                 "PERTINAX_VOICE_LLM_MODEL": str(fake_model),
                 "PERTINAX_VOICE_LLM_PORT": "18993",
@@ -387,8 +414,82 @@ class TestVoiceStt(unittest.TestCase):
             self.assertEqual(proc4.returncode, 0, proc4.stderr)
             self.assertEqual(
                 capture_path.read_text().strip(),
-                f"Q=1 SDMA=0 ARGS=llm-serve --model {fake_model} --port 18993 --ctx 1536",
+                f"SRC=PATH Q=1 SDMA=0 ARGS=llm-serve --model {fake_model} --port 18993 --ctx 1536",
             )
+
+            capture_bare_native = Path(tmp) / "capture_bare_native.txt"
+            bare_dir = Path(tmp) / "bare_bin"
+            bare_dir.mkdir()
+            bare_bin = bare_dir / "pertinax-alt"
+            bare_bin.write_text(
+                "#!/usr/bin/env bash\n"
+                "if [ \"${1:-}\" = \"llm-serve\" ]; then\n"
+                f"  printf 'BARE=1 ARGS=%s\\n' \"$*\" > {capture_bare_native}\n"
+                "  exit 0\n"
+                "fi\n"
+                f"for _ in $(seq 1 40); do [ -s {capture_bare_native} ] && break; sleep 0.05; done\n"
+            )
+            bare_bin.chmod(bare_bin.stat().st_mode | stat.S_IXUSR)
+            env_bare_native = {
+                "PATH": f"{bare_dir}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+                "PERTINAX_BIN": "pertinax-alt",
+                "PERTINAX_VOICE_LLM_BIN": "native",
+                "PERTINAX_VOICE_LLM_MODEL": str(fake_model),
+                "PERTINAX_VOICE_LLM_PORT": "18991",
+                "PERTINAX_VOICE_LLM_LOG": str(Path(tmp) / "bare_native.log"),
+            }
+            proc_bare = subprocess.run(
+                [str(launcher), "--stdin", "--no-panel"],
+                input="",
+                text=True,
+                capture_output=True,
+                env=env_bare_native,
+                timeout=10,
+                check=False,
+            )
+            self.assertEqual(proc_bare.returncode, 0, proc_bare.stderr)
+            self.assertEqual(
+                capture_bare_native.read_text().strip(),
+                f"BARE=1 ARGS=llm-serve --model {fake_model} --port 18991 --ctx 1536",
+            )
+
+            stubborn_pid = Path(tmp) / "stubborn_native.pid"
+            stubborn_status = Path(tmp) / "stubborn_native.status"
+            stubborn_native = Path(tmp) / "pertinax_stubborn_dir" / "pertinax"
+            stubborn_native.parent.mkdir()
+            stubborn_native.write_text(
+                "#!/usr/bin/env bash\n"
+                "if [ \"${1:-}\" = \"llm-serve\" ]; then\n"
+                "  trap '' TERM\n"
+                f"  echo $$ > {stubborn_pid}\n"
+                "  while true; do sleep 0.2; done\n"
+                "fi\n"
+                f"for _ in $(seq 1 40); do [ -s {stubborn_pid} ] && break; sleep 0.05; done\n"
+                "exit 0\n"
+            )
+            stubborn_native.chmod(stubborn_native.stat().st_mode | stat.S_IXUSR)
+            env_stubborn = {
+                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                "PERTINAX_BIN": str(stubborn_native),
+                "PERTINAX_VOICE_LLM_BIN": str(stubborn_native),
+                "PERTINAX_VOICE_LLM_MODEL": str(fake_model),
+                "PERTINAX_VOICE_LLM_PORT": "18990",
+                "PERTINAX_VOICE_LLM_LOG": str(Path(tmp) / "stubborn.log"),
+                "PERTINAX_VOICE_LLM_STATUS": str(stubborn_status),
+            }
+            proc_stubborn = subprocess.run(
+                [str(launcher), "--stdin", "--no-panel"],
+                input="",
+                text=True,
+                capture_output=True,
+                env=env_stubborn,
+                timeout=10,
+                check=False,
+            )
+            self.assertEqual(proc_stubborn.returncode, 0, proc_stubborn.stderr)
+            self.assertFalse(stubborn_status.exists())
+            with self.assertRaises(ProcessLookupError):
+                os.kill(int(stubborn_pid.read_text().strip()), 0)
 
             capture_llama = Path(tmp) / "capture_llama.txt"
             stub_llama = Path(tmp) / "llama-server"
@@ -422,10 +523,10 @@ class TestVoiceStt(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(proc5.returncode, 0, proc5.stderr)
-            llama_line = capture_llama.read_text().strip()
-            self.assertTrue(llama_line.startswith("Q=2 SDMA=1 ARGS=-m "))
-            self.assertIn("-c 4096", llama_line)
-            self.assertIn("--no-webui", llama_line)
+            self.assertEqual(
+                capture_llama.read_text().strip(),
+                f"Q=2 SDMA=1 ARGS=-m {fake_model} --host 127.0.0.1 --port 18992 -ngl 99 -c 4096 -np 1 -sps 0.1 -fa on --cache-type-k q8_0 --cache-type-v q8_0 --no-reasoning-preserve --no-webui",
+            )
 
 
 if __name__ == "__main__":
