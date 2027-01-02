@@ -1,4 +1,5 @@
 use super::fallback::{FallbackRequest, FallbackResponse, MAX_FALLBACK_STEPS, SYSTEM_PROMPT, compact_user_payload, parse_chat_completion};
+use crate::mcp::signal::term_requested;
 use circuit::{CircuitState, HttpOptions, acquire_circuit, configured_status_path, launcher_failure_reason, set_circuit};
 use serde_json::json;
 use std::io::{ErrorKind, Write};
@@ -165,6 +166,9 @@ fn invoke_http_with_options(
     let mut last_err = String::new();
     let mut saw_retryable = false;
     for attempt in 0..MAX_RETRY_ATTEMPTS {
+        if term_requested() {
+            return Err("local fallback cancelled".into());
+        }
         if let Some(reason) = launcher_failure_reason(opts.status_path) {
             set_circuit(key, CircuitState::Open { until: Instant::now() + opts.cooldown });
             return Err(reason);
@@ -184,7 +188,15 @@ fn invoke_http_with_options(
                 if wait_ms == 0 {
                     break;
                 }
-                std::thread::sleep(Duration::from_millis(wait_ms));
+                let mut waited = 0u64;
+                while waited < wait_ms {
+                    if term_requested() {
+                        return Err("local fallback cancelled".into());
+                    }
+                    let chunk = (wait_ms - waited).min(50);
+                    std::thread::sleep(Duration::from_millis(chunk));
+                    waited += chunk;
+                }
             }
             Err((_, e)) => {
                 if matches!(state, CircuitState::HalfOpen) {

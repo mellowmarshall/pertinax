@@ -287,7 +287,7 @@ class TestVoiceStt(unittest.TestCase):
                 "#!/usr/bin/env bash\n"
                 "if [ \"${1:-}\" = \"llm-serve\" ]; then\n"
                 f"  printf 'Q=%s SDMA=%s ARGS=%s\\n' \"${{GPU_MAX_HW_QUEUES:-}}\" \"${{HSA_ENABLE_SDMA:-}}\" \"$*\" > {capture2}\n"
-                "  echo 'pertinax: refusing GPU load: KFD cap exceeded' >&2\n"
+                "  printf 'pertinax: refusing GPU load: KFD cap exceeded\\r\\n   \\r\\n' >&2\n"
                 "  exit 17\n"
                 "fi\n"
                 "for _ in $(seq 1 40); do\n"

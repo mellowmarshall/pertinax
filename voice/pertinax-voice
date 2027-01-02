@@ -224,7 +224,7 @@ start_local_llm() {
   if [ "$stopping" = 0 ] && [ "$llm_rc" != 0 ]; then
     local detail=""
     if [ -f "$LLM_LOG" ] && [ ! -L "$LLM_LOG" ]; then
-      detail="$(awk 'NF{gsub(/^[ \t\r]+|[ \t\r]+$/,""); line=$0} END{if (length(line)>0) printf "%s", substr(line,1,140)}' "$LLM_LOG" 2>/dev/null || true)"
+      detail="$(LC_ALL=C awk '{gsub(/^[ \t\r]+|[ \t\r]+$/,""); if (length($0)>0) line=$0} END{if (length(line)>0) {s=substr(line,1,140); if (length(line)>140) sub(/[\300-\377][\200-\277]*$/,"",s); printf "%s", s}}' "$LLM_LOG" 2>/dev/null || true)"
     fi
     if [ -n "$detail" ]; then
       write_llm_status "failed:local LLM exited (code $llm_rc): $detail" || true
